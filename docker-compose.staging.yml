@@ -1,0 +1,73 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-sinse_staging}
+      POSTGRES_USER: ${POSTGRES_USER:-sinse_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD no ambiente}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - sinse_staging_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  api:
+    image: python:3.11-slim
+    working_dir: /workspace/backend
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      # Montar apenas directórios necessários (evita expor .env, .git ou cookies do host)
+      - ./backend:/workspace/backend:ro
+      - ./schemas:/workspace/schemas:ro
+      - ./fixtures:/workspace/fixtures:ro
+    environment:
+      APP_ENV: staging
+      API_CONTRACT_VERSION: "1.0.0"
+      SINSE_ALLOW_MEMORY_REPO: "false"
+      POSTGRES_DB: ${POSTGRES_DB:-sinse_staging}
+      POSTGRES_USER: ${POSTGRES_USER:-sinse_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD no ambiente}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000}
+      SESSION_COOKIE_NAME: ${SESSION_COOKIE_NAME:-sinse_session}
+      SESSION_TTL_SECONDS: ${SESSION_TTL_SECONDS:-3600}
+      RATE_LIMIT_MAX_ATTEMPTS: ${RATE_LIMIT_MAX_ATTEMPTS:-5}
+      RATE_LIMIT_WINDOW_SECONDS: ${RATE_LIMIT_WINDOW_SECONDS:-900}
+      SINSE_ENABLE_BOOTSTRAP: ${SINSE_ENABLE_BOOTSTRAP:-false}
+      SINSE_BOOTSTRAP_TOKEN: ${SINSE_BOOTSTRAP_TOKEN:-}
+      # Modo seguro predefinido (zero chamadas externas sem homologação)
+      CONNECTOR_CONSULTA_ENTIDADE_MODE: ${CONNECTOR_CONSULTA_ENTIDADE_MODE:-simulated}
+      CONNECTOR_REGISTO_FISCAL_MODE: ${CONNECTOR_REGISTO_FISCAL_MODE:-simulated}
+      CONNECTOR_REGISTO_AUTOMOVEL_MODE: ${CONNECTOR_REGISTO_AUTOMOVEL_MODE:-simulated}
+      CONNECTOR_FONTES_ABERTAS_MODE: ${CONNECTOR_FONTES_ABERTAS_MODE:-simulated}
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    command: >
+      sh -ec '
+      if [ "$${SINSE_ENABLE_BOOTSTRAP}" = "true" ] && [ "$${#SINSE_BOOTSTRAP_TOKEN}" -lt 16 ]; then
+        echo "ERRO: SINSE_BOOTSTRAP_TOKEN deve ter >= 16 caracteres quando SINSE_ENABLE_BOOTSTRAP=true." >&2;
+        exit 1;
+      fi;
+      export DATABASE_URL="$$(python3 -c "import os, urllib.parse; u=urllib.parse.quote(os.environ[\"POSTGRES_USER\"], safe=\"\"); p=urllib.parse.quote(os.environ[\"POSTGRES_PASSWORD\"], safe=\"\"); d=urllib.parse.quote(os.environ[\"POSTGRES_DB\"], safe=\"\"); print(f\"postgresql+psycopg://{u}:{p}@db:5432/{d}\")")";
+      pip install --no-cache-dir -r /workspace/backend/requirements.txt &&
+      alembic -c /workspace/backend/alembic.ini upgrade head &&
+      exec uvicorn app.main:app --host 0.0.0.0 --port 8000
+      '
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3).read()\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  sinse_staging_pgdata:

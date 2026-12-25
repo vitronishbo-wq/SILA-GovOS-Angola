@@ -1,0 +1,108 @@
+from __future__ import annotations
+
+from .config import load_all_connector_configs, load_connector_config
+from .ports import (
+    ConsultaEntidadePort,
+    FontesAbertasPort,
+    RegistoAutomovelPort,
+    RegistoFiscalPort,
+)
+from .registry import ConnectorRegistry, build_default_registry
+from .resilience import (
+    RETRYABLE_HTTP_STATUSES,
+    BulkheadGuard,
+    ConnectorError,
+    ConnectorHttpError,
+    ConnectorTimeoutError,
+    NonIdempotentRetryError,
+    compute_backoff_seconds,
+    execute_with_resilience,
+)
+from .http_adapter import (
+    EndpointValidationResult,
+    HttpConnectorAdapterBase,
+    HttpConsultaEntidadeAdapter,
+    HttpFontesAbertasAdapter,
+    HttpRegistoAutomovelAdapter,
+    HttpRegistoFiscalAdapter,
+    validate_endpoint_url,
+)
+from .secrets import SecretResolution, resolve_secret_ref
+from .service import (
+    AuditPersistenceError,
+    ConnectorValidationError,
+    execute_connector_query,
+    get_connectors_status,
+    validate_connector_domain,
+    validate_connector_query,
+)
+from .simulated import (
+    SimulatedConsultaEntidadeAdapter,
+    SimulatedFontesAbertasAdapter,
+    SimulatedRegistoAutomovelAdapter,
+    SimulatedRegistoFiscalAdapter,
+)
+from .types import (
+    CANONICAL_ENVELOPE_FIELDS,
+    CONNECTOR_CONTRACT_VERSION,
+    CONNECTOR_DOMAINS,
+    CONNECTOR_STATUS_VALUES,
+    KNOWN_ERROR_CODES,
+    ConnectorConfig,
+    ConnectorEnvelope,
+    ConnectorMode,
+    ConnectorStatus,
+    is_valid_utc_iso,
+    normalize_correlation_id,
+    normalize_error_code,
+)
+
+__all__ = [
+    "AuditPersistenceError",
+    "BulkheadGuard",
+    "CANONICAL_ENVELOPE_FIELDS",
+    "CONNECTOR_CONTRACT_VERSION",
+    "CONNECTOR_DOMAINS",
+    "CONNECTOR_STATUS_VALUES",
+    "ConnectorConfig",
+    "ConnectorEnvelope",
+    "ConnectorError",
+    "ConnectorHttpError",
+    "ConnectorMode",
+    "ConnectorRegistry",
+    "ConnectorStatus",
+    "KNOWN_ERROR_CODES",
+    "ConnectorTimeoutError",
+    "ConnectorValidationError",
+    "ConsultaEntidadePort",
+    "EndpointValidationResult",
+    "FontesAbertasPort",
+    "HttpConnectorAdapterBase",
+    "HttpConsultaEntidadeAdapter",
+    "HttpFontesAbertasAdapter",
+    "HttpRegistoAutomovelAdapter",
+    "HttpRegistoFiscalAdapter",
+    "NonIdempotentRetryError",
+    "RETRYABLE_HTTP_STATUSES",
+    "RegistoAutomovelPort",
+    "RegistoFiscalPort",
+    "SecretResolution",
+    "SimulatedConsultaEntidadeAdapter",
+    "SimulatedFontesAbertasAdapter",
+    "SimulatedRegistoAutomovelAdapter",
+    "SimulatedRegistoFiscalAdapter",
+    "build_default_registry",
+    "compute_backoff_seconds",
+    "execute_connector_query",
+    "execute_with_resilience",
+    "get_connectors_status",
+    "is_valid_utc_iso",
+    "load_all_connector_configs",
+    "load_connector_config",
+    "normalize_correlation_id",
+    "normalize_error_code",
+    "resolve_secret_ref",
+    "validate_connector_domain",
+    "validate_connector_query",
+    "validate_endpoint_url",
+]

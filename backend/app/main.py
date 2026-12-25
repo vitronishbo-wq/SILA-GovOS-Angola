@@ -13,6 +13,14 @@ from urllib.parse import urlparse
 
 import uuid
 from .config import get_settings
+from .connectors import (
+    AuditPersistenceError,
+    ConnectorRegistry,
+    ConnectorValidationError,
+    build_default_registry,
+    execute_connector_query,
+    get_connectors_status,
+)
 from .domain import (
     CONTRACT,
     CORRELATION_DEFAULT_MAX_RESULTS,
@@ -53,6 +61,7 @@ RATE_LIMITER = LoginRateLimiter(
 engine = create_engine(settings.database_url, pool_pre_ping=True) if settings.database_url else None
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False) if engine else None
 _MEMORY_REPO_SINGLETON: MemoryCoreRepository | None = None
+CONNECTOR_REGISTRY: ConnectorRegistry = build_default_registry()
 
 
 def _envelope(data, meta: dict | None = None) -> dict:
@@ -886,3 +895,76 @@ def cancel_job(
         f"Tarefa {job['id']} no estado {job['status']}.",
     )
     return _envelope(job)
+
+
+class ConnectorQueryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(min_length=1, max_length=120)
+    limit: int = Field(default=5, ge=1, le=20)
+    correlation_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+def _get_connector_registry() -> ConnectorRegistry:
+    return CONNECTOR_REGISTRY
+
+
+def _record_audit_fail_closed(
+    db: Session,
+    event: str,
+    actor: str,
+    outcome: str,
+    ip: str,
+    detail: str,
+) -> None:
+    try:
+        _record_audit(db, event, actor, outcome, ip, detail)
+    except Exception:
+        db.rollback()
+        raise
+
+
+@app.get("/api/connectors/status")
+def connectors_status(
+    ctx=Depends(_require_permission("search:execute")),
+    registry: ConnectorRegistry = Depends(_get_connector_registry),
+):
+    _ = ctx
+    return {"connectors": get_connectors_status(registry)}
+
+
+@app.post("/api/connectors/{domain}/query")
+def query_connector(
+    domain: str,
+    payload: ConnectorQueryRequest,
+    request: Request,
+    ctx=Depends(_require_permission("search:execute")),
+    registry: ConnectorRegistry = Depends(_get_connector_registry),
+    db: Session = Depends(get_db),
+):
+    _sess, user, _perms = ctx
+    ip = _client_ip(request)
+    try:
+        envelope = execute_connector_query(
+            registry,
+            domain=domain,
+            query=payload.query,
+            limit=payload.limit,
+            correlation_id=payload.correlation_id,
+            actor=user.identifier,
+            ip=ip,
+            audit_writer=lambda ev, act, out, addr, det: _record_audit_fail_closed(
+                db, ev, act, out, addr, det
+            ),
+        )
+    except ConnectorValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except AuditPersistenceError:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error": "Falha ao registar auditoria obrigatória.",
+                "code": "AUDIT_LOG_FAILED",
+            },
+        )
+    return envelope.to_dict()

@@ -215,3 +215,45 @@ export interface TaskJob {
   error: string | null;
   result: CrossLinkResult | null;
 }
+
+export type ConnectorDomain =
+  | 'consulta_entidade'
+  | 'registo_fiscal'
+  | 'registo_automovel'
+  | 'fontes_abertas';
+
+export type ConnectorMode = 'simulated' | 'live' | 'disabled';
+
+export type ConnectorStatus = 'SIMULADO' | 'LIGADO' | 'INDISPONIVEL' | 'ERRO';
+
+export interface ConnectorStatusItem {
+  domain: ConnectorDomain;
+  mode: ConnectorMode;
+  status: ConnectorStatus;
+  source_id: string;
+  has_secret_ref: boolean;
+  error_code?: string | null;
+}
+
+export interface ConnectorStatusResponse {
+  connectors: ConnectorStatusItem[];
+}
+
+export interface ConnectorEnvelope {
+  status: ConnectorStatus;
+  source_id: string;
+  contract_version: string;
+  fetched_at_utc: string;
+  correlation_id: string;
+  is_synthetic: boolean;
+  payload: Record<string, unknown> | Array<Record<string, unknown>> | null;
+  error_code: string | null;
+  latency_ms: number;
+}
+
+export interface ConnectorQueryRequest {
+  query: string;
+  limit?: number;
+  correlation_id?: string;
+}
+

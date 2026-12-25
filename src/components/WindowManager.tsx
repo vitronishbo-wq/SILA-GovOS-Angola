@@ -17,6 +17,7 @@ import {
 import { apiClient, ApiError, type CorrelationResponse } from '../api/client';
 import { AccessControlView, useAccessControl } from './AccessControl';
 import { AuditServiceView } from './AuditService';
+import { ConnectorsPanel } from './ConnectorsPanel';
 import { SystemStatusView } from './SystemStatus';
 import type {
   MetadataRecord,
@@ -40,7 +41,7 @@ interface WindowManagerProps {
 const MIN_WIDTH = 300;
 const MIN_HEIGHT = 200;
 
-type SearchWindowTab = 'search' | 'metadata' | 'crosslink';
+type SearchWindowTab = 'search' | 'metadata' | 'crosslink' | 'connectors';
 
 function MetadataRegistryPanel() {
   const { hasPermission } = useAccessControl();
@@ -539,6 +540,7 @@ function SearchWindowBody({ initialQuery = '' }: { initialQuery?: string }) {
 
   const canMetadata = hasPermission('metadata:read');
   const canCrossLink = hasPermission('crosslink:execute');
+  const canConnectors = hasPermission('search:execute');
 
   const runSearch = async (event?: FormEvent) => {
     event?.preventDefault();
@@ -588,10 +590,22 @@ function SearchWindowBody({ initialQuery = '' }: { initialQuery?: string }) {
             Correlação
           </button>
         )}
+        {canConnectors && (
+          <button
+            type="button"
+            onClick={() => setTab('connectors')}
+            className={`px-2 py-0.5 text-[11px] rounded transition-colors cursor-pointer whitespace-nowrap ${
+              tab === 'connectors' ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-500 hover:text-zinc-300'
+            }`}
+          >
+            Conectores
+          </button>
+        )}
       </div>
 
       {tab === 'metadata' && <MetadataRegistryPanel />}
       {tab === 'crosslink' && <CorrelationPanel />}
+      {tab === 'connectors' && <ConnectorsPanel />}
 
       {tab === 'search' && (
         <>
