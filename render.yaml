@@ -1,0 +1,32 @@
+services:
+  - type: web
+    name: sinse-api
+    runtime: python
+    region: frankfurt
+    plan: free
+    buildCommand: pip install -r backend/requirements.txt
+    startCommand: cd backend && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: SINSE_ALLOW_MEMORY_REPO
+        value: "false"
+      - key: API_CONTRACT_VERSION
+        value: "1.0.0"
+      - key: SESSION_COOKIE_NAME
+        value: sinse_session
+      - key: SESSION_TTL_SECONDS
+        value: "3600"
+      - key: RATE_LIMIT_MAX_ATTEMPTS
+        value: "5"
+      - key: RATE_LIMIT_WINDOW_SECONDS
+        value: "900"
+      - key: DATABASE_URL
+        sync: false
+      - key: SINSE_ADMIN_IDENTIFIER
+        sync: false
+      - key: SINSE_ADMIN_PASSWORD
+        sync: false
+      - key: ALLOWED_ORIGINS
+        value: https://sila-govos-angola.web.app,https://sila-govos-angola.firebaseapp.com

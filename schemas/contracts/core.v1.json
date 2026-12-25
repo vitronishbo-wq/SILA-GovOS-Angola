@@ -1,0 +1,313 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sinse.ao/schemas/contracts/core.v1.json",
+  "title": "SINSE Core Contract v1",
+  "description": "Fonte única de contrato para SINSE (Decreto Presidencial n.º 114/19). Sem PII nem rastreamento pessoal.",
+  "x-sinse-meta": {
+    "contractVersion": "1.0.0",
+    "defaultRuleVersion": "crosslink.v1",
+    "piiDeniedKeys": [
+      "bi",
+      "nif",
+      "email",
+      "mail",
+      "phone",
+      "telefone",
+      "telemovel",
+      "msisdn",
+      "imsi",
+      "imei",
+      "gps",
+      "lat",
+      "lon",
+      "lng",
+      "latitude",
+      "longitude",
+      "coordinates",
+      "coordenadas",
+      "morada",
+      "address",
+      "nome_completo",
+      "full_name",
+      "passport",
+      "passaporte",
+      "ip_pessoal"
+    ],
+    "jobStatuses": ["queued", "running", "completed", "failed", "cancelled"],
+    "jobTerminalStatuses": ["completed", "failed", "cancelled"],
+    "pagination": {
+      "defaultLimit": 25,
+      "maxLimit": 100
+    },
+    "correlation": {
+      "ruleVersion": "correlate.v1",
+      "defaultMaxResults": 25,
+      "maxResults": 100,
+      "maxSourceRecords": 500,
+      "ruleIds": ["CORR-KEY-01", "CORR-ENTITY-01", "CORR-WINDOW-01"]
+    },
+    "entityAttributeSchemas": {
+      "processo": {
+        "additionalProperties": false,
+        "properties": {
+          "canal": { "type": "string", "maxLength": 64 },
+          "prioridade": { "type": "integer", "minimum": 1, "maximum": 5 },
+          "estado": { "type": "string", "maxLength": 48 },
+          "classificacao": { "type": "string", "maxLength": 48 }
+        }
+      },
+      "infraestrutura": {
+        "additionalProperties": false,
+        "properties": {
+          "setor": { "type": "string", "maxLength": 64 },
+          "criticidade": { "type": "integer", "minimum": 1, "maximum": 5 },
+          "estado": { "type": "string", "maxLength": 48 },
+          "codigoUnidade": { "type": "string", "maxLength": 64 },
+          "canal": { "type": "string", "maxLength": 64 },
+          "prioridade": { "type": "integer", "minimum": 1, "maximum": 5 }
+        }
+      },
+      "documento": {
+        "additionalProperties": false,
+        "properties": {
+          "tipoDocumental": { "type": "string", "maxLength": 64 },
+          "referenciaLegal": { "type": "string", "maxLength": 120 },
+          "classificacao": { "type": "string", "maxLength": 48 },
+          "canal": { "type": "string", "maxLength": 64 },
+          "prioridade": { "type": "integer", "minimum": 1, "maximum": 5 }
+        }
+      },
+      "evento": {
+        "additionalProperties": false,
+        "properties": {
+          "categoria": { "type": "string", "maxLength": 64 },
+          "severidade": { "type": "integer", "minimum": 1, "maximum": 5 },
+          "estado": { "type": "string", "maxLength": 48 },
+          "canal": { "type": "string", "maxLength": 64 },
+          "prioridade": { "type": "integer", "minimum": 1, "maximum": 5 }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "Envelope": {
+      "type": "object",
+      "required": ["contractVersion", "requestId", "data"],
+      "properties": {
+        "contractVersion": { "type": "string", "const": "1.0.0" },
+        "requestId": { "type": "string", "minLength": 1 },
+        "data": {},
+        "meta": { "type": "object" }
+      },
+      "additionalProperties": false
+    },
+    "Error": {
+      "type": "object",
+      "required": ["contractVersion", "error", "code"],
+      "properties": {
+        "contractVersion": { "type": "string", "const": "1.0.0" },
+        "error": { "type": "string" },
+        "code": { "type": "string" },
+        "requestId": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "AuditEvent": {
+      "type": "object",
+      "required": ["id", "timestamp", "event", "actor", "outcome", "ip", "detail"],
+      "properties": {
+        "id": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "event": { "type": "string" },
+        "actor": { "type": "string" },
+        "outcome": { "type": "string", "enum": ["ALLOWED", "DENIED", "INFO"] },
+        "ip": { "type": "string" },
+        "detail": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "MetadataRecord": {
+      "type": "object",
+      "required": [
+        "id",
+        "recordKey",
+        "version",
+        "entityType",
+        "entityRef",
+        "provenance",
+        "sourceRef",
+        "tags",
+        "attributes",
+        "archived",
+        "createdBy",
+        "createdAt",
+        "updatedBy",
+        "updatedAt"
+      ],
+      "properties": {
+        "id": { "type": "string" },
+        "recordKey": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "version": { "type": "integer", "minimum": 1 },
+        "entityType": { "type": "string", "enum": ["processo", "infraestrutura", "documento", "evento"] },
+        "entityRef": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "provenance": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "sourceRef": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "windowStart": { "type": ["string", "null"], "format": "date-time" },
+        "windowEnd": { "type": ["string", "null"], "format": "date-time" },
+        "tags": { "type": "array", "items": { "type": "string", "maxLength": 48 }, "maxItems": 24 },
+        "attributes": { "type": "object", "additionalProperties": { "type": ["string", "integer", "number", "boolean", "null"] } },
+        "archived": { "type": "boolean" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "entityType": { "const": "processo" } } },
+          "then": {
+            "properties": {
+              "attributes": {
+                "type": "object",
+                "properties": {
+                  "canal": { "type": "string", "maxLength": 64 },
+                  "prioridade": { "type": "integer", "minimum": 1, "maximum": 5 },
+                  "estado": { "type": "string", "maxLength": 48 },
+                  "classificacao": { "type": "string", "maxLength": 48 }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "entityType": { "const": "infraestrutura" } } },
+          "then": {
+            "properties": {
+              "attributes": {
+                "type": "object",
+                "properties": {
+                  "setor": { "type": "string", "maxLength": 64 },
+                  "criticidade": { "type": "integer", "minimum": 1, "maximum": 5 },
+                  "estado": { "type": "string", "maxLength": 48 },
+                  "codigoUnidade": { "type": "string", "maxLength": 64 },
+                  "canal": { "type": "string", "maxLength": 64 },
+                  "prioridade": { "type": "integer", "minimum": 1, "maximum": 5 }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "entityType": { "const": "documento" } } },
+          "then": {
+            "properties": {
+              "attributes": {
+                "type": "object",
+                "properties": {
+                  "tipoDocumental": { "type": "string", "maxLength": 64 },
+                  "referenciaLegal": { "type": "string", "maxLength": 120 },
+                  "classificacao": { "type": "string", "maxLength": 48 },
+                  "canal": { "type": "string", "maxLength": 64 },
+                  "prioridade": { "type": "integer", "minimum": 1, "maximum": 5 }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "entityType": { "const": "evento" } } },
+          "then": {
+            "properties": {
+              "attributes": {
+                "type": "object",
+                "properties": {
+                  "categoria": { "type": "string", "maxLength": 64 },
+                  "severidade": { "type": "integer", "minimum": 1, "maximum": 5 },
+                  "estado": { "type": "string", "maxLength": 48 },
+                  "canal": { "type": "string", "maxLength": 64 },
+                  "prioridade": { "type": "integer", "minimum": 1, "maximum": 5 }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "CrossLinkQuery": {
+      "type": "object",
+      "required": ["ruleVersion"],
+      "properties": {
+        "keys": { "type": "array", "items": { "type": "string" }, "maxItems": 32 },
+        "entityType": { "type": ["string", "null"], "maxLength": 64 },
+        "entityRef": { "type": ["string", "null"], "maxLength": 120 },
+        "windowStart": { "type": ["string", "null"], "format": "date-time" },
+        "windowEnd": { "type": ["string", "null"], "format": "date-time" },
+        "ruleVersion": { "type": "string", "const": "crosslink.v1" },
+        "minScore": { "type": "number", "minimum": 0, "maximum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "TaskJob": {
+      "type": "object",
+      "required": ["id", "type", "status", "progress", "createdBy", "createdAt", "updatedAt"],
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "type": "string" },
+        "status": { "type": "string", "enum": ["queued", "running", "completed", "failed", "cancelled"] },
+        "progress": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "startedAt": { "type": ["string", "null"], "format": "date-time" },
+        "finishedAt": { "type": ["string", "null"], "format": "date-time" },
+        "error": { "type": ["string", "null"] },
+        "result": { "type": ["object", "null"] }
+      },
+      "additionalProperties": false
+    },
+    "CorrelationRequest": {
+      "type": "object",
+      "required": ["ruleVersion"],
+      "properties": {
+        "keys": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 120 }, "maxItems": 32 },
+        "entityType": { "type": ["string", "null"], "enum": ["processo", "infraestrutura", "documento", "evento", null] },
+        "entityRef": { "type": ["string", "null"], "maxLength": 120 },
+        "windowStart": { "type": ["string", "null"], "format": "date-time" },
+        "windowEnd": { "type": ["string", "null"], "format": "date-time" },
+        "ruleVersion": { "type": "string", "const": "correlate.v1" },
+        "maxResults": { "type": "integer", "minimum": 1, "maximum": 100 }
+      },
+      "additionalProperties": false
+    },
+    "CorrelationMatch": {
+      "type": "object",
+      "required": ["rule_id", "rule_version", "source_ids", "provenance", "reason", "score"],
+      "properties": {
+        "rule_id": { "type": "string", "enum": ["CORR-KEY-01", "CORR-ENTITY-01", "CORR-WINDOW-01"] },
+        "rule_version": { "type": "string", "const": "correlate.v1" },
+        "source_ids": { "type": "array", "items": { "type": "string" }, "minItems": 2, "maxItems": 2 },
+        "provenance": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "reason": { "type": "string", "minLength": 1 },
+        "score": { "type": "number", "minimum": 0, "maximum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "CorrelationResponse": {
+      "type": "object",
+      "required": ["rule_version", "evaluated_records", "total_matches", "truncated", "matches"],
+      "properties": {
+        "rule_version": { "type": "string", "const": "correlate.v1" },
+        "evaluated_records": { "type": "integer", "minimum": 0 },
+        "total_matches": { "type": "integer", "minimum": 0 },
+        "truncated": { "type": "boolean" },
+        "matches": { "type": "array", "items": { "$ref": "#/$defs/CorrelationMatch" } }
+      },
+      "additionalProperties": false
+    }
+  }
+}

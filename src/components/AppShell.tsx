@@ -1,0 +1,216 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AccessControlProvider, useAccessControl } from './AccessControl';
+import { AuthOverlay } from './AuthOverlay';
+import { CollapsibleSidebar } from './CollapsibleSidebar';
+import { CommandSearch } from './CommandSearch';
+import { InstitutionalHeader } from './InstitutionalHeader';
+import { SystemStatus } from './SystemStatus';
+import { Workspace } from './Workspace';
+import type { OperationalWindow, Permission, WindowType } from '../types/sinse';
+
+const SIDEBAR_STORAGE_KEY = 'sinse.ui.sidebarCollapsed';
+
+const WINDOW_DEFAULTS: Record<
+  WindowType,
+  { title: string; width: number; height: number; permission?: Permission; singleton?: boolean }
+> = {
+  search: { title: 'Pesquisa Operacional', width: 520, height: 380, permission: 'search:execute' },
+  document: { title: 'Leitura Documental', width: 640, height: 480, permission: 'documents:read' },
+  audit: { title: 'Registo de Auditoria', width: 760, height: 420, permission: 'audit:read', singleton: true },
+  access: { title: 'Controlo de Acesso', width: 580, height: 420, permission: 'access:read', singleton: true },
+  status: { title: 'Estado do Sistema', width: 480, height: 400, singleton: true },
+};
+
+function AppShellInner() {
+  const { authenticated, hasPermission } = useAccessControl();
+
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const [authOpen, setAuthOpen] = useState(false);
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [windows, setWindows] = useState<OperationalWindow[]>([]);
+  const [activeWindowId, setActiveWindowId] = useState<string | null>(null);
+  const zCounterRef = useRef(10);
+  const spawnCounterRef = useRef(0);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SIDEBAR_STORAGE_KEY, String(sidebarCollapsed));
+    } catch {
+      // ignore storage errors
+    }
+  }, [sidebarCollapsed]);
+
+  // Clear privileged windows immediately on logout
+  useEffect(() => {
+    if (!authenticated) {
+      setWindows((prev) => prev.filter((w) => w.type === 'status'));
+    }
+  }, [authenticated]);
+
+  const bringToFront = useCallback((id: string) => {
+    zCounterRef.current += 1;
+    const nextZ = zCounterRef.current;
+    setWindows((prev) =>
+      prev.map((w) => (w.id === id ? { ...w, zIndex: nextZ, minimized: false } : w)),
+    );
+    setActiveWindowId(id);
+  }, []);
+
+  const openWindow = useCallback(
+    (type: WindowType, payload?: OperationalWindow['payload']) => {
+      const def = WINDOW_DEFAULTS[type];
+      if (def.permission && !hasPermission(def.permission)) {
+        if (!authenticated) {
+          setAuthOpen(true);
+        }
+        return;
+      }
+
+      if (def.singleton) {
+        const existing = windows.find((w) => w.type === type);
+        if (existing) {
+          bringToFront(existing.id);
+          return;
+        }
+      }
+
+      spawnCounterRef.current += 1;
+      zCounterRef.current += 1;
+      const offset = ((spawnCounterRef.current - 1) % 6) * 28;
+      const instanceLabel =
+        !def.singleton && windows.some((w) => w.type === type)
+          ? ` #${spawnCounterRef.current}`
+          : '';
+
+      const newWindow: OperationalWindow = {
+        id: `${type}-${Date.now()}-${spawnCounterRef.current}`,
+        type,
+        title: `${def.title}${instanceLabel}`,
+        x: 32 + offset,
+        y: 28 + offset,
+        width: def.width,
+        height: def.height,
+        zIndex: zCounterRef.current,
+        minimized: false,
+        maximized: false,
+        payload,
+      };
+
+      setWindows((prev) => [...prev, newWindow]);
+      setActiveWindowId(newWindow.id);
+    },
+    [authenticated, hasPermission, windows, bringToFront],
+  );
+
+  // Global keyboard shortcuts
+  // Ctrl+Shift+L / Cmd+Shift+L -> reveal AuthOverlay (never authenticates)
+  // Ctrl+K / Cmd+K -> open independent CommandSearch palette
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const mod = event.ctrlKey || event.metaKey;
+      if (mod && event.shiftKey && event.key.toLowerCase() === 'l') {
+        event.preventDefault();
+        setCommandOpen(false);
+        setAuthOpen(true);
+        return;
+      }
+      if (mod && !event.shiftKey && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        if (!authOpen) {
+          setCommandOpen((prev) => !prev);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [authOpen]);
+
+  const closeWindow = useCallback((id: string) => {
+    setWindows((prev) => prev.filter((w) => w.id !== id));
+    setActiveWindowId((prev) => (prev === id ? null : prev));
+  }, []);
+
+  const minimizeWindow = useCallback((id: string) => {
+    setWindows((prev) => prev.map((w) => (w.id === id ? { ...w, minimized: true } : w)));
+    setActiveWindowId((prev) => (prev === id ? null : prev));
+  }, []);
+
+  const toggleMaximize = useCallback((id: string) => {
+    zCounterRef.current += 1;
+    const nextZ = zCounterRef.current;
+    setWindows((prev) =>
+      prev.map((w) =>
+        w.id === id ? { ...w, maximized: !w.maximized, minimized: false, zIndex: nextZ } : w,
+      ),
+    );
+    setActiveWindowId(id);
+  }, []);
+
+  const updateGeometry = useCallback(
+    (id: string, patch: Partial<Pick<OperationalWindow, 'x' | 'y' | 'width' | 'height'>>) => {
+      setWindows((prev) => prev.map((w) => (w.id === id ? { ...w, ...patch } : w)));
+    },
+    [],
+  );
+
+  return (
+    <div id="app-shell" className="h-screen w-screen flex flex-col overflow-hidden bg-[#0c0d0f]">
+      {/* Zone A — InstitutionalHeader */}
+      <InstitutionalHeader
+        sidebarCollapsed={sidebarCollapsed}
+        onToggleSidebar={() => setSidebarCollapsed((prev) => !prev)}
+        onOpenAuth={() => setAuthOpen(true)}
+      />
+
+      {/* Zones B & C — CollapsibleSidebar + Empty-by-default Workspace */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        <CollapsibleSidebar
+          collapsed={sidebarCollapsed}
+          onOpenWindow={(type) => openWindow(type)}
+          onOpenCommandSearch={() => setCommandOpen(true)}
+          onRequireAuth={() => setAuthOpen(true)}
+        />
+        <Workspace
+          windows={windows}
+          activeWindowId={activeWindowId}
+          onFocus={bringToFront}
+          onClose={closeWindow}
+          onMinimize={minimizeWindow}
+          onRestore={bringToFront}
+          onToggleMaximize={toggleMaximize}
+          onUpdateGeometry={updateGeometry}
+        />
+      </div>
+
+      {/* Zone D — SystemStatus */}
+      <SystemStatus
+        onOpenDetails={() => openWindow('status')}
+        openWindowCount={windows.length}
+      />
+
+      {/* Overlays triggered strictly by explicit intent */}
+      <CommandSearch
+        open={commandOpen}
+        onClose={() => setCommandOpen(false)}
+        onOpenWindow={openWindow}
+        onOpenAuth={() => setAuthOpen(true)}
+      />
+      <AuthOverlay open={authOpen} onClose={() => setAuthOpen(false)} />
+    </div>
+  );
+}
+
+export function AppShell() {
+  return (
+    <AccessControlProvider>
+      <AppShellInner />
+    </AccessControlProvider>
+  );
+}

@@ -1,0 +1,165 @@
+{
+  "meta": {
+    "datasetVersion": "demo-2026-12-28.v1",
+    "synthetic": true,
+    "purpose": "Demonstração institucional controlada (28/12/2026) — metadados sintéticos não sensíveis.",
+    "legalReference": "Decreto Presidencial n.º 114/19",
+    "warning": "NUNCA carregar em produção sem autorização explícita. Sem dados pessoais (PII) nem perfis individuais."
+  },
+  "records": [
+    {
+      "recordKey": "DEMO-KEY-CORR-01",
+      "entityType": "processo",
+      "entityRef": "ENT-MIN-DEMO-01",
+      "provenance": "FONTE-DEMO-RT",
+      "sourceRef": "DEMO-RT-2026-001",
+      "windowStart": "2026-12-28T08:00:00Z",
+      "windowEnd": "2026-12-28T12:00:00Z",
+      "tags": ["demo", "sintetico", "coordenacao"],
+      "attributes": {
+        "canal": "interno",
+        "prioridade": 3,
+        "estado": "em_analise",
+        "classificacao": "demonstracao"
+      },
+      "demoRevision": {
+        "provenance": "FONTE-DEMO-RT-REV",
+        "sourceRef": "DEMO-RT-2026-001-R2",
+        "attributes": {
+          "canal": "interno",
+          "prioridade": 4,
+          "estado": "validado",
+          "classificacao": "demonstracao"
+        }
+      },
+      "demoArchiveAfterCreate": false
+    },
+    {
+      "recordKey": "DEMO-KEY-CORR-01",
+      "entityType": "processo",
+      "entityRef": "ENT-MIN-DEMO-01",
+      "provenance": "FONTE-DEMO-RO",
+      "sourceRef": "DEMO-RO-2026-002",
+      "windowStart": "2026-12-28T10:00:00Z",
+      "windowEnd": "2026-12-28T14:00:00Z",
+      "tags": ["demo", "sintetico", "coordenacao"],
+      "attributes": {
+        "canal": "interinstitucional",
+        "prioridade": 2,
+        "estado": "aberto",
+        "classificacao": "demonstracao"
+      },
+      "demoArchiveAfterCreate": false
+    },
+    {
+      "recordKey": "DEMO-INFRA-K01",
+      "entityType": "infraestrutura",
+      "entityRef": "NO-DEMO-REDE-01",
+      "provenance": "FONTE-DEMO-TECNICA",
+      "sourceRef": "DEMO-INF-2026-001",
+      "windowStart": "2026-12-28T09:00:00Z",
+      "windowEnd": "2026-12-28T13:00:00Z",
+      "tags": ["demo", "sintetico", "energia"],
+      "attributes": {
+        "setor": "energia",
+        "criticidade": 4,
+        "estado": "operacional",
+        "codigoUnidade": "UNID-DEMO-LAD-01",
+        "canal": "tecnico",
+        "prioridade": 4
+      },
+      "demoArchiveAfterCreate": false
+    },
+    {
+      "recordKey": "DEMO-INFRA-K02",
+      "entityType": "infraestrutura",
+      "entityRef": "NO-DEMO-REDE-01",
+      "provenance": "FONTE-DEMO-MANUT",
+      "sourceRef": "DEMO-INF-2026-002",
+      "windowStart": "2026-12-28T11:00:00Z",
+      "windowEnd": "2026-12-28T15:00:00Z",
+      "tags": ["demo", "sintetico", "energia"],
+      "attributes": {
+        "setor": "energia",
+        "criticidade": 3,
+        "estado": "manutencao_programada",
+        "codigoUnidade": "UNID-DEMO-LAD-01",
+        "canal": "tecnico",
+        "prioridade": 3
+      },
+      "demoArchiveAfterCreate": false
+    },
+    {
+      "recordKey": "DEMO-DOC-UNICO-01",
+      "entityType": "documento",
+      "entityRef": "REF-LEGAL-DEMO-01",
+      "provenance": "FONTE-DEMO-ARQUIVO",
+      "sourceRef": "DEMO-DOC-2026-001",
+      "windowStart": null,
+      "windowEnd": null,
+      "tags": ["demo", "sintetico", "normativo"],
+      "attributes": {
+        "tipoDocumental": "despacho_tecnico",
+        "referenciaLegal": "DP-114-19-DEMO-01",
+        "classificacao": "demonstracao",
+        "canal": "arquivo",
+        "prioridade": 1
+      },
+      "demoArchiveAfterCreate": false
+    },
+    {
+      "recordKey": "DEMO-DOC-ARQ-02",
+      "entityType": "documento",
+      "entityRef": "REF-LEGAL-DEMO-01",
+      "provenance": "FONTE-DEMO-LEGADO",
+      "sourceRef": "DEMO-DOC-2026-002",
+      "windowStart": null,
+      "windowEnd": null,
+      "tags": ["demo", "sintetico", "arquivado"],
+      "attributes": {
+        "tipoDocumental": "nota_interna",
+        "referenciaLegal": "DP-114-19-DEMO-02",
+        "classificacao": "demonstracao",
+        "canal": "arquivo",
+        "prioridade": 1
+      },
+      "demoArchiveAfterCreate": true
+    },
+    {
+      "recordKey": "DEMO-EVT-ISO-01",
+      "entityType": "evento",
+      "entityRef": "EVT-DEMO-NORTE-01",
+      "provenance": "FONTE-DEMO-REGISTO",
+      "sourceRef": "DEMO-EVT-2026-001",
+      "windowStart": "2026-12-20T07:00:00Z",
+      "windowEnd": "2026-12-20T08:00:00Z",
+      "tags": ["demo", "sintetico", "isolado"],
+      "attributes": {
+        "categoria": "verificacao_rotina",
+        "severidade": 1,
+        "estado": "encerrado",
+        "canal": "interno",
+        "prioridade": 1
+      },
+      "demoArchiveAfterCreate": false
+    },
+    {
+      "recordKey": "DEMO-EVT-ISO-02",
+      "entityType": "evento",
+      "entityRef": "EVT-DEMO-SUL-02",
+      "provenance": "FONTE-DEMO-REGISTO",
+      "sourceRef": "DEMO-EVT-2026-002",
+      "windowStart": "2026-12-26T16:00:00Z",
+      "windowEnd": "2026-12-26T17:00:00Z",
+      "tags": ["demo", "sintetico", "isolado"],
+      "attributes": {
+        "categoria": "verificacao_rotina",
+        "severidade": 2,
+        "estado": "encerrado",
+        "canal": "interno",
+        "prioridade": 2
+      },
+      "demoArchiveAfterCreate": false
+    }
+  ]
+}

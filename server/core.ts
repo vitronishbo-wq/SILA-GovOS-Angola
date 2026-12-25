@@ -1,0 +1,693 @@
+import crypto from 'node:crypto';
+import type { Request, Response, NextFunction } from 'express';
+
+export type Permission =
+  | 'shell:access'
+  | 'search:execute'
+  | 'documents:read'
+  | 'audit:read'
+  | 'access:read'
+  | 'system:read'
+  | 'metadata:read'
+  | 'metadata:write'
+  | 'crosslink:execute'
+  | 'jobs:read'
+  | 'jobs:cancel';
+
+export type RoleId = 'administrator' | 'analyst' | 'auditor';
+
+export interface RoleDefinition {
+  id: RoleId;
+  label: string;
+  permissions: Permission[];
+}
+
+export interface UserRecord {
+  id: string;
+  identifier: string;
+  role: RoleId;
+  passwordHash: string;
+  passwordSalt: string;
+  createdAt: string;
+  active: boolean;
+}
+
+export interface SessionRecord {
+  id: string;
+  tokenHash: string;
+  userId: string;
+  identifier: string;
+  role: RoleId;
+  permissions: Permission[];
+  createdAt: string;
+  expiresAt: string;
+  ip: string;
+}
+
+export interface AuditEvent {
+  id: string;
+  timestamp: string;
+  event:
+    | 'AUTH_BOOTSTRAP_COMPLETED'
+    | 'AUTH_BOOTSTRAP_REJECTED'
+    | 'AUTH_IDENTIFY_SUBMITTED'
+    | 'AUTH_LOGIN_SUCCESS'
+    | 'AUTH_LOGIN_FAILED'
+    | 'AUTH_RATE_LIMITED'
+    | 'AUTH_LOGOUT'
+    | 'SESSION_EXPIRED'
+    | 'ACCESS_DENIED'
+    | 'SEARCH_EXECUTED'
+    | 'AUDIT_VIEWED'
+    | 'METADATA_CREATED'
+    | 'METADATA_UPDATED'
+    | 'METADATA_ARCHIVED'
+    | 'METADATA_REJECTED_PII'
+    | 'METADATA_CORRELATED'
+    | 'CORRELATION_REJECTED'
+    | 'CROSSLINK_EXECUTED'
+    | 'TASKJOB_CANCELLED';
+  actor: string;
+  outcome: 'ALLOWED' | 'DENIED' | 'INFO';
+  ip: string;
+  detail: string;
+}
+
+export interface CommandDefinition {
+  id: string;
+  label: string;
+  category: 'Navegação' | 'Operações' | 'Segurança' | 'Sistema';
+  shortcut?: string;
+  requiredPermission: Permission;
+  windowType: 'search' | 'document' | 'audit' | 'access' | 'status';
+  available: boolean;
+  description: string;
+}
+
+export const ROLES: Record<RoleId, RoleDefinition> = {
+  administrator: {
+    id: 'administrator',
+    label: 'Administrador do Sistema',
+    permissions: [
+      'shell:access',
+      'search:execute',
+      'documents:read',
+      'audit:read',
+      'access:read',
+      'system:read',
+      'metadata:read',
+      'metadata:write',
+      'crosslink:execute',
+      'jobs:read',
+      'jobs:cancel',
+    ],
+  },
+  analyst: {
+    id: 'analyst',
+    label: 'Analista Autorizado',
+    permissions: [
+      'shell:access',
+      'search:execute',
+      'documents:read',
+      'system:read',
+      'metadata:read',
+      'metadata:write',
+      'crosslink:execute',
+      'jobs:read',
+      'jobs:cancel',
+    ],
+  },
+  auditor: {
+    id: 'auditor',
+    label: 'Auditor de Segurança',
+    permissions: [
+      'shell:access',
+      'audit:read',
+      'access:read',
+      'system:read',
+      'metadata:read',
+      'jobs:read',
+    ],
+  },
+};
+
+export const COMMAND_CATALOG: CommandDefinition[] = [
+  {
+    id: 'open-search',
+    label: 'Pesquisa Operacional',
+    category: 'Operações',
+    shortcut: 'Ctrl+K',
+    requiredPermission: 'search:execute',
+    windowType: 'search',
+    available: true,
+    description: 'Abrir janela independente de pesquisa com filtros essenciais.',
+  },
+  {
+    id: 'open-document',
+    label: 'Leitura Documental',
+    category: 'Operações',
+    shortcut: 'Ctrl+Shift+D',
+    requiredPermission: 'documents:read',
+    windowType: 'document',
+    available: true,
+    description: 'Abrir janela documental independente para consulta e expansão.',
+  },
+  {
+    id: 'open-audit',
+    label: 'Registo de Auditoria',
+    category: 'Segurança',
+    shortcut: 'Ctrl+Shift+A',
+    requiredPermission: 'audit:read',
+    windowType: 'audit',
+    available: true,
+    description: 'Consultar eventos de segurança e sessões registados no servidor.',
+  },
+  {
+    id: 'open-access',
+    label: 'Controlo de Acesso',
+    category: 'Segurança',
+    shortcut: 'Ctrl+Shift+P',
+    requiredPermission: 'access:read',
+    windowType: 'access',
+    available: true,
+    description: 'Verificar sessão activa, perfil e matriz de permissões.',
+  },
+  {
+    id: 'open-status',
+    label: 'Estado do Sistema',
+    category: 'Sistema',
+    shortcut: 'Ctrl+Shift+S',
+    requiredPermission: 'system:read',
+    windowType: 'status',
+    available: true,
+    description: 'Consultar estado técnico mínimo e verificável do servidor.',
+  },
+];
+
+export const SESSION_COOKIE_NAME = 'sinse_session';
+export const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
+const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+const RATE_LIMIT_MAX_ATTEMPTS = 5;
+const MAX_AUDIT_EVENTS = 500;
+const SCRYPT_KEY_LENGTH = 64;
+
+export function hashPassword(password: string, existingSalt?: string): { hash: string; salt: string } {
+  const salt = existingSalt ?? crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, SCRYPT_KEY_LENGTH).toString('hex');
+  return { hash: derived, salt };
+}
+
+export function verifyPassword(password: string, expectedHash: string, salt: string): boolean {
+  const candidate = crypto.scryptSync(password, salt, SCRYPT_KEY_LENGTH);
+  const stored = Buffer.from(expectedHash, 'hex');
+  if (candidate.length !== stored.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(candidate, stored);
+}
+
+export function hashToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken).digest('hex');
+}
+
+export function normalizeIdentifier(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim().toLowerCase();
+  if (trimmed.length < 3 || trimmed.length > 120) return null;
+  if (!/^[a-z0-9._@\-]+$/.test(trimmed)) return null;
+  return trimmed;
+}
+
+export function validateNewPassword(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  if (value.length < 10 || value.length > 128) return null;
+  return value;
+}
+
+export function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!cookieHeader) return result;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    try {
+      result[key] = decodeURIComponent(val);
+    } catch {
+      result[key] = val;
+    }
+  }
+  return result;
+}
+
+export function getClientIp(req: Request): string {
+  const raw = req.ip || req.socket.remoteAddress || 'unknown';
+  return String(raw).slice(0, 64);
+}
+
+export function parseAllowedOrigins(raw = process.env.ALLOWED_ORIGINS): Set<string> {
+  const allowed = new Set<string>();
+  if (!raw) return allowed;
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    try {
+      allowed.add(new URL(trimmed).origin);
+    } catch {
+      // ignore malformed origin entries
+    }
+  }
+  return allowed;
+}
+
+export function isRequestCsrfSafe(req: Request, allowedOrigins = parseAllowedOrigins()): boolean {
+  const origin = req.get('origin');
+  const host = req.get('x-forwarded-host') || req.get('host');
+
+  // Strict Origin validation: whenever Origin is present it MUST match ALLOWED_ORIGINS or Host.
+  if (origin) {
+    try {
+      const originUrl = new URL(origin);
+      if (allowedOrigins.size > 0) {
+        return allowedOrigins.has(originUrl.origin);
+      }
+      return Boolean(host) && originUrl.host === host;
+    } catch {
+      return false;
+    }
+  }
+
+  // Non-browser / same-origin callers without Origin must send the explicit custom header.
+  return req.get('x-requested-with') === 'SINSE-Client';
+}
+
+export function shouldUseSecureCookie(req: Request): boolean {
+  if (process.env.NODE_ENV === 'production') return true;
+  if (req.secure) return true;
+  const proto = req.get('x-forwarded-proto');
+  if (typeof proto === 'string' && proto.split(',')[0].trim().toLowerCase() === 'https') {
+    return true;
+  }
+  return false;
+}
+
+export function setSessionCookie(req: Request, res: Response, rawToken: string, maxAgeSeconds: number): void {
+  const secure = shouldUseSecureCookie(req);
+  const attrs = secure
+    ? `Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${maxAgeSeconds}`
+    : `Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}`;
+  res.setHeader('Set-Cookie', `${SESSION_COOKIE_NAME}=${encodeURIComponent(rawToken)}; ${attrs}`);
+}
+
+export function clearSessionCookie(req: Request, res: Response): void {
+  const secure = shouldUseSecureCookie(req);
+  const attrs = secure
+    ? 'Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0'
+    : 'Path=/; HttpOnly; SameSite=Lax; Max-Age=0';
+  res.setHeader('Set-Cookie', `${SESSION_COOKIE_NAME}=; ${attrs}`);
+}
+
+export function timingSafeTokenEqual(provided: unknown, expected: string): boolean {
+  if (typeof provided !== 'string' || !expected) return false;
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+interface RateBucket {
+  count: number;
+  resetAt: number;
+}
+
+export class SecurityStore {
+  private readonly users = new Map<string, UserRecord>();
+  private readonly sessions = new Map<string, SessionRecord>();
+  private readonly auditEvents: AuditEvent[] = [];
+  private readonly rateBuckets = new Map<string, RateBucket>();
+  private readonly envControlledAdmin: boolean;
+  private readonly bootstrapEnabled: boolean;
+  private readonly bootstrapToken: string;
+  public readonly startedAt = new Date();
+  public readonly apiContractVersion = '1.0.0';
+
+  constructor(options?: {
+    adminIdentifier?: string;
+    adminPassword?: string;
+    enableBootstrap?: boolean;
+    bootstrapToken?: string;
+  }) {
+    const envIdentifier = normalizeIdentifier(
+      options?.adminIdentifier ?? process.env.SINSE_ADMIN_IDENTIFIER,
+    );
+    const envPassword = options?.adminPassword ?? process.env.SINSE_ADMIN_PASSWORD;
+    this.bootstrapEnabled =
+      options?.enableBootstrap ??
+      String(process.env.SINSE_ENABLE_BOOTSTRAP ?? '').toLowerCase() === 'true';
+    this.bootstrapToken = (options?.bootstrapToken ?? process.env.SINSE_BOOTSTRAP_TOKEN ?? '').trim();
+
+    if (envIdentifier && typeof envPassword === 'string' && envPassword.length >= 10) {
+      const { hash, salt } = hashPassword(envPassword);
+      this.users.set(envIdentifier, {
+        id: crypto.randomUUID(),
+        identifier: envIdentifier,
+        role: 'administrator',
+        passwordHash: hash,
+        passwordSalt: salt,
+        createdAt: new Date().toISOString(),
+        active: true,
+      });
+      this.envControlledAdmin = true;
+    } else {
+      this.envControlledAdmin = false;
+    }
+  }
+
+  public isBootstrapAllowed(): boolean {
+    return (
+      !this.envControlledAdmin &&
+      this.users.size === 0 &&
+      this.bootstrapEnabled &&
+      this.bootstrapToken.length >= 16
+    );
+  }
+
+  public isBootstrapRequired(): boolean {
+    return this.isBootstrapAllowed();
+  }
+
+  public verifyBootstrapToken(token: unknown): boolean {
+    if (!this.bootstrapEnabled || this.bootstrapToken.length < 16) return false;
+    return timingSafeTokenEqual(token, this.bootstrapToken);
+  }
+
+  public seedUser(identifier: string, password: string, role: RoleId): UserRecord {
+    const normalized = normalizeIdentifier(identifier);
+    if (!normalized) {
+      throw new Error('Identificador inválido.');
+    }
+    const { hash, salt } = hashPassword(password);
+    const user: UserRecord = {
+      id: crypto.randomUUID(),
+      identifier: normalized,
+      role,
+      passwordHash: hash,
+      passwordSalt: salt,
+      createdAt: new Date().toISOString(),
+      active: true,
+    };
+    this.users.set(normalized, user);
+    return user;
+  }
+
+  public recordAudit(entry: Omit<AuditEvent, 'id' | 'timestamp'>): AuditEvent {
+    const event: AuditEvent = {
+      id: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      ...entry,
+    };
+    this.auditEvents.unshift(event);
+    if (this.auditEvents.length > MAX_AUDIT_EVENTS) {
+      this.auditEvents.length = MAX_AUDIT_EVENTS;
+    }
+    return event;
+  }
+
+  public listAuditEvents(limit = 100): AuditEvent[] {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+    return this.auditEvents.slice(0, safeLimit);
+  }
+
+  public checkRateLimit(key: string): { allowed: boolean; retryAfterSeconds: number } {
+    const now = Date.now();
+    const bucket = this.rateBuckets.get(key);
+    if (!bucket || now >= bucket.resetAt) {
+      return { allowed: true, retryAfterSeconds: 0 };
+    }
+    if (bucket.count >= RATE_LIMIT_MAX_ATTEMPTS) {
+      return {
+        allowed: false,
+        retryAfterSeconds: Math.max(1, Math.ceil((bucket.resetAt - now) / 1000)),
+      };
+    }
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
+
+  public registerFailedAttempt(key: string): { blocked: boolean; retryAfterSeconds: number } {
+    const now = Date.now();
+    const bucket = this.rateBuckets.get(key);
+    if (!bucket || now >= bucket.resetAt) {
+      this.rateBuckets.set(key, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
+      return { blocked: false, retryAfterSeconds: 0 };
+    }
+    bucket.count += 1;
+    if (bucket.count >= RATE_LIMIT_MAX_ATTEMPTS) {
+      return {
+        blocked: true,
+        retryAfterSeconds: Math.max(1, Math.ceil((bucket.resetAt - now) / 1000)),
+      };
+    }
+    return { blocked: false, retryAfterSeconds: 0 };
+  }
+
+  public clearRateLimit(key: string): void {
+    this.rateBuckets.delete(key);
+  }
+
+  public bootstrapAdmin(
+    identifier: string,
+    password: string,
+    bootstrapToken: unknown,
+    ip: string,
+  ): { user: UserRecord | null; status: 201 | 403 | 409 } {
+    if (!this.bootstrapEnabled || this.bootstrapToken.length < 16) {
+      this.recordAudit({
+        event: 'AUTH_BOOTSTRAP_REJECTED',
+        actor: identifier,
+        outcome: 'DENIED',
+        ip,
+        detail: 'Bootstrap desactivado no servidor (flag/token ausente).',
+      });
+      return { user: null, status: 403 };
+    }
+    if (this.envControlledAdmin || this.users.size > 0) {
+      this.recordAudit({
+        event: 'AUTH_BOOTSTRAP_REJECTED',
+        actor: identifier,
+        outcome: 'DENIED',
+        ip,
+        detail: 'Configuração inicial já concluída ou gerida por variáveis de ambiente.',
+      });
+      return { user: null, status: 409 };
+    }
+    if (!this.verifyBootstrapToken(bootstrapToken)) {
+      this.recordAudit({
+        event: 'AUTH_BOOTSTRAP_REJECTED',
+        actor: identifier,
+        outcome: 'DENIED',
+        ip,
+        detail: 'Token de bootstrap inválido.',
+      });
+      return { user: null, status: 403 };
+    }
+    const { hash, salt } = hashPassword(password);
+    const user: UserRecord = {
+      id: crypto.randomUUID(),
+      identifier,
+      role: 'administrator',
+      passwordHash: hash,
+      passwordSalt: salt,
+      createdAt: new Date().toISOString(),
+      active: true,
+    };
+    this.users.set(identifier, user);
+    this.recordAudit({
+      event: 'AUTH_BOOTSTRAP_COMPLETED',
+      actor: identifier,
+      outcome: 'ALLOWED',
+      ip,
+      detail: 'Credencial inicial definida no servidor (hash scrypt com salt aleatório).',
+    });
+    return { user, status: 201 };
+  }
+
+  public authenticate(identifier: string, password: string, ip: string): { ok: boolean; user?: UserRecord; reason?: string } {
+    const rateKey = `${ip}:${identifier}`;
+    const limit = this.checkRateLimit(rateKey);
+    if (!limit.allowed) {
+      this.recordAudit({
+        event: 'AUTH_RATE_LIMITED',
+        actor: identifier,
+        outcome: 'DENIED',
+        ip,
+        detail: `Tentativas excedidas. Bloqueio temporário (${limit.retryAfterSeconds}s).`,
+      });
+      return { ok: false, reason: 'rate_limited' };
+    }
+
+    const user = this.users.get(identifier);
+    if (!user || !user.active) {
+      // Constant-work dummy hash check to reduce timing differences
+      hashPassword(password, '00000000000000000000000000000000');
+      this.registerFailedAttempt(rateKey);
+      this.recordAudit({
+        event: 'AUTH_LOGIN_FAILED',
+        actor: identifier,
+        outcome: 'DENIED',
+        ip,
+        detail: 'Credenciais inválidas.',
+      });
+      return { ok: false, reason: 'invalid_credentials' };
+    }
+
+    const valid = verifyPassword(password, user.passwordHash, user.passwordSalt);
+    if (!valid) {
+      const attempt = this.registerFailedAttempt(rateKey);
+      this.recordAudit({
+        event: attempt.blocked ? 'AUTH_RATE_LIMITED' : 'AUTH_LOGIN_FAILED',
+        actor: identifier,
+        outcome: 'DENIED',
+        ip,
+        detail: attempt.blocked
+          ? `Limite de tentativas atingido (${attempt.retryAfterSeconds}s).`
+          : 'Credenciais inválidas.',
+      });
+      return { ok: false, reason: attempt.blocked ? 'rate_limited' : 'invalid_credentials' };
+    }
+
+    this.clearRateLimit(rateKey);
+    this.recordAudit({
+      event: 'AUTH_LOGIN_SUCCESS',
+      actor: user.identifier,
+      outcome: 'ALLOWED',
+      ip,
+      detail: `Sessão criada com perfil ${user.role}.`,
+    });
+    return { ok: true, user };
+  }
+
+  public createSession(user: UserRecord, ip: string): { rawToken: string; session: SessionRecord } {
+    const rawToken = crypto.randomBytes(32).toString('base64url');
+    const tokenHash = hashToken(rawToken);
+    const now = Date.now();
+    const roleDef = ROLES[user.role];
+    const session: SessionRecord = {
+      id: crypto.randomUUID(),
+      tokenHash,
+      userId: user.id,
+      identifier: user.identifier,
+      role: user.role,
+      permissions: [...roleDef.permissions],
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + SESSION_TTL_MS).toISOString(),
+      ip,
+    };
+    this.sessions.set(tokenHash, session);
+    return { rawToken, session };
+  }
+
+  public getSessionFromToken(rawToken: string | undefined): SessionRecord | null {
+    if (!rawToken) return null;
+    const tokenHash = hashToken(rawToken);
+    const session = this.sessions.get(tokenHash);
+    if (!session) return null;
+    if (Date.now() >= new Date(session.expiresAt).getTime()) {
+      this.sessions.delete(tokenHash);
+      this.recordAudit({
+        event: 'SESSION_EXPIRED',
+        actor: session.identifier,
+        outcome: 'INFO',
+        ip: session.ip,
+        detail: 'Sessão expirada e removida.',
+      });
+      return null;
+    }
+    return session;
+  }
+
+  public revokeSession(rawToken: string | undefined, ip: string): boolean {
+    if (!rawToken) return false;
+    const tokenHash = hashToken(rawToken);
+    const existing = this.sessions.get(tokenHash);
+    if (!existing) return false;
+    this.sessions.delete(tokenHash);
+    this.recordAudit({
+      event: 'AUTH_LOGOUT',
+      actor: existing.identifier,
+      outcome: 'ALLOWED',
+      ip,
+      detail: 'Sessão encerrada pelo utilizador.',
+    });
+    return true;
+  }
+
+  public activeSessionCount(): number {
+    const now = Date.now();
+    for (const [key, session] of this.sessions.entries()) {
+      if (now >= new Date(session.expiresAt).getTime()) {
+        this.sessions.delete(key);
+      }
+    }
+    return this.sessions.size;
+  }
+
+  public registeredUserCount(): number {
+    return this.users.size;
+  }
+}
+
+export interface AuthedRequest extends Request {
+  sinseSession?: SessionRecord;
+}
+
+export function attachSession(store: SecurityStore) {
+  return (req: AuthedRequest, _res: Response, next: NextFunction): void => {
+    const cookies = parseCookies(req.headers.cookie);
+    const rawToken = cookies[SESSION_COOKIE_NAME];
+    const session = store.getSessionFromToken(rawToken);
+    if (session) {
+      req.sinseSession = session;
+    }
+    next();
+  };
+}
+
+export function requireAuth(store: SecurityStore) {
+  return (req: AuthedRequest, res: Response, next: NextFunction): void => {
+    if (!req.sinseSession) {
+      store.recordAudit({
+        event: 'ACCESS_DENIED',
+        actor: 'anonymous',
+        outcome: 'DENIED',
+        ip: getClientIp(req),
+        detail: `Acesso não autenticado a ${req.method} ${req.path}.`,
+      });
+      res.status(401).json({ error: 'Sessão não autenticada.' });
+      return;
+    }
+    next();
+  };
+}
+
+export function requirePermission(store: SecurityStore, permission: Permission) {
+  return (req: AuthedRequest, res: Response, next: NextFunction): void => {
+    const session = req.sinseSession;
+    if (!session) {
+      res.status(401).json({ error: 'Sessão não autenticada.' });
+      return;
+    }
+    if (!session.permissions.includes(permission)) {
+      store.recordAudit({
+        event: 'ACCESS_DENIED',
+        actor: session.identifier,
+        outcome: 'DENIED',
+        ip: getClientIp(req),
+        detail: `Permissão insuficiente (${permission}) para ${req.path}.`,
+      });
+      res.status(403).json({ error: 'Permissão insuficiente.' });
+      return;
+    }
+    next();
+  };
+}

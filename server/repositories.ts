@@ -1,0 +1,785 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+export interface CoreContractMeta {
+  contractVersion: string;
+  defaultRuleVersion: string;
+  piiDeniedKeys: string[];
+  jobStatuses: Array<'queued' | 'running' | 'completed' | 'failed' | 'cancelled'>;
+  jobTerminalStatuses: Array<'completed' | 'failed' | 'cancelled'>;
+  correlation?: {
+    ruleVersion?: string;
+    defaultMaxResults?: number;
+    maxResults?: number;
+    maxSourceRecords?: number;
+    ruleIds?: string[];
+  };
+  entityAttributeSchemas?: Record<string, unknown>;
+}
+
+const CONTRACT_FILE_PATH = path.resolve(process.cwd(), 'schemas', 'contracts', 'core.v1.json');
+
+export function loadCoreContract(): { raw: Record<string, unknown>; meta: CoreContractMeta } {
+  const text = fs.readFileSync(CONTRACT_FILE_PATH, 'utf-8');
+  const parsed = JSON.parse(text) as Record<string, unknown>;
+  const meta = parsed['x-sinse-meta'] as CoreContractMeta;
+  return { raw: parsed, meta };
+}
+
+export const CORE_CONTRACT = loadCoreContract();
+const PII_DENIED_SET = new Set(CORE_CONTRACT.meta.piiDeniedKeys.map((k) => k.toLowerCase()));
+const TERMINAL_JOB_STATUSES = new Set<string>(CORE_CONTRACT.meta.jobTerminalStatuses);
+
+export class PersistenceConfigError extends Error {
+  public readonly code = 'PERSISTENCE_NOT_CONFIGURED';
+  constructor(message: string) {
+    super(message);
+    this.name = 'PersistenceConfigError';
+  }
+}
+
+export class DomainValidationError extends Error {
+  public readonly code = 'DOMAIN_VALIDATION_ERROR';
+  constructor(message: string) {
+    super(message);
+    this.name = 'DomainValidationError';
+  }
+}
+
+export type JobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+
+export interface MetadataRecord {
+  id: string;
+  recordKey: string;
+  version: number;
+  entityType: string;
+  entityRef: string;
+  provenance: string;
+  sourceRef: string;
+  windowStart: string | null;
+  windowEnd: string | null;
+  tags: string[];
+  attributes: Record<string, string | number | boolean | null>;
+  archived: boolean;
+  createdBy: string;
+  createdAt: string;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface MetadataVersionEntry {
+  id: string;
+  recordId: string;
+  version: number;
+  changeType: 'created' | 'updated' | 'archived';
+  snapshot: MetadataRecord;
+  changedBy: string;
+  changedAt: string;
+}
+
+export interface MetadataInput {
+  recordKey: string;
+  entityType: string;
+  entityRef: string;
+  provenance: string;
+  sourceRef: string;
+  windowStart?: string | null;
+  windowEnd?: string | null;
+  tags?: string[];
+  attributes?: Record<string, string | number | boolean | null>;
+}
+
+export interface CrossLinkQuery {
+  keys?: string[];
+  entityType?: string | null;
+  entityRef?: string | null;
+  windowStart?: string | null;
+  windowEnd?: string | null;
+  ruleVersion: string;
+  minScore?: number;
+}
+
+export interface CrossLinkMatch {
+  sourceId: string;
+  targetId: string;
+  sourceKey: string;
+  targetKey: string;
+  score: number;
+  ruleVersion: string;
+  reasons: string[];
+}
+
+export interface CrossLinkResult {
+  ruleVersion: string;
+  evaluatedRecords: number;
+  matchCount: number;
+  matches: CrossLinkMatch[];
+}
+
+export interface CorrelationCriteria {
+  keys?: string[];
+  entityType?: string | null;
+  entityRef?: string | null;
+  windowStart?: string | null;
+  windowEnd?: string | null;
+  ruleVersion?: string;
+  maxResults?: number;
+}
+
+export interface CorrelationMatchEntry {
+  rule_id: string;
+  rule_version: string;
+  source_ids: string[];
+  provenance: string[];
+  reason: string;
+  score: number;
+}
+
+export interface CorrelationResponse {
+  rule_version: string;
+  evaluated_records: number;
+  total_matches: number;
+  truncated: boolean;
+  matches: CorrelationMatchEntry[];
+}
+
+export interface TaskJob {
+  id: string;
+  type: string;
+  status: JobStatus;
+  progress: number;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  error: string | null;
+  result: CrossLinkResult | null;
+}
+
+export interface CoreRepository {
+  readonly mode: 'memory-dev' | 'database';
+  listMetadata(entityType?: string | null, includeArchived?: boolean): MetadataRecord[];
+  getMetadata(id: string): MetadataRecord | null;
+  createMetadata(input: MetadataInput, actor: string): MetadataRecord;
+  updateMetadata(id: string, input: Partial<MetadataInput>, actor: string): MetadataRecord | null;
+  archiveMetadata(id: string, actor: string): MetadataRecord | null;
+  listMetadataHistory(id: string): MetadataVersionEntry[];
+  createJob(type: string, actor: string): TaskJob;
+  updateJob(
+    id: string,
+    patch: Partial<Pick<TaskJob, 'status' | 'progress' | 'result' | 'error'>>,
+  ): TaskJob | null;
+  getJob(id: string): TaskJob | null;
+  listJobs(limit?: number): TaskJob[];
+  cancelJob(id: string): TaskJob | null;
+}
+
+export function assertNoPiiAttributes(attributes: Record<string, unknown>): void {
+  for (const rawKey of Object.keys(attributes)) {
+    if (PII_DENIED_SET.has(rawKey.trim().toLowerCase())) {
+      throw new DomainValidationError(
+        `Campo não permitido por política anti-PII/tracking: ${rawKey}`,
+      );
+    }
+  }
+}
+
+export function validateMetadataInput(raw: unknown, partial = false): Partial<MetadataInput> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new DomainValidationError('Payload de metadados inválido.');
+  }
+  const obj = raw as Record<string, unknown>;
+  const out: Partial<MetadataInput> = {};
+
+  const requireStr = (key: keyof MetadataInput, min: number, max: number) => {
+    const val = obj[key];
+    if (val === undefined && partial) return;
+    if (typeof val !== 'string' || val.trim().length < min || val.trim().length > max) {
+      throw new DomainValidationError(`Campo obrigatório inválido: ${key}`);
+    }
+    (out as Record<string, unknown>)[key] = val.trim();
+  };
+
+  requireStr('recordKey', 2, 120);
+  requireStr('entityType', 2, 64);
+  requireStr('entityRef', 2, 120);
+  requireStr('provenance', 2, 160);
+  requireStr('sourceRef', 2, 160);
+
+  if (obj.windowStart !== undefined) {
+    if (obj.windowStart === null || obj.windowStart === '') out.windowStart = null;
+    else if (typeof obj.windowStart === 'string' && !Number.isNaN(Date.parse(obj.windowStart))) {
+      out.windowStart = new Date(obj.windowStart).toISOString();
+    } else throw new DomainValidationError('windowStart inválido (use ISO-8601).');
+  }
+  if (obj.windowEnd !== undefined) {
+    if (obj.windowEnd === null || obj.windowEnd === '') out.windowEnd = null;
+    else if (typeof obj.windowEnd === 'string' && !Number.isNaN(Date.parse(obj.windowEnd))) {
+      out.windowEnd = new Date(obj.windowEnd).toISOString();
+    } else throw new DomainValidationError('windowEnd inválido (use ISO-8601).');
+  }
+
+  if (obj.tags !== undefined) {
+    if (!Array.isArray(obj.tags) || obj.tags.length > 24) {
+      throw new DomainValidationError('tags deve ser uma lista até 24 itens.');
+    }
+    out.tags = obj.tags
+      .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+      .map((t) => t.trim().slice(0, 48));
+  } else if (!partial) {
+    out.tags = [];
+  }
+
+  if (obj.attributes !== undefined) {
+    if (!obj.attributes || typeof obj.attributes !== 'object' || Array.isArray(obj.attributes)) {
+      throw new DomainValidationError('attributes deve ser um objecto chave/valor.');
+    }
+    const clean: Record<string, string | number | boolean | null> = {};
+    for (const [k, v] of Object.entries(obj.attributes as Record<string, unknown>)) {
+      if (v !== null && !['string', 'number', 'boolean'].includes(typeof v)) {
+        throw new DomainValidationError(`Valor inválido para atributo: ${k}`);
+      }
+      clean[k.trim()] = v as string | number | boolean | null;
+    }
+    assertNoPiiAttributes(clean);
+    out.attributes = clean;
+  } else if (!partial) {
+    out.attributes = {};
+  }
+
+  return out;
+}
+
+function parseTs(value: string | null | undefined): number | null {
+  if (!value) return null;
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+function windowsOverlap(
+  sa?: string | null,
+  ea?: string | null,
+  sb?: string | null,
+  eb?: string | null,
+): boolean {
+  const a1 = parseTs(sa);
+  const a2 = parseTs(ea);
+  const b1 = parseTs(sb);
+  const b2 = parseTs(eb);
+  if (a1 === null && a2 === null) return false;
+  if (b1 === null && b2 === null) return false;
+  const loA = a1 ?? a2!;
+  const hiA = a2 ?? a1!;
+  const loB = b1 ?? b2!;
+  const hiB = b2 ?? b1!;
+  return loA <= hiB && loB <= hiA;
+}
+
+/** Preview adapter mirroring backend/app/domain.py using core.v1.json constants. */
+export function computeCrossLinks(records: MetadataRecord[], query: CrossLinkQuery): CrossLinkResult {
+  const ruleVersion = query.ruleVersion || CORE_CONTRACT.meta.defaultRuleVersion;
+  if (ruleVersion !== CORE_CONTRACT.meta.defaultRuleVersion) {
+    throw new DomainValidationError(`Versão de regra não suportada: ${ruleVersion}`);
+  }
+
+  const keys = new Set((query.keys ?? []).map((k) => k.trim().toLowerCase()).filter(Boolean));
+  const entityType = query.entityType?.trim().toLowerCase() || null;
+  const entityRef = query.entityRef?.trim().toLowerCase() || null;
+  const minScore = typeof query.minScore === 'number' ? query.minScore : 0.35;
+
+  let active = records.filter((r) => !r.archived);
+  if (entityType) {
+    active = active.filter((r) => r.entityType.toLowerCase() === entityType);
+  }
+
+  const matches: CrossLinkMatch[] = [];
+  for (let i = 0; i < active.length; i += 1) {
+    for (let j = i + 1; j < active.length; j += 1) {
+      const a = active[i];
+      const b = active[j];
+      let score = 0;
+      const reasons: string[] = [];
+
+      if (keys.size > 0 && (keys.has(a.recordKey.toLowerCase()) || keys.has(b.recordKey.toLowerCase()))) {
+        score += 0.25;
+        reasons.push('key_match_query');
+      }
+      if (a.recordKey.toLowerCase() === b.recordKey.toLowerCase()) {
+        score += 0.4;
+        reasons.push('shared_record_key');
+      }
+      if (
+        a.entityType.toLowerCase() === b.entityType.toLowerCase() &&
+        a.entityRef.toLowerCase() === b.entityRef.toLowerCase()
+      ) {
+        score += 0.45;
+        reasons.push('shared_entity_ref');
+        if (entityRef && a.entityRef.toLowerCase() === entityRef) {
+          score += 0.1;
+          reasons.push('entity_ref_match_query');
+        }
+      }
+
+      const tagSetA = new Set(a.tags.map((t) => t.toLowerCase()));
+      const sharedTags = Array.from(new Set(b.tags.map((t) => t.toLowerCase()).filter((t) => tagSetA.has(t)))).sort();
+      if (sharedTags.length > 0) {
+        score += Math.min(0.25, 0.1 * sharedTags.length);
+        reasons.push(`shared_tags:${sharedTags.join(',')}`);
+      }
+
+      if (windowsOverlap(a.windowStart, a.windowEnd, b.windowStart, b.windowEnd)) {
+        if (query.windowStart || query.windowEnd) {
+          if (
+            windowsOverlap(a.windowStart, a.windowEnd, query.windowStart, query.windowEnd) &&
+            windowsOverlap(b.windowStart, b.windowEnd, query.windowStart, query.windowEnd)
+          ) {
+            score += 0.2;
+            reasons.push('temporal_window_overlap_query');
+          }
+        } else {
+          score += 0.15;
+          reasons.push('temporal_window_overlap');
+        }
+      }
+
+      const finalScore = Math.round(Math.min(1, score) * 10000) / 10000;
+      if (finalScore >= minScore && reasons.length > 0) {
+        matches.push({
+          sourceId: a.id,
+          targetId: b.id,
+          sourceKey: a.recordKey,
+          targetKey: b.recordKey,
+          score: finalScore,
+          ruleVersion,
+          reasons,
+        });
+      }
+    }
+  }
+
+  matches.sort((x, y) => y.score - x.score || x.sourceKey.localeCompare(y.sourceKey) || x.targetKey.localeCompare(y.targetKey));
+  return {
+    ruleVersion,
+    evaluatedRecords: active.length,
+    matchCount: matches.length,
+    matches,
+  };
+}
+
+const CORRELATION_RULE_VERSION = CORE_CONTRACT.meta.correlation?.ruleVersion ?? 'correlate.v1';
+const CORRELATION_DEFAULT_MAX_RESULTS = CORE_CONTRACT.meta.correlation?.defaultMaxResults ?? 25;
+const CORRELATION_MAX_RESULTS = CORE_CONTRACT.meta.correlation?.maxResults ?? 100;
+const CORRELATION_MAX_SOURCE_RECORDS = CORE_CONTRACT.meta.correlation?.maxSourceRecords ?? 500;
+const ALLOWED_ENTITY_TYPES = new Set(
+  Object.keys(CORE_CONTRACT.meta.entityAttributeSchemas ?? {}).map((k) => k.toLowerCase()),
+);
+const CORRELATION_ALLOWED_CRITERIA = new Set([
+  'keys',
+  'entityType',
+  'entityRef',
+  'windowStart',
+  'windowEnd',
+  'ruleVersion',
+  'maxResults',
+]);
+
+function isRecordCorrelatable(record: MetadataRecord): boolean {
+  if (record.archived) return false;
+  const etype = record.entityType?.trim().toLowerCase();
+  if (!etype || !ALLOWED_ENTITY_TYPES.has(etype)) return false;
+  if (record.attributes && typeof record.attributes === 'object') {
+    for (const rawKey of Object.keys(record.attributes)) {
+      if (PII_DENIED_SET.has(rawKey.trim().toLowerCase())) return false;
+    }
+  }
+  return true;
+}
+
+/** Preview adapter mirroring backend/app/domain.py correlate_metadata (correlate.v1). */
+export function correlateMetadata(
+  records: MetadataRecord[],
+  criteria: Record<string, unknown>,
+): CorrelationResponse {
+  if (!criteria || typeof criteria !== 'object' || Array.isArray(criteria)) {
+    throw new DomainValidationError('Critérios de correlação inválidos.');
+  }
+  const extraKeys = Object.keys(criteria).filter((k) => !CORRELATION_ALLOWED_CRITERIA.has(k));
+  if (extraKeys.length > 0) {
+    throw new DomainValidationError(`Critérios não permitidos: ${extraKeys.sort().join(', ')}.`);
+  }
+
+  const ruleVersion =
+    criteria.ruleVersion === undefined ? CORRELATION_RULE_VERSION : String(criteria.ruleVersion);
+  if (ruleVersion !== CORRELATION_RULE_VERSION) {
+    throw new DomainValidationError(
+      `Versão de regra não suportada: '${ruleVersion}' (esperado '${CORRELATION_RULE_VERSION}').`,
+    );
+  }
+
+  const maxResultsRaw =
+    criteria.maxResults === undefined ? CORRELATION_DEFAULT_MAX_RESULTS : criteria.maxResults;
+  if (typeof maxResultsRaw !== 'number' || !Number.isInteger(maxResultsRaw)) {
+    throw new DomainValidationError('maxResults deve ser um inteiro.');
+  }
+  if (maxResultsRaw < 1 || maxResultsRaw > CORRELATION_MAX_RESULTS) {
+    throw new DomainValidationError(`maxResults deve estar entre 1 e ${CORRELATION_MAX_RESULTS}.`);
+  }
+
+  const rawKeys = criteria.keys ?? [];
+  if (!Array.isArray(rawKeys) || rawKeys.length > 32) {
+    throw new DomainValidationError('keys deve ser uma lista com no máximo 32 entradas.');
+  }
+  const keys = new Set(
+    rawKeys
+      .filter((k): k is string => typeof k === 'string' && k.trim().length > 0)
+      .map((k) => k.trim().toLowerCase()),
+  );
+
+  let entityType: string | null = null;
+  if (criteria.entityType !== undefined && criteria.entityType !== null && String(criteria.entityType).trim()) {
+    entityType = String(criteria.entityType).trim().toLowerCase();
+    if (!ALLOWED_ENTITY_TYPES.has(entityType)) {
+      const allowed = Array.from(ALLOWED_ENTITY_TYPES).sort().join(', ');
+      throw new DomainValidationError(
+        `entityType inválido: '${String(criteria.entityType)}'. Permitidos: ${allowed}.`,
+      );
+    }
+  }
+
+  const entityRef =
+    typeof criteria.entityRef === 'string' && criteria.entityRef.trim()
+      ? criteria.entityRef.trim().toLowerCase()
+      : null;
+
+  const winStart =
+    typeof criteria.windowStart === 'string' && criteria.windowStart.trim()
+      ? criteria.windowStart.trim()
+      : null;
+  const winEnd =
+    typeof criteria.windowEnd === 'string' && criteria.windowEnd.trim()
+      ? criteria.windowEnd.trim()
+      : null;
+  const parsedStart = parseTs(winStart);
+  const parsedEnd = parseTs(winEnd);
+  if (winStart && parsedStart === null) {
+    throw new DomainValidationError('windowStart inválido (use ISO-8601).');
+  }
+  if (winEnd && parsedEnd === null) {
+    throw new DomainValidationError('windowEnd inválido (use ISO-8601).');
+  }
+  if (parsedStart !== null && parsedEnd !== null && parsedStart > parsedEnd) {
+    throw new DomainValidationError('Janela temporal inválida: windowStart posterior a windowEnd.');
+  }
+
+  if (keys.size === 0 && !entityType && !entityRef && !winStart && !winEnd) {
+    throw new DomainValidationError(
+      'Informe pelo menos um critério explícito (keys, entityType, entityRef ou janela temporal).',
+    );
+  }
+
+  let eligible = records.filter(isRecordCorrelatable);
+  if (entityType) {
+    eligible = eligible.filter((r) => r.entityType.trim().toLowerCase() === entityType);
+  }
+  if (winStart || winEnd) {
+    eligible = eligible.filter((r) => windowsOverlap(r.windowStart, r.windowEnd, winStart, winEnd));
+  }
+
+  eligible.sort((a, b) => a.id.localeCompare(b.id));
+  const candidates = eligible.slice(0, CORRELATION_MAX_SOURCE_RECORDS);
+
+  const matches: CorrelationMatchEntry[] = [];
+  for (let i = 0; i < candidates.length; i += 1) {
+    for (let j = i + 1; j < candidates.length; j += 1) {
+      const a = candidates[i];
+      const b = candidates[j];
+      const keyA = a.recordKey.trim().toLowerCase();
+      const keyB = b.recordKey.trim().toLowerCase();
+      const typeA = a.entityType.trim().toLowerCase();
+      const typeB = b.entityType.trim().toLowerCase();
+      const refA = a.entityRef.trim().toLowerCase();
+      const refB = b.entityRef.trim().toLowerCase();
+
+      if (keys.size > 0 && !keys.has(keyA) && !keys.has(keyB)) continue;
+      if (entityRef && (refA !== entityRef || refB !== entityRef)) continue;
+
+      const srcIds = [a.id, b.id].sort();
+      const provenances = Array.from(
+        new Set([a.provenance.trim(), b.provenance.trim()].filter(Boolean)),
+      ).sort();
+
+      if (keyA === keyB) {
+        matches.push({
+          rule_id: 'CORR-KEY-01',
+          rule_version: ruleVersion,
+          source_ids: srcIds,
+          provenance: provenances,
+          reason: `Chave partilhada exata: ${a.recordKey}.`,
+          score: 0.9,
+        });
+      }
+
+      if (typeA === typeB && refA === refB) {
+        matches.push({
+          rule_id: 'CORR-ENTITY-01',
+          rule_version: ruleVersion,
+          source_ids: srcIds,
+          provenance: provenances,
+          reason: `Mesmo entityType (${typeA}) e entityRef (${a.entityRef}).`,
+          score: 0.85,
+        });
+      }
+
+      if (windowsOverlap(a.windowStart, a.windowEnd, b.windowStart, b.windowEnd)) {
+        const reason =
+          winStart || winEnd
+            ? `Sobreposição temporal dentro da janela solicitada (${winStart ?? '*'}..${winEnd ?? '*'}).`
+            : `Sobreposição temporal entre registos filtrados (${typeA}).`;
+        matches.push({
+          rule_id: 'CORR-WINDOW-01',
+          rule_version: ruleVersion,
+          source_ids: srcIds,
+          provenance: provenances,
+          reason,
+          score: 0.6,
+        });
+      }
+    }
+  }
+
+  matches.sort(
+    (x, y) =>
+      y.score - x.score ||
+      x.rule_id.localeCompare(y.rule_id) ||
+      x.source_ids[0].localeCompare(y.source_ids[0]) ||
+      x.source_ids[1].localeCompare(y.source_ids[1]),
+  );
+
+  const totalMatches = matches.length;
+  return {
+    rule_version: ruleVersion,
+    evaluated_records: candidates.length,
+    total_matches: totalMatches,
+    truncated: totalMatches > maxResultsRaw,
+    matches: matches.slice(0, maxResultsRaw),
+  };
+}
+
+export class MemoryCoreRepository implements CoreRepository {
+  public readonly mode = 'memory-dev' as const;
+  private readonly records = new Map<string, MetadataRecord>();
+  private readonly history = new Map<string, MetadataVersionEntry[]>();
+  private readonly jobs = new Map<string, TaskJob>();
+
+  constructor(options: { nodeEnv?: string; allowMemoryRepo?: boolean }) {
+    const env = (options.nodeEnv ?? process.env.NODE_ENV ?? 'development').toLowerCase();
+    if (env === 'production' || !options.allowMemoryRepo) {
+      throw new PersistenceConfigError(
+        'MemoryCoreRepository permitido apenas em DEV/TEST com SINSE_ALLOW_MEMORY_REPO=true.',
+      );
+    }
+  }
+
+  public listMetadata(entityType?: string | null, includeArchived = false): MetadataRecord[] {
+    let rows = Array.from(this.records.values());
+    if (!includeArchived) rows = rows.filter((r) => !r.archived);
+    if (entityType) {
+      const et = entityType.trim().toLowerCase();
+      rows = rows.filter((r) => r.entityType.toLowerCase() === et);
+    }
+    return rows
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .map((r) => structuredClone(r));
+  }
+
+  public getMetadata(id: string): MetadataRecord | null {
+    const row = this.records.get(id);
+    return row ? structuredClone(row) : null;
+  }
+
+  public createMetadata(input: MetadataInput, actor: string): MetadataRecord {
+    assertNoPiiAttributes(input.attributes ?? {});
+    const now = new Date().toISOString();
+    const id = crypto.randomUUID();
+    const record: MetadataRecord = {
+      id,
+      recordKey: input.recordKey.trim(),
+      version: 1,
+      entityType: input.entityType.trim(),
+      entityRef: input.entityRef.trim(),
+      provenance: input.provenance.trim(),
+      sourceRef: input.sourceRef.trim(),
+      windowStart: input.windowStart ?? null,
+      windowEnd: input.windowEnd ?? null,
+      tags: [...(input.tags ?? [])],
+      attributes: { ...(input.attributes ?? {}) },
+      archived: false,
+      createdBy: actor,
+      createdAt: now,
+      updatedBy: actor,
+      updatedAt: now,
+    };
+    this.records.set(id, record);
+    this.history.set(id, [
+      {
+        id: crypto.randomUUID(),
+        recordId: id,
+        version: 1,
+        changeType: 'created',
+        snapshot: structuredClone(record),
+        changedBy: actor,
+        changedAt: now,
+      },
+    ]);
+    return structuredClone(record);
+  }
+
+  public updateMetadata(id: string, input: Partial<MetadataInput>, actor: string): MetadataRecord | null {
+    const existing = this.records.get(id);
+    if (!existing) return null;
+    const attributes = input.attributes !== undefined ? { ...input.attributes } : { ...existing.attributes };
+    assertNoPiiAttributes(attributes);
+    const now = new Date().toISOString();
+    const updated: MetadataRecord = {
+      ...existing,
+      recordKey: input.recordKey ?? existing.recordKey,
+      entityType: input.entityType ?? existing.entityType,
+      entityRef: input.entityRef ?? existing.entityRef,
+      provenance: input.provenance ?? existing.provenance,
+      sourceRef: input.sourceRef ?? existing.sourceRef,
+      windowStart: input.windowStart !== undefined ? input.windowStart : existing.windowStart,
+      windowEnd: input.windowEnd !== undefined ? input.windowEnd : existing.windowEnd,
+      tags: input.tags !== undefined ? [...input.tags] : [...existing.tags],
+      attributes,
+      version: existing.version + 1,
+      updatedBy: actor,
+      updatedAt: now,
+    };
+    this.records.set(id, updated);
+    this.history.get(id)?.push({
+      id: crypto.randomUUID(),
+      recordId: id,
+      version: updated.version,
+      changeType: 'updated',
+      snapshot: structuredClone(updated),
+      changedBy: actor,
+      changedAt: now,
+    });
+    return structuredClone(updated);
+  }
+
+  public archiveMetadata(id: string, actor: string): MetadataRecord | null {
+    const existing = this.records.get(id);
+    if (!existing) return null;
+    const now = new Date().toISOString();
+    const archived: MetadataRecord = {
+      ...existing,
+      archived: true,
+      version: existing.version + 1,
+      updatedBy: actor,
+      updatedAt: now,
+    };
+    this.records.set(id, archived);
+    this.history.get(id)?.push({
+      id: crypto.randomUUID(),
+      recordId: id,
+      version: archived.version,
+      changeType: 'archived',
+      snapshot: structuredClone(archived),
+      changedBy: actor,
+      changedAt: now,
+    });
+    return structuredClone(archived);
+  }
+
+  public listMetadataHistory(id: string): MetadataVersionEntry[] {
+    return (this.history.get(id) ?? []).map((entry) => structuredClone(entry));
+  }
+
+  public createJob(type: string, actor: string): TaskJob {
+    const now = new Date().toISOString();
+    const id = crypto.randomUUID();
+    const job: TaskJob = {
+      id,
+      type,
+      status: 'queued',
+      progress: 0,
+      createdBy: actor,
+      createdAt: now,
+      updatedAt: now,
+      startedAt: null,
+      finishedAt: null,
+      error: null,
+      result: null,
+    };
+    this.jobs.set(id, job);
+    return structuredClone(job);
+  }
+
+  public updateJob(
+    id: string,
+    patch: Partial<Pick<TaskJob, 'status' | 'progress' | 'result' | 'error'>>,
+  ): TaskJob | null {
+    const job = this.jobs.get(id);
+    if (!job) return null;
+    if (TERMINAL_JOB_STATUSES.has(job.status)) return structuredClone(job);
+    const now = new Date().toISOString();
+    if (patch.status) {
+      job.status = patch.status;
+      if (patch.status === 'running' && !job.startedAt) job.startedAt = now;
+      if (TERMINAL_JOB_STATUSES.has(patch.status)) job.finishedAt = now;
+    }
+    if (patch.progress !== undefined) {
+      job.progress = Math.max(0, Math.min(100, Math.round(patch.progress)));
+    }
+    if (patch.result !== undefined) job.result = patch.result;
+    if (patch.error !== undefined) job.error = patch.error;
+    job.updatedAt = now;
+    return structuredClone(job);
+  }
+
+  public getJob(id: string): TaskJob | null {
+    const job = this.jobs.get(id);
+    return job ? structuredClone(job) : null;
+  }
+
+  public listJobs(limit = 50): TaskJob[] {
+    return Array.from(this.jobs.values())
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, Math.max(1, Math.min(200, limit)))
+      .map((j) => structuredClone(j));
+  }
+
+  public cancelJob(id: string): TaskJob | null {
+    return this.updateJob(id, { status: 'cancelled', error: 'Cancelado pelo operador.' });
+  }
+}
+
+export function buildPreviewRepository(options?: {
+  nodeEnv?: string;
+  databaseUrl?: string;
+  allowMemoryRepo?: boolean;
+}): CoreRepository {
+  const nodeEnv = (options?.nodeEnv ?? process.env.NODE_ENV ?? 'development').toLowerCase();
+  const databaseUrl = (options?.databaseUrl ?? process.env.DATABASE_URL ?? '').trim();
+  const allowMemoryRepo =
+    options?.allowMemoryRepo ??
+    String(process.env.SINSE_ALLOW_MEMORY_REPO ?? '').toLowerCase() === 'true';
+
+  if (databaseUrl) {
+    throw new PersistenceConfigError(
+      'DATABASE_URL definida no preview Node: utilize o backend FastAPI/SQLAlchemy para persistência PostgreSQL.',
+    );
+  }
+  if (nodeEnv === 'production') {
+    throw new PersistenceConfigError('DATABASE_URL obrigatória em produção (fail-closed).');
+  }
+  if (!allowMemoryRepo) {
+    throw new PersistenceConfigError(
+      'Persistência não configurada: defina SINSE_ALLOW_MEMORY_REPO=true (apenas DEV/TEST) ou use FastAPI + PostgreSQL.',
+    );
+  }
+  return new MemoryCoreRepository({ nodeEnv, allowMemoryRepo: true });
+}

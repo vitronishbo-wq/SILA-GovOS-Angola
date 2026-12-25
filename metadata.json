@@ -1,0 +1,6 @@
+{
+  "name": "SILA System",
+  "description": "Operating System de Estado soberano para a República de Angola, focado na Ficha Única do Cidadão (FUC) e workflows de serviços públicos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

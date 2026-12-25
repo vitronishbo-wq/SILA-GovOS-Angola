@@ -1,0 +1,888 @@
+from __future__ import annotations
+
+import secrets
+import time
+from datetime import datetime, timedelta, timezone
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session, sessionmaker
+from urllib.parse import urlparse
+
+import uuid
+from .config import get_settings
+from .domain import (
+    CONTRACT,
+    CORRELATION_DEFAULT_MAX_RESULTS,
+    CORRELATION_MAX_RESULTS,
+    CORRELATION_RULE_VERSION,
+    DEFAULT_RULE_VERSION,
+    PAGINATION_DEFAULT_LIMIT,
+    PAGINATION_MAX_LIMIT,
+    compute_cross_links,
+    correlate_metadata,
+    validate_envelope,
+)
+from .models import AuditEvent, Role, RolePermission, User, UserSession
+from .repositories import (
+    CoreRepository,
+    MemoryCoreRepository,
+    PersistenceConfigError,
+    SqlAlchemyCoreRepository,
+    resolve_fail_closed_memory_flag,
+)
+from .security import (
+    ROLE_MATRIX,
+    LoginRateLimiter,
+    hash_password,
+    hash_token,
+    normalize_identifier,
+    timing_safe_equal,
+    verify_password,
+)
+
+settings = get_settings()
+STARTED_AT = time.monotonic()
+RATE_LIMITER = LoginRateLimiter(
+    max_attempts=settings.rate_limit_max_attempts,
+    window_seconds=settings.rate_limit_window_seconds,
+)
+
+engine = create_engine(settings.database_url, pool_pre_ping=True) if settings.database_url else None
+SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False) if engine else None
+_MEMORY_REPO_SINGLETON: MemoryCoreRepository | None = None
+
+
+def _envelope(data, meta: dict | None = None) -> dict:
+    payload = {"contractVersion": settings.api_contract_version, "requestId": str(uuid.uuid4()), "data": data}
+    if meta is not None:
+        payload["meta"] = meta
+    return validate_envelope(payload)
+
+
+def _get_repo() -> CoreRepository:
+    global _MEMORY_REPO_SINGLETON
+    try:
+        use_memory = resolve_fail_closed_memory_flag(
+            database_url=settings.database_url,
+            app_env=settings.app_env,
+            allow_memory_repo=settings.sinse_allow_memory_repo,
+        )
+    except PersistenceConfigError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if use_memory:
+        if _MEMORY_REPO_SINGLETON is None:
+            _MEMORY_REPO_SINGLETON = MemoryCoreRepository(
+                app_env=settings.app_env,
+                allow_memory_repo=settings.sinse_allow_memory_repo,
+            )
+        return _MEMORY_REPO_SINGLETON
+    if SessionLocal is None:
+        raise HTTPException(status_code=503, detail="DATABASE_URL não configurada neste ambiente.")
+    db = SessionLocal()
+    try:
+        yield SqlAlchemyCoreRepository(db)
+    finally:
+        db.close()
+
+
+def get_db():
+    if SessionLocal is None:
+        raise HTTPException(status_code=503, detail="DATABASE_URL não configurada neste ambiente.")
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+class IdentifyRequest(BaseModel):
+    identifier: str = Field(min_length=3, max_length=120)
+
+
+class CredentialRequest(BaseModel):
+    identifier: str = Field(min_length=3, max_length=120)
+    password: str = Field(min_length=1, max_length=128)
+    bootstrapToken: str | None = Field(default=None, max_length=256)
+
+
+app = FastAPI(
+    title="SINSE API",
+    description="Serviço de Informações e Segurança do Estado (DP n.º 114/19) — Contrato REST portátil.",
+    version=settings.api_contract_version,
+)
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(_request: Request, exc: HTTPException):
+    return JSONResponse(status_code=exc.status_code, content={"error": str(exc.detail)})
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, _exc: Exception):
+    headers: dict[str, str] = {}
+    origin = request.headers.get("origin")
+    if origin and _is_origin_allowed(origin, request.headers.get("x-forwarded-host") or request.headers.get("host")):
+        parsed = urlparse(origin)
+        headers["Access-Control-Allow-Origin"] = f"{parsed.scheme}://{parsed.netloc}"
+        headers["Access-Control-Allow-Credentials"] = "true"
+        headers["Vary"] = "Origin"
+    return JSONResponse(status_code=500, content={"error": "Erro interno do servidor."}, headers=headers)
+
+
+origins = settings.parsed_origins()
+allowed_origin_set = {
+    f"{urlparse(o).scheme}://{urlparse(o).netloc}" for o in origins if urlparse(o).scheme and urlparse(o).netloc
+}
+if origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+        allow_headers=["Content-Type", "X-Requested-With", "X-Bootstrap-Token", "Authorization"],
+    )
+
+
+def _is_origin_allowed(origin: str, host: str | None) -> bool:
+    parsed = urlparse(origin)
+    if not parsed.scheme or not parsed.netloc:
+        return False
+    canonical = f"{parsed.scheme}://{parsed.netloc}"
+    if allowed_origin_set:
+        return canonical in allowed_origin_set
+    return bool(host) and parsed.netloc == host
+
+
+@app.middleware("http")
+async def csrf_protection_middleware(request: Request, call_next):
+    if request.url.path.startswith("/api/") and request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        origin = request.headers.get("origin")
+        host = request.headers.get("x-forwarded-host") or request.headers.get("host")
+        if origin:
+            if not _is_origin_allowed(origin, host):
+                return JSONResponse(status_code=403, content={"error": "Origem ou cabeçalho de segurança inválido."})
+        elif request.headers.get("x-requested-with") != "SINSE-Client":
+            return JSONResponse(status_code=403, content={"error": "Origem ou cabeçalho de segurança inválido."})
+    return await call_next(request)
+
+
+def _client_ip(request: Request) -> str:
+    return (request.client.host if request.client else "unknown")[:64]
+
+
+def _should_use_secure_cookie(request: Request) -> bool:
+    if settings.app_env.lower() == "production":
+        return True
+    if request.url.scheme == "https":
+        return True
+    proto = request.headers.get("x-forwarded-proto", "")
+    return proto.split(",")[0].strip().lower() == "https"
+
+
+def _set_session_cookie(request: Request, response: Response, raw_token: str) -> None:
+    secure = _should_use_secure_cookie(request)
+    response.set_cookie(
+        key=settings.session_cookie_name,
+        value=raw_token,
+        httponly=True,
+        secure=secure,
+        samesite="none" if secure else "lax",
+        max_age=settings.session_ttl_seconds,
+        path="/",
+    )
+
+
+def _clear_session_cookie(request: Request, response: Response) -> None:
+    secure = _should_use_secure_cookie(request)
+    response.delete_cookie(
+        key=settings.session_cookie_name,
+        path="/",
+        httponly=True,
+        secure=secure,
+        samesite="none" if secure else "lax",
+    )
+
+
+def _record_audit(db: Session, event: str, actor: str, outcome: str, ip: str, detail: str) -> None:
+    db.add(AuditEvent(event=event, actor=actor, outcome=outcome, ip_address=ip, detail=detail))
+    db.commit()
+
+
+def _bootstrap_allowed(db: Session) -> bool:
+    if not settings.sinse_enable_bootstrap or len(settings.sinse_bootstrap_token.strip()) < 16:
+        return False
+    return db.scalar(select(User.id).limit(1)) is None
+
+
+def _current_session(request: Request, db: Session = Depends(get_db)) -> tuple[UserSession, User, list[str]]:
+    raw_token = request.cookies.get(settings.session_cookie_name)
+    if not raw_token:
+        raise HTTPException(status_code=401, detail="Sessão não autenticada.")
+    token_hash = hash_token(raw_token)
+    sess = db.scalar(select(UserSession).where(UserSession.token_hash == token_hash))
+    if not sess or sess.revoked_at is not None or sess.expires_at <= datetime.now(timezone.utc):
+        raise HTTPException(status_code=401, detail="Sessão expirada ou inválida.")
+    user = db.get(User, sess.user_id)
+    if not user or not user.active:
+        raise HTTPException(status_code=401, detail="Conta inactiva.")
+    perms = list(db.scalars(select(RolePermission.permission).where(RolePermission.role_id == user.role_id)))
+    return sess, user, perms
+
+
+def _require_permission(permission: str):
+    def dependency(
+        request: Request,
+        ctx: tuple[UserSession, User, list[str]] = Depends(_current_session),
+        db: Session = Depends(get_db),
+    ):
+        sess, user, perms = ctx
+        if permission not in perms:
+            _record_audit(
+                db,
+                "ACCESS_DENIED",
+                user.identifier,
+                "DENIED",
+                _client_ip(request),
+                f"Permissão insuficiente ({permission}) para {request.url.path}.",
+            )
+            raise HTTPException(status_code=403, detail="Permissão insuficiente.")
+        return sess, user, perms
+
+    return dependency
+
+
+@app.get("/api/health")
+def health():
+    return {
+        "status": "ok",
+        "service": "SINSE",
+        "legalDesignation": "Serviço de Informações e Segurança do Estado",
+        "apiContractVersion": settings.api_contract_version,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@app.get("/api/system/status")
+def system_status():
+    return {
+        "status": "operational",
+        "service": "SINSE",
+        "legalDesignation": "Serviço de Informações e Segurança do Estado",
+        "legalReference": "Decreto Presidencial n.º 114/19",
+        "runtime": "fastapi-postgresql",
+        "apiContractVersion": settings.api_contract_version,
+        "persistenceTarget": "postgresql+postgis (fastapi-alembic)",
+        "activePersistence": "postgresql" if engine else "unconfigured",
+        "identityMode": "local-scrypt-httponly",
+        "futureIdentityProvider": "keycloak",
+        "uptimeSeconds": int(time.monotonic() - STARTED_AT),
+        "serverTime": datetime.now(timezone.utc).isoformat(),
+        "authenticated": False,
+        "bootstrapRequired": False,
+    }
+
+
+@app.get("/api/auth/session")
+def get_session(request: Request, db: Session = Depends(get_db)):
+    raw_token = request.cookies.get(settings.session_cookie_name)
+    boot_allowed = _bootstrap_allowed(db)
+    if not raw_token:
+        return {"authenticated": False, "bootstrapRequired": boot_allowed}
+    try:
+        sess, user, perms = _current_session(request, db)
+    except HTTPException:
+        return {"authenticated": False, "bootstrapRequired": boot_allowed}
+    role_label = ROLE_MATRIX.get(user.role_id, (user.role_id, []))[0]
+    return {
+        "authenticated": True,
+        "bootstrapRequired": False,
+        "user": {
+            "id": str(user.id),
+            "identifier": user.identifier,
+            "role": user.role_id,
+            "roleLabel": role_label,
+            "permissions": perms,
+        },
+        "session": {
+            "id": str(sess.id),
+            "createdAt": sess.created_at.isoformat(),
+            "expiresAt": sess.expires_at.isoformat(),
+        },
+    }
+
+
+@app.post("/api/auth/identify")
+def identify(payload: IdentifyRequest, request: Request, db: Session = Depends(get_db)):
+    identifier = normalize_identifier(payload.identifier)
+    if not identifier:
+        raise HTTPException(status_code=400, detail="Identificador inválido.")
+    ip = _client_ip(request)
+    allowed, retry_after = RATE_LIMITER.check(f"{ip}:{identifier}", time.monotonic())
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Demasiadas tentativas. Aguarde antes de repetir.",
+            headers={"Retry-After": str(retry_after)},
+        )
+    _record_audit(db, "AUTH_IDENTIFY_SUBMITTED", identifier, "INFO", ip, "Passo 01 submetido.")
+    return {"accepted": True, "identifier": identifier, "bootstrapRequired": _bootstrap_allowed(db)}
+
+
+@app.post("/api/auth/bootstrap", status_code=201)
+def bootstrap_admin(
+    payload: CredentialRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    identifier = normalize_identifier(payload.identifier)
+    ip = _client_ip(request)
+    if not identifier or len(payload.password) < 10:
+        raise HTTPException(status_code=400, detail="Identificador válido e credencial >= 10 caracteres obrigatórios.")
+
+    expected_token = settings.sinse_bootstrap_token.strip()
+    if not settings.sinse_enable_bootstrap or len(expected_token) < 16:
+        _record_audit(db, "AUTH_BOOTSTRAP_REJECTED", identifier, "DENIED", ip, "Bootstrap desactivado no servidor.")
+        raise HTTPException(status_code=403, detail="Configuração inicial não autorizada.")
+
+    existing = db.scalar(select(User.id).limit(1))
+    if existing is not None:
+        _record_audit(db, "AUTH_BOOTSTRAP_REJECTED", identifier, "DENIED", ip, "Configuração inicial já concluída.")
+        raise HTTPException(status_code=409, detail="Configuração inicial já concluída.")
+
+    provided_token = request.headers.get("x-bootstrap-token") or payload.bootstrapToken
+    if not timing_safe_equal(provided_token, expected_token):
+        _record_audit(db, "AUTH_BOOTSTRAP_REJECTED", identifier, "DENIED", ip, "Token de bootstrap inválido.")
+        raise HTTPException(status_code=403, detail="Configuração inicial não autorizada.")
+
+    pw_hash, pw_salt = hash_password(payload.password)
+    user = User(identifier=identifier, role_id="administrator", password_hash=pw_hash, password_salt=pw_salt)
+    db.add(user)
+    db.flush()
+
+    raw_token = secrets.token_urlsafe(32)
+    sess = UserSession(
+        token_hash=hash_token(raw_token),
+        user_id=user.id,
+        ip_address=ip,
+        expires_at=datetime.now(timezone.utc) + timedelta(seconds=settings.session_ttl_seconds),
+    )
+    db.add(sess)
+    _record_audit(db, "AUTH_BOOTSTRAP_COMPLETED", identifier, "ALLOWED", ip, "Credencial inicial definida.")
+    _set_session_cookie(request, response, raw_token)
+    role_label, perms = ROLE_MATRIX["administrator"]
+    return {
+        "authenticated": True,
+        "user": {
+            "id": str(user.id),
+            "identifier": user.identifier,
+            "role": user.role_id,
+            "roleLabel": role_label,
+            "permissions": perms,
+        },
+        "session": {
+            "id": str(sess.id),
+            "createdAt": sess.created_at.isoformat(),
+            "expiresAt": sess.expires_at.isoformat(),
+        },
+    }
+
+
+@app.post("/api/auth/login")
+def login(
+    payload: CredentialRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    identifier = normalize_identifier(payload.identifier)
+    ip = _client_ip(request)
+    if not identifier:
+        raise HTTPException(status_code=400, detail="Identificador inválido.")
+
+    now = time.monotonic()
+    rate_key = f"{ip}:{identifier}"
+    allowed, retry_after = RATE_LIMITER.check(rate_key, now)
+    if not allowed:
+        _record_audit(db, "AUTH_RATE_LIMITED", identifier, "DENIED", ip, f"Tentativas excedidas ({retry_after}s).")
+        raise HTTPException(
+            status_code=429,
+            detail="Limite de tentativas excedido. Tente novamente mais tarde.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    user = db.scalar(select(User).where(User.identifier == identifier))
+    if not user or not user.active:
+        hash_password(payload.password, "00000000000000000000000000000000")
+        blocked, retry = RATE_LIMITER.register_failure(rate_key, now)
+        _record_audit(
+            db,
+            "AUTH_RATE_LIMITED" if blocked else "AUTH_LOGIN_FAILED",
+            identifier,
+            "DENIED",
+            ip,
+            f"Limite atingido ({retry}s)." if blocked else "Credenciais inválidas.",
+        )
+        if blocked:
+            raise HTTPException(
+                status_code=429,
+                detail="Limite de tentativas excedido. Tente novamente mais tarde.",
+                headers={"Retry-After": str(retry)},
+            )
+        raise HTTPException(status_code=401, detail="Credenciais inválidas.")
+
+    if not verify_password(payload.password, user.password_hash, user.password_salt):
+        blocked, retry = RATE_LIMITER.register_failure(rate_key, now)
+        _record_audit(
+            db,
+            "AUTH_RATE_LIMITED" if blocked else "AUTH_LOGIN_FAILED",
+            identifier,
+            "DENIED",
+            ip,
+            f"Limite atingido ({retry}s)." if blocked else "Credenciais inválidas.",
+        )
+        if blocked:
+            raise HTTPException(
+                status_code=429,
+                detail="Limite de tentativas excedido. Tente novamente mais tarde.",
+                headers={"Retry-After": str(retry)},
+            )
+        raise HTTPException(status_code=401, detail="Credenciais inválidas.")
+
+    RATE_LIMITER.clear(rate_key)
+    raw_token = secrets.token_urlsafe(32)
+    sess = UserSession(
+        token_hash=hash_token(raw_token),
+        user_id=user.id,
+        ip_address=ip,
+        expires_at=datetime.now(timezone.utc) + timedelta(seconds=settings.session_ttl_seconds),
+    )
+    db.add(sess)
+    _record_audit(db, "AUTH_LOGIN_SUCCESS", identifier, "ALLOWED", ip, f"Sessão criada ({user.role_id}).")
+    _set_session_cookie(request, response, raw_token)
+    perms = list(db.scalars(select(RolePermission.permission).where(RolePermission.role_id == user.role_id)))
+    role_label = ROLE_MATRIX.get(user.role_id, (user.role_id, []))[0]
+    return {
+        "authenticated": True,
+        "user": {
+            "id": str(user.id),
+            "identifier": user.identifier,
+            "role": user.role_id,
+            "roleLabel": role_label,
+            "permissions": perms,
+        },
+        "session": {
+            "id": str(sess.id),
+            "createdAt": sess.created_at.isoformat(),
+            "expiresAt": sess.expires_at.isoformat(),
+        },
+    }
+
+
+@app.post("/api/auth/logout")
+def logout(request: Request, response: Response, db: Session = Depends(get_db)):
+    raw_token = request.cookies.get(settings.session_cookie_name)
+    if raw_token:
+        sess = db.scalar(select(UserSession).where(UserSession.token_hash == hash_token(raw_token)))
+        if sess:
+            sess.revoked_at = datetime.now(timezone.utc)
+            user = db.get(User, sess.user_id)
+            _record_audit(
+                db,
+                "AUTH_LOGOUT",
+                user.identifier if user else "unknown",
+                "ALLOWED",
+                _client_ip(request),
+                "Sessão encerrada.",
+            )
+    _clear_session_cookie(request, response)
+    return {"authenticated": False}
+
+
+@app.get("/api/commands")
+def list_commands(ctx=Depends(_current_session)):
+    _sess, _user, perms = ctx
+    perm_set = set(perms)
+    catalog = [
+        {"id": "open-search", "label": "Pesquisa Operacional", "category": "Operações", "shortcut": "Ctrl+K", "requiredPermission": "search:execute", "windowType": "search", "available": True, "description": "Abrir janela independente de pesquisa."},
+        {"id": "open-document", "label": "Leitura Documental", "category": "Operações", "shortcut": "Ctrl+Shift+D", "requiredPermission": "documents:read", "windowType": "document", "available": True, "description": "Abrir janela documental independente."},
+        {"id": "open-audit", "label": "Registo de Auditoria", "category": "Segurança", "shortcut": "Ctrl+Shift+A", "requiredPermission": "audit:read", "windowType": "audit", "available": True, "description": "Consultar eventos de segurança."},
+        {"id": "open-access", "label": "Controlo de Acesso", "category": "Segurança", "shortcut": "Ctrl+Shift+P", "requiredPermission": "access:read", "windowType": "access", "available": True, "description": "Verificar sessão e matriz RBAC."},
+        {"id": "open-status", "label": "Estado do Sistema", "category": "Sistema", "shortcut": "Ctrl+Shift+S", "requiredPermission": "system:read", "windowType": "status", "available": True, "description": "Estado técnico mínimo do servidor."},
+    ]
+    return {"commands": [cmd for cmd in catalog if cmd["requiredPermission"] in perm_set]}
+
+
+@app.get("/api/search")
+def search(
+    request: Request,
+    q: str = Query(default="", max_length=120),
+    scope: str = Query(default="all", max_length=40),
+    ctx=Depends(_require_permission("search:execute")),
+    db: Session = Depends(get_db),
+):
+    _sess, user, _perms = ctx
+    _record_audit(
+        db,
+        "SEARCH_EXECUTED",
+        user.identifier,
+        "ALLOWED",
+        _client_ip(request),
+        f"Pesquisa executada (âmbito: {scope}).",
+    )
+    return {
+        "query": q.strip(),
+        "scope": scope,
+        "items": [],
+        "total": 0,
+        "sourceConnected": False,
+        "message": "Nenhum repositório documental ligado neste ambiente de fundação.",
+        "executedAt": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@app.get("/api/audit")
+def list_audit(
+    request: Request,
+    limit: int = Query(default=100, ge=1, le=200),
+    ctx=Depends(_require_permission("audit:read")),
+    db: Session = Depends(get_db),
+):
+    _sess, user, _perms = ctx
+    rows = list(db.scalars(select(AuditEvent).order_by(AuditEvent.timestamp.desc()).limit(limit)))
+    _record_audit(
+        db,
+        "AUDIT_VIEWED",
+        user.identifier,
+        "ALLOWED",
+        _client_ip(request),
+        f"Consulta de auditoria ({len(rows)} eventos).",
+    )
+    return {
+        "events": [
+            {
+                "id": str(ev.id),
+                "timestamp": ev.timestamp.isoformat(),
+                "event": ev.event,
+                "actor": ev.actor,
+                "outcome": ev.outcome,
+                "ip": ev.ip_address,
+                "detail": ev.detail,
+            }
+            for ev in rows
+        ],
+        "total": len(rows),
+    }
+
+
+@app.get("/api/access/roles")
+def list_roles(ctx=Depends(_require_permission("access:read")), db: Session = Depends(get_db)):
+    _ = ctx
+    roles = list(db.scalars(select(Role)))
+    out = []
+    for role in roles:
+        perms = list(db.scalars(select(RolePermission.permission).where(RolePermission.role_id == role.id)))
+        out.append({"id": role.id, "label": role.label, "permissions": perms})
+    return {"roles": out}
+
+
+class MetadataCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    recordKey: str = Field(min_length=2, max_length=120)
+    entityType: str = Field(min_length=2, max_length=64)
+    entityRef: str = Field(min_length=2, max_length=120)
+    provenance: str = Field(min_length=2, max_length=160)
+    sourceRef: str = Field(min_length=2, max_length=160)
+    windowStart: str | None = None
+    windowEnd: str | None = None
+    tags: list[str] = Field(default_factory=list, max_length=24)
+    attributes: dict[str, str | int | float | bool | None] = Field(default_factory=dict)
+
+
+class MetadataUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    recordKey: str | None = Field(default=None, min_length=2, max_length=120)
+    entityType: str | None = Field(default=None, min_length=2, max_length=64)
+    entityRef: str | None = Field(default=None, min_length=2, max_length=120)
+    provenance: str | None = Field(default=None, min_length=2, max_length=160)
+    sourceRef: str | None = Field(default=None, min_length=2, max_length=160)
+    windowStart: str | None = None
+    windowEnd: str | None = None
+    tags: list[str] | None = None
+    attributes: dict[str, str | int | float | bool | None] | None = None
+
+
+class CrossLinkQueryRequest(BaseModel):
+    keys: list[str] = Field(default_factory=list, max_length=32)
+    entityType: str | None = Field(default=None, max_length=64)
+    entityRef: str | None = Field(default=None, max_length=120)
+    windowStart: str | None = None
+    windowEnd: str | None = None
+    ruleVersion: str = Field(default=DEFAULT_RULE_VERSION, max_length=32)
+    minScore: float = Field(default=0.35, ge=0.0, le=1.0)
+
+
+class MetadataCorrelateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    keys: list[str] = Field(default_factory=list, max_length=32)
+    entityType: str | None = Field(default=None, max_length=64)
+    entityRef: str | None = Field(default=None, max_length=120)
+    windowStart: str | None = None
+    windowEnd: str | None = None
+    ruleVersion: str = Field(default=CORRELATION_RULE_VERSION, max_length=32)
+    maxResults: int = Field(default=CORRELATION_DEFAULT_MAX_RESULTS, ge=1, le=CORRELATION_MAX_RESULTS)
+
+
+@app.get("/api/contracts/core.v1")
+def get_core_contract():
+    return CONTRACT
+
+
+@app.get("/api/metadata")
+def list_metadata(
+    entityType: str | None = Query(default=None, max_length=64),
+    includeArchived: bool = Query(default=False),
+    limit: int = Query(default=PAGINATION_DEFAULT_LIMIT, ge=1, le=PAGINATION_MAX_LIMIT),
+    offset: int = Query(default=0, ge=0),
+    ctx=Depends(_require_permission("metadata:read")),
+    repo: CoreRepository = Depends(_get_repo),
+):
+    _ = ctx
+    rows, total = repo.list_metadata_page(
+        entity_type=entityType,
+        include_archived=includeArchived,
+        limit=limit,
+        offset=offset,
+    )
+    return _envelope(
+        rows,
+        {
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "hasMore": offset + len(rows) < total,
+        },
+    )
+
+
+def _metadata_reject_event(message: str) -> str:
+    return "METADATA_REJECTED_PII" if "anti-PII" in message else "METADATA_REJECTED_SCHEMA"
+
+
+@app.post("/api/metadata", status_code=201)
+def create_metadata(
+    payload: MetadataCreateRequest,
+    request: Request,
+    ctx=Depends(_require_permission("metadata:write")),
+    repo: CoreRepository = Depends(_get_repo),
+    db: Session = Depends(get_db),
+):
+    _sess, user, _perms = ctx
+    try:
+        created = repo.create_metadata(payload.model_dump(), user.identifier)
+    except ValueError as exc:
+        _record_audit(db, _metadata_reject_event(str(exc)), user.identifier, "DENIED", _client_ip(request), str(exc))
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _record_audit(
+        db,
+        "METADATA_CREATED",
+        user.identifier,
+        "ALLOWED",
+        _client_ip(request),
+        f"Metadado criado ({created['recordKey']} v{created['version']}).",
+    )
+    return _envelope(created)
+
+
+@app.get("/api/metadata/{record_id}")
+def get_metadata(
+    record_id: str,
+    ctx=Depends(_require_permission("metadata:read")),
+    repo: CoreRepository = Depends(_get_repo),
+):
+    _ = ctx
+    row = repo.get_metadata(record_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Registo de metadados não encontrado.")
+    return _envelope(row)
+
+
+@app.put("/api/metadata/{record_id}")
+@app.patch("/api/metadata/{record_id}")
+def update_metadata(
+    record_id: str,
+    payload: MetadataUpdateRequest,
+    request: Request,
+    ctx=Depends(_require_permission("metadata:write")),
+    repo: CoreRepository = Depends(_get_repo),
+    db: Session = Depends(get_db),
+):
+    _sess, user, _perms = ctx
+    try:
+        updated = repo.update_metadata(record_id, payload.model_dump(exclude_unset=True), user.identifier)
+    except ValueError as exc:
+        _record_audit(db, _metadata_reject_event(str(exc)), user.identifier, "DENIED", _client_ip(request), str(exc))
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not updated:
+        raise HTTPException(status_code=404, detail="Registo de metadados não encontrado.")
+    _record_audit(
+        db,
+        "METADATA_UPDATED",
+        user.identifier,
+        "ALLOWED",
+        _client_ip(request),
+        f"Metadado actualizado ({updated['recordKey']} v{updated['version']}).",
+    )
+    return _envelope(updated)
+
+
+@app.delete("/api/metadata/{record_id}")
+def archive_metadata(
+    record_id: str,
+    request: Request,
+    ctx=Depends(_require_permission("metadata:write")),
+    repo: CoreRepository = Depends(_get_repo),
+    db: Session = Depends(get_db),
+):
+    _sess, user, _perms = ctx
+    archived = repo.archive_metadata(record_id, user.identifier)
+    if not archived:
+        raise HTTPException(status_code=404, detail="Registo de metadados não encontrado.")
+    _record_audit(
+        db,
+        "METADATA_ARCHIVED",
+        user.identifier,
+        "ALLOWED",
+        _client_ip(request),
+        f"Metadado arquivado ({archived['recordKey']} v{archived['version']}).",
+    )
+    return _envelope(archived)
+
+
+@app.get("/api/metadata/{record_id}/history")
+@app.get("/api/metadata/{record_id}/versions")
+def get_metadata_history(
+    record_id: str,
+    ctx=Depends(_require_permission("metadata:read")),
+    repo: CoreRepository = Depends(_get_repo),
+):
+    _ = ctx
+    history = repo.list_metadata_history(record_id)
+    if not history:
+        raise HTTPException(status_code=404, detail="Histórico não encontrado.")
+    return _envelope(history, {"recordId": record_id, "total": len(history)})
+
+
+@app.post("/api/metadata/correlate")
+def correlate_metadata_endpoint(
+    payload: MetadataCorrelateRequest,
+    request: Request,
+    ctx=Depends(_require_permission("crosslink:execute")),
+    repo: CoreRepository = Depends(_get_repo),
+    db: Session = Depends(get_db),
+):
+    _sess, user, _perms = ctx
+    try:
+        records = repo.list_metadata(entity_type=payload.entityType, include_archived=False)
+        result = correlate_metadata(records, payload.model_dump())
+    except ValueError as exc:
+        _record_audit(db, "CORRELATION_REJECTED", user.identifier, "DENIED", _client_ip(request), str(exc))
+        return JSONResponse(
+            status_code=400,
+            content={
+                "contractVersion": settings.api_contract_version,
+                "error": str(exc),
+                "code": "CORRELATION_VALIDATION_ERROR",
+            },
+        )
+    _record_audit(
+        db,
+        "METADATA_CORRELATED",
+        user.identifier,
+        "ALLOWED",
+        _client_ip(request),
+        f"Correlação síncrona {result['rule_version']}: {result['total_matches']} correspondências ({result['evaluated_records']} avaliados).",
+    )
+    return _envelope(result)
+
+
+@app.post("/api/cross-link/query", status_code=202)
+def execute_cross_link(
+    payload: CrossLinkQueryRequest,
+    request: Request,
+    ctx=Depends(_require_permission("crosslink:execute")),
+    repo: CoreRepository = Depends(_get_repo),
+    db: Session = Depends(get_db),
+):
+    _sess, user, _perms = ctx
+    job = repo.create_job("crosslink.correlate", user.identifier)
+    try:
+        repo.update_job(job["id"], status="running", progress=25)
+        records = repo.list_metadata(entity_type=payload.entityType, include_archived=False)
+        result = compute_cross_links(records, payload.model_dump())
+        completed = repo.update_job(job["id"], status="completed", progress=100, result=result)
+    except ValueError as exc:
+        repo.update_job(job["id"], status="failed", error=str(exc))
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _record_audit(
+        db,
+        "CROSSLINK_EXECUTED",
+        user.identifier,
+        "ALLOWED",
+        _client_ip(request),
+        f"Correlação {result['ruleVersion']}: {result['matchCount']} correspondências (job {job['id']}).",
+    )
+    return _envelope(completed)
+
+
+@app.get("/api/jobs")
+def list_jobs(
+    limit: int = Query(default=50, ge=1, le=200),
+    ctx=Depends(_require_permission("jobs:read")),
+    repo: CoreRepository = Depends(_get_repo),
+):
+    _ = ctx
+    jobs = repo.list_jobs(limit=limit)
+    return _envelope(jobs, {"total": len(jobs)})
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job(
+    job_id: str,
+    ctx=Depends(_require_permission("jobs:read")),
+    repo: CoreRepository = Depends(_get_repo),
+):
+    _ = ctx
+    job = repo.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Tarefa não encontrada.")
+    return _envelope(job)
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_job(
+    job_id: str,
+    request: Request,
+    ctx=Depends(_require_permission("jobs:cancel")),
+    repo: CoreRepository = Depends(_get_repo),
+    db: Session = Depends(get_db),
+):
+    _sess, user, _perms = ctx
+    job = repo.cancel_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Tarefa não encontrada.")
+    _record_audit(
+        db,
+        "TASKJOB_CANCELLED",
+        user.identifier,
+        "ALLOWED",
+        _client_ip(request),
+        f"Tarefa {job['id']} no estado {job['status']}.",
+    )
+    return _envelope(job)
