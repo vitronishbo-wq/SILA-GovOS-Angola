@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from enum import IntEnum
 from typing import Any, Final
 
-from app.security import ROLE_MATRIX
+from .security import ROLE_MATRIX
 
 CLEARANCE_PUBLICO: Final[int] = 1
 CLEARANCE_RESERVADO: Final[int] = 2

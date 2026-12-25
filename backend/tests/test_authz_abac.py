@@ -605,7 +605,7 @@ class AuthzAbacAndTearLineTests(unittest.TestCase):
         exported["payload"]["events"][0]["area"] = "alterado"
         self.assertEqual(original["tags"], ["prioridade"])
         self.assertEqual(original["events"][0]["area"], "Viana")
-        self.assertEqual(projection.payload["tags"], ["prioridade"])
+        self.assertEqual(projection.payload["tags"], ("prioridade",))
         self.assertEqual(projection.payload["events"][0]["area"], "Viana")
 
     def test_tear_line_fails_closed_on_missing_or_contradictory_rules(self) -> None:

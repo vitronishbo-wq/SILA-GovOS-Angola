@@ -1,0 +1,432 @@
+"""Central Policy Enforcement Point (PEP) integrating ABAC/MAC and tear-line.
+
+Pure stdlib module (no DB, FastAPI, or network imports).
+- Reuses ``app.security.ROLE_MATRIX``, ``app.authz_abac``, and ``app.tear_line``.
+- Never accepts privilege claims, grantors, or release authorities from clients.
+- Fails closed on missing resource policies, missing claims, or audit failures.
+"""
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Final
+
+from .authz_abac import (
+    CLEARANCE_PUBLICO,
+    AccessDecision,
+    CompartmentGrant,
+    ResourceAttributes,
+    SubjectClaims,
+    evaluate_access,
+    parse_clearance_rank,
+)
+from .security import ROLE_MATRIX
+from .tear_line import MIN_RELEASE_AUTHORITY_LEN, TearLineProjection, project_tear_line
+
+AuditWriter = Callable[[str, str, str, str, str], None]
+ClearanceProvider = Callable[
+    [str, str],
+    tuple[int | str, tuple[CompartmentGrant, ...], bool | None] | None,
+]
+
+ENV_BREAK_GLASS_GRANTORS: Final[str] = "SINSE_BREAK_GLASS_GRANTORS"
+ENV_RELEASE_AUTHORITIES: Final[str] = "SINSE_RELEASE_AUTHORITIES"
+
+
+class PolicyDeniedError(PermissionError):
+    """Raised when the PEP denies access to a protected resource."""
+
+    def __init__(self, decision: AccessDecision, message: str | None = None) -> None:
+        self.decision = decision
+        self.reason_code = decision.reason_code
+        super().__init__(message or f"Acesso negado ({decision.reason_code}).")
+
+
+class PolicyAuditError(RuntimeError):
+    """Raised when mandatory fail-closed audit logging cannot be persisted."""
+
+
+@dataclass(frozen=True, slots=True)
+class TrustedPolicyConfig:
+    """Server-side allowlists for break-glass grantors and tear-line authorities.
+
+    Both sets default to empty (fail-closed) when not explicitly configured
+    from trusted server-side environment/storage.
+    """
+
+    authorized_break_glass_grantors: frozenset[str] = frozenset()
+    authorized_release_authorities: frozenset[str] = frozenset()
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> "TrustedPolicyConfig":
+        source = os.environ if env is None else env
+        raw_grantors = source.get(ENV_BREAK_GLASS_GRANTORS, "")
+        raw_authorities = source.get(ENV_RELEASE_AUTHORITIES, "")
+
+        grantors = frozenset(
+            item.strip().lower()
+            for item in str(raw_grantors).split(",")
+            if item.strip()
+        )
+        authorities = frozenset(
+            item.strip()
+            for item in str(raw_authorities).split(",")
+            if len(item.strip()) >= MIN_RELEASE_AUTHORITY_LEN
+        )
+        return cls(
+            authorized_break_glass_grantors=grantors,
+            authorized_release_authorities=authorities,
+        )
+
+
+def _public_resource(resource_id: str, required_permission: str) -> ResourceAttributes:
+    return ResourceAttributes(
+        resource_id=resource_id,
+        required_permission=required_permission,
+        clearance_rank=CLEARANCE_PUBLICO,
+        required_compartments=(),
+        require_all_compartments=True,
+    )
+
+
+# Closed registry of ALL protected FastAPI routes (method, route_template).
+# Any route calling _require_permission without an entry here fails closed.
+PROTECTED_RESOURCE_POLICIES: Final[dict[tuple[str, str], ResourceAttributes]] = {
+    ("GET", "/api/search"): _public_resource("api:search", "search:execute"),
+    ("GET", "/api/audit"): _public_resource("api:audit", "audit:read"),
+    ("GET", "/api/access/roles"): _public_resource("api:access:roles", "access:read"),
+    ("GET", "/api/metadata"): _public_resource("api:metadata:list", "metadata:read"),
+    ("POST", "/api/metadata"): _public_resource("api:metadata:create", "metadata:write"),
+    ("GET", "/api/metadata/{record_id}"): _public_resource("api:metadata:read", "metadata:read"),
+    ("PUT", "/api/metadata/{record_id}"): _public_resource("api:metadata:update", "metadata:write"),
+    ("PATCH", "/api/metadata/{record_id}"): _public_resource("api:metadata:update", "metadata:write"),
+    ("DELETE", "/api/metadata/{record_id}"): _public_resource("api:metadata:archive", "metadata:write"),
+    ("GET", "/api/metadata/{record_id}/history"): _public_resource("api:metadata:history", "metadata:read"),
+    ("GET", "/api/metadata/{record_id}/versions"): _public_resource("api:metadata:versions", "metadata:read"),
+    ("POST", "/api/metadata/correlate"): _public_resource("api:metadata:correlate", "crosslink:execute"),
+    ("POST", "/api/cross-link/query"): _public_resource("api:crosslink:query", "crosslink:execute"),
+    ("GET", "/api/jobs"): _public_resource("api:jobs:list", "jobs:read"),
+    ("GET", "/api/jobs/{job_id}"): _public_resource("api:jobs:read", "jobs:read"),
+    ("POST", "/api/jobs/{job_id}/cancel"): _public_resource("api:jobs:cancel", "jobs:cancel"),
+    ("GET", "/api/connectors/status"): _public_resource("api:connectors:status", "search:execute"),
+    ("POST", "/api/connectors/{domain}/query"): _public_resource("api:connectors:query", "search:execute"),
+}
+
+# Closed registry for direct connector service execution (prevents service bypass).
+CONNECTOR_RESOURCE_POLICIES: Final[dict[str, ResourceAttributes]] = {
+    "consulta_entidade": _public_resource("connector:consulta_entidade", "search:execute"),
+    "registo_fiscal": _public_resource("connector:registo_fiscal", "search:execute"),
+    "registo_automovel": _public_resource("connector:registo_automovel", "search:execute"),
+    "fontes_abertas": _public_resource("connector:fontes_abertas", "search:execute"),
+}
+
+
+def resolve_resource_policy(
+    method: str,
+    route_path: str,
+    expected_permission: str,
+) -> ResourceAttributes | None:
+    """Lookup closed route policy and verify permission alignment (fail-closed)."""
+    if not isinstance(method, str) or not isinstance(route_path, str):
+        return None
+    policy = PROTECTED_RESOURCE_POLICIES.get((method.strip().upper(), route_path.strip()))
+    if policy is None:
+        return None
+    if policy.required_permission != expected_permission:
+        return None
+    return policy
+
+
+def build_effective_role_matrix(
+    role_id: str,
+    db_permissions: Iterable[str] | None,
+) -> dict[str, tuple[str, tuple[str, ...]]]:
+    """Intersect DB-loaded permissions with canonical ROLE_MATRIX (fail-closed).
+
+    Prevents either a tampered DB row or stale role table from escalating privileges.
+    """
+    if not isinstance(role_id, str) or not role_id.strip():
+        return {}
+    clean_role = role_id.strip()
+    canonical_entry = ROLE_MATRIX.get(clean_role)
+    if canonical_entry is None:
+        return {}
+    label, canonical_perms = canonical_entry
+    if db_permissions is None:
+        return {clean_role: (label, tuple(canonical_perms))}
+    if isinstance(db_permissions, (str, bytes)) or not isinstance(db_permissions, Iterable):
+        return {}
+    canonical_set = set(canonical_perms)
+    effective = tuple(
+        sorted(
+            {
+                p.strip()
+                for p in db_permissions
+                if isinstance(p, str) and p.strip() in canonical_set
+            }
+        )
+    )
+    return {clean_role: (label, effective)}
+
+
+def resolve_subject_claims(
+    *,
+    user_id: str,
+    role_id: str,
+    active: bool,
+    token_expires_at_utc: datetime | str | None,
+    clearance_provider: ClearanceProvider | None = None,
+) -> SubjectClaims:
+    """Build SubjectClaims strictly from trusted server-side session & provider.
+
+    When no ``clearance_provider`` record exists yet (schema 0001..0003 baseline),
+    assigns ONLY ``CLEARANCE_PUBLICO`` with zero compartments — never elevated
+    clearance and never compartments. Any malformed provider output sets
+    ``claims_valid=False`` (fail-closed).
+    """
+    is_tech_admin: bool | None = True if role_id == "administrator" else False
+    clearance_rank: int | str = CLEARANCE_PUBLICO
+    compartments: tuple[CompartmentGrant, ...] = ()
+    claims_valid = True
+
+    if clearance_provider is not None:
+        try:
+            provided = clearance_provider(str(user_id), str(role_id))
+        except Exception:
+            provided = None
+            claims_valid = False
+        if provided is not None:
+            if not isinstance(provided, (tuple, list)) or len(provided) != 3:
+                claims_valid = False
+            else:
+                prov_rank, prov_compartments, prov_is_admin = provided
+                parsed_rank = parse_clearance_rank(prov_rank)
+                if (
+                    parsed_rank is None
+                    or not isinstance(prov_compartments, (tuple, list))
+                    or (prov_is_admin is not None and not isinstance(prov_is_admin, bool))
+                ):
+                    claims_valid = False
+                else:
+                    clearance_rank = parsed_rank
+                    compartments = tuple(prov_compartments)
+                    is_tech_admin = (role_id == "administrator") or bool(prov_is_admin)
+
+    return SubjectClaims(
+        user_id=str(user_id),
+        role_id=str(role_id),
+        clearance_rank=clearance_rank,
+        compartments=compartments,
+        active=active,
+        is_technical_admin=is_tech_admin,
+        token_expires_at_utc=token_expires_at_utc,
+        claims_valid=claims_valid,
+    )
+
+
+def _sanitized_authz_detail(
+    resource: ResourceAttributes | None,
+    decision: AccessDecision,
+    correlation_id: str | None = None,
+) -> str:
+    payload = {
+        "resource_id": resource.resource_id if resource else "unregistered",
+        "permission": resource.required_permission if resource else None,
+        "reason_code": decision.reason_code,
+        "subject_role": decision.subject_role,
+        "effective_clearance_rank": decision.effective_clearance_rank,
+        "required_clearance_rank": decision.required_clearance_rank,
+        "matched_compartments": list(decision.matched_compartments),
+        "expired_compartments": list(decision.expired_compartments),
+        "revoked_compartments": list(decision.revoked_compartments),
+        "correlation_id": correlation_id,
+    }
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def _emit_audit_fail_closed(
+    audit_writer: AuditWriter,
+    event: str,
+    actor: str,
+    outcome: str,
+    ip: str,
+    detail: str,
+) -> None:
+    try:
+        audit_writer(event, actor, outcome, ip, detail)
+    except Exception as exc:
+        raise PolicyAuditError("Falha ao registar auditoria obrigatória.") from exc
+
+
+def enforce_policy(
+    *,
+    subject: SubjectClaims | None,
+    resource: ResourceAttributes | None,
+    actor: str,
+    ip: str,
+    audit_writer: AuditWriter,
+    policy_config: TrustedPolicyConfig | None = None,
+    role_matrix: Mapping[str, tuple[str, list[str] | tuple[str, ...]]] | None = None,
+    now_utc: datetime | str | None = None,
+    correlation_id: str | None = None,
+    audit_on_allow: bool = True,
+) -> AccessDecision:
+    """Central PEP evaluation with mandatory fail-closed auditing."""
+    now_value = datetime.now(timezone.utc) if now_utc is None else now_utc
+    cfg = policy_config if policy_config is not None else TrustedPolicyConfig.from_env()
+
+    if resource is None:
+        iso_now = (
+            now_value.isoformat()
+            if isinstance(now_value, datetime)
+            else str(now_value)
+        )
+        decision = AccessDecision(
+            allowed=False,
+            reason_code="DENY_UNREGISTERED_RESOURCE_POLICY",
+            evaluated_at_utc=iso_now,
+            subject_role=subject.role_id if isinstance(subject, SubjectClaims) else None,
+            effective_clearance_rank=None,
+            required_clearance_rank=None,
+            matched_compartments=(),
+            expired_compartments=(),
+            revoked_compartments=(),
+            checks={"valid_resource": False},
+        )
+        _emit_audit_fail_closed(
+            audit_writer,
+            "ACCESS_DENIED",
+            actor,
+            "DENIED",
+            ip,
+            _sanitized_authz_detail(None, decision, correlation_id),
+        )
+        raise PolicyDeniedError(decision)
+
+    if subject is None:
+        iso_now = (
+            now_value.isoformat()
+            if isinstance(now_value, datetime)
+            else str(now_value)
+        )
+        decision = AccessDecision(
+            allowed=False,
+            reason_code="DENY_MISSING_SUBJECT_CLAIMS",
+            evaluated_at_utc=iso_now,
+            subject_role=None,
+            effective_clearance_rank=None,
+            required_clearance_rank=parse_clearance_rank(resource.clearance_rank),
+            matched_compartments=(),
+            expired_compartments=(),
+            revoked_compartments=(),
+            checks={"valid_claims": False},
+        )
+        _emit_audit_fail_closed(
+            audit_writer,
+            "ACCESS_DENIED",
+            actor,
+            "DENIED",
+            ip,
+            _sanitized_authz_detail(resource, decision, correlation_id),
+        )
+        raise PolicyDeniedError(decision)
+
+    decision = evaluate_access(
+        subject,
+        resource,
+        now_utc=now_value,
+        role_matrix=role_matrix,
+        authorized_break_glass_grantors=cfg.authorized_break_glass_grantors,
+    )
+    if not decision.allowed:
+        _emit_audit_fail_closed(
+            audit_writer,
+            "ACCESS_DENIED",
+            actor,
+            "DENIED",
+            ip,
+            _sanitized_authz_detail(resource, decision, correlation_id),
+        )
+        raise PolicyDeniedError(decision)
+
+    if audit_on_allow:
+        _emit_audit_fail_closed(
+            audit_writer,
+            "ACCESS_ALLOWED",
+            actor,
+            "ALLOWED",
+            ip,
+            _sanitized_authz_detail(resource, decision, correlation_id),
+        )
+    return decision
+
+
+def enforce_tear_line_projection(
+    record: Mapping[str, Any],
+    *,
+    origin_classification: int | str,
+    target_classification: int | str,
+    release_authority: str,
+    actor: str,
+    ip: str,
+    audit_writer: AuditWriter,
+    policy_config: TrustedPolicyConfig | None = None,
+    allowed_fields: Iterable[str] | None = None,
+    redact_fields: Iterable[str] = (),
+    field_classifications: Mapping[str, int | str] | None = None,
+    correlation_id: str | None = None,
+    parent_correlation_id: str | None = None,
+    is_synthetic: bool = False,
+    projected_at_utc: datetime | str | None = None,
+) -> TearLineProjection:
+    """Execute tear-line projection against trusted server authorities with fail-closed audit."""
+    cfg = policy_config if policy_config is not None else TrustedPolicyConfig.from_env()
+    try:
+        projection = project_tear_line(
+            record,
+            origin_classification=origin_classification,
+            target_classification=target_classification,
+            release_authority=release_authority,
+            authorized_authorities=cfg.authorized_release_authorities,
+            allowed_fields=allowed_fields,
+            redact_fields=redact_fields,
+            field_classifications=field_classifications,
+            correlation_id=correlation_id,
+            parent_correlation_id=parent_correlation_id,
+            is_synthetic=is_synthetic,
+            projected_at_utc=projected_at_utc,
+        )
+    except ValueError as exc:
+        detail = json.dumps(
+            {
+                "outcome": "DENIED",
+                "reason": str(exc),
+                "origin_classification": str(origin_classification),
+                "target_classification": str(target_classification),
+                "correlation_id": correlation_id,
+                "parent_correlation_id": parent_correlation_id,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        _emit_audit_fail_closed(audit_writer, "TEAR_LINE_DENIED", actor, "DENIED", ip, detail)
+        raise
+
+    detail = json.dumps(
+        {
+            "correlation_id": projection.correlation_id,
+            "parent_correlation_id": projection.parent_correlation_id,
+            "origin_classification": projection.origin_classification,
+            "target_classification": projection.target_classification,
+            "release_authority": projection.release_authority,
+            "redacted_fields": list(projection.redacted_fields),
+            "is_synthetic": projection.is_synthetic,
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    _emit_audit_fail_closed(audit_writer, "TEAR_LINE_PROJECTED", actor, "ALLOWED", ip, detail)
+    return projection

@@ -4,8 +4,16 @@ import json
 import time
 import uuid
 from collections.abc import Callable, Mapping
+from datetime import datetime
 from typing import Any
 
+from ..authz_abac import ResourceAttributes, SubjectClaims
+from ..pep import (
+    CONNECTOR_RESOURCE_POLICIES,
+    PolicyAuditError,
+    TrustedPolicyConfig,
+    enforce_policy,
+)
 from .registry import ConnectorRegistry
 from .secrets import SecretProvider, resolve_secret_ref
 from .types import (
@@ -126,8 +134,39 @@ def get_connectors_status(
     *,
     env: Mapping[str, str] | None = None,
     secret_provider: SecretProvider | None = None,
+    subject: SubjectClaims | None = None,
+    actor: str | None = None,
+    ip: str = "unknown",
+    audit_writer: AuditWriter | None = None,
+    policy_config: TrustedPolicyConfig | None = None,
+    role_matrix: Mapping[str, tuple[str, list[str] | tuple[str, ...]]] | None = None,
+    now_utc: datetime | str | None = None,
 ) -> list[dict[str, Any]]:
-    """Return redacted status for all 4 domains without exposing secret names or values."""
+    """Return redacted status for all 4 domains without exposing secret names or values.
+
+    When ``subject`` is supplied, enforces ABAC/MAC PEP with fail-closed auditing
+    for every connector domain before returning status metadata.
+    """
+    if subject is not None:
+        if audit_writer is None:
+            raise AuditPersistenceError("audit_writer obrigatório para avaliação PEP de status.")
+        safe_actor = actor if isinstance(actor, str) and actor.strip() else subject.user_id
+        for domain in CONNECTOR_DOMAINS:
+            try:
+                enforce_policy(
+                    subject=subject,
+                    resource=CONNECTOR_RESOURCE_POLICIES.get(domain),
+                    actor=safe_actor,
+                    ip=ip,
+                    audit_writer=audit_writer,
+                    policy_config=policy_config,
+                    role_matrix=role_matrix,
+                    now_utc=now_utc,
+                    audit_on_allow=False,
+                )
+            except PolicyAuditError as exc:
+                raise AuditPersistenceError("Falha ao registar auditoria obrigatória.") from exc
+
     items: list[dict[str, Any]] = []
     for domain in CONNECTOR_DOMAINS:
         cfg = registry.get_config(domain)
@@ -326,18 +365,46 @@ def execute_connector_query(
     actor: str,
     ip: str,
     audit_writer: AuditWriter,
+    subject: SubjectClaims | None = None,
+    resource_policy: ResourceAttributes | None = None,
+    policy_config: TrustedPolicyConfig | None = None,
+    role_matrix: Mapping[str, tuple[str, list[str] | tuple[str, ...]]] | None = None,
+    now_utc: datetime | str | None = None,
     env: Mapping[str, str] | None = None,
     secret_provider: SecretProvider | None = None,
     clock: Callable[[], str] = utc_now_iso,
     perf_clock: Callable[[], float] = time.perf_counter,
 ) -> ConnectorEnvelope:
-    """Validate, execute, normalize, contain errors, and fail-closed audit a read-only connector query."""
+    """Validate, enforce ABAC/MAC PEP, execute, normalize, and fail-closed audit a connector query."""
     norm_domain = validate_connector_domain(domain)
     clean_query, clean_limit, corr_id = validate_connector_query(
         query=query,
         limit=limit,
         correlation_id=correlation_id,
     )
+
+    # Mandatory ABAC/MAC PEP before any adapter dispatch (no silent bypass).
+    effective_resource = (
+        resource_policy
+        if resource_policy is not None
+        else CONNECTOR_RESOURCE_POLICIES.get(norm_domain)
+    )
+    try:
+        enforce_policy(
+            subject=subject,
+            resource=effective_resource,
+            actor=actor,
+            ip=ip,
+            audit_writer=audit_writer,
+            policy_config=policy_config,
+            role_matrix=role_matrix,
+            now_utc=now_utc if now_utc is not None else _safe_utc_now(clock),
+            correlation_id=corr_id,
+            audit_on_allow=True,
+        )
+    except PolicyAuditError as exc:
+        raise AuditPersistenceError("Falha ao registar auditoria obrigatória.") from exc
+
     started = perf_clock()
     cfg = registry.get_config(norm_domain)
 

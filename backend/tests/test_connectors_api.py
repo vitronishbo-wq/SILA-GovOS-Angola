@@ -22,9 +22,16 @@ from app.connectors import (
     get_connectors_status,
     resolve_secret_ref,
 )
+from app.authz_abac import CLEARANCE_PUBLICO, SubjectClaims
 from app.security import ROLE_MATRIX
 
 FIXED_CLOCK = lambda: "2026-12-25T12:00:00+00:00"
+TEST_ANALYST_SUBJECT = SubjectClaims(
+    user_id="analyst-test-1",
+    role_id="analyst",
+    clearance_rank=CLEARANCE_PUBLICO,
+    token_expires_at_utc="2026-12-26T12:00:00+00:00",
+)
 CANARY_SECRET = "SUPER_SECRET_CANARY_TOKEN_987654321"
 CANARY_REF_NAME = "SINSE_FISCAL_LIVE_TOKEN_REF"
 
@@ -175,6 +182,7 @@ class ConnectorsApiIntegrationTests(unittest.TestCase):
             actor="analista.sinse",
             ip="127.0.0.1",
             audit_writer=record_audit,
+            subject=TEST_ANALYST_SUBJECT,
             env=env,
             clock=FIXED_CLOCK,
         )
@@ -191,6 +199,7 @@ class ConnectorsApiIntegrationTests(unittest.TestCase):
                 actor="analista.sinse",
                 ip="127.0.0.1",
                 audit_writer=record_audit,
+                subject=TEST_ANALYST_SUBJECT,
                 env=env,
             )
 
@@ -203,6 +212,7 @@ class ConnectorsApiIntegrationTests(unittest.TestCase):
             actor="analista.sinse",
             ip="127.0.0.1",
             audit_writer=record_audit,
+            subject=TEST_ANALYST_SUBJECT,
             env=env,
             clock=FIXED_CLOCK,
         )
@@ -218,6 +228,7 @@ class ConnectorsApiIntegrationTests(unittest.TestCase):
             actor="analista.sinse",
             ip="127.0.0.1",
             audit_writer=record_audit,
+            subject=TEST_ANALYST_SUBJECT,
             env=env,
             clock=FIXED_CLOCK,
         )
@@ -251,6 +262,7 @@ class ConnectorsApiIntegrationTests(unittest.TestCase):
             actor="analista.sinse",
             ip="127.0.0.1",
             audit_writer=record_audit,
+            subject=TEST_ANALYST_SUBJECT,
             env=env,
             clock=FIXED_CLOCK,
         )
@@ -267,6 +279,7 @@ class ConnectorsApiIntegrationTests(unittest.TestCase):
             actor="analista.sinse",
             ip="127.0.0.1",
             audit_writer=record_audit,
+            subject=TEST_ANALYST_SUBJECT,
             env=env_with_secret,
             clock=FIXED_CLOCK,
         )
@@ -291,6 +304,7 @@ class ConnectorsApiIntegrationTests(unittest.TestCase):
             actor="analista.sinse",
             ip="127.0.0.1",
             audit_writer=record_audit,
+            subject=TEST_ANALYST_SUBJECT,
             env=env_with_secret,
             clock=FIXED_CLOCK,
         )
@@ -299,13 +313,15 @@ class ConnectorsApiIntegrationTests(unittest.TestCase):
         self.assertNotIn(CANARY_SECRET, json.dumps(err_env.to_dict()))
 
         # Confirm audit trail completeness and zero secrets/query leakage
-        self.assertEqual(len(audit_events), 6)
+        conn_events = [ev for ev in audit_events if ev["event"] == "CONNECTOR_QUERY"]
+        auth_events = [ev for ev in audit_events if ev["event"] == "ACCESS_ALLOWED"]
+        self.assertEqual(len(conn_events), 6)
+        self.assertEqual(len(auth_events), 6)
         serialized_audit = json.dumps(audit_events)
         self.assertNotIn(CANARY_SECRET, serialized_audit)
         self.assertNotIn(CANARY_REF_NAME, serialized_audit)
         self.assertNotIn("REF-ENT-777", serialized_audit)
-        for ev in audit_events:
-            self.assertEqual(ev["event"], "CONNECTOR_QUERY")
+        for ev in conn_events:
             self.assertEqual(ev["actor"], "analista.sinse")
             parsed = json.loads(ev["detail"])
             self.assertEqual(
@@ -328,6 +344,7 @@ class ConnectorsApiIntegrationTests(unittest.TestCase):
                 actor="analista.sinse",
                 ip="127.0.0.1",
                 audit_writer=broken_audit,
+                subject=TEST_ANALYST_SUBJECT,
                 clock=FIXED_CLOCK,
             )
 
@@ -379,6 +396,7 @@ class ConnectorsApiIntegrationTests(unittest.TestCase):
             actor="analista.sinse",
             ip="127.0.0.1",
             audit_writer=record_audit,
+            subject=TEST_ANALYST_SUBJECT,
             env=env,
             clock=FIXED_CLOCK,
         )
@@ -398,6 +416,7 @@ class ConnectorsApiIntegrationTests(unittest.TestCase):
             actor="analista.sinse",
             ip="127.0.0.1",
             audit_writer=record_audit,
+            subject=TEST_ANALYST_SUBJECT,
             env=env,
             clock=FIXED_CLOCK,
         )
@@ -405,9 +424,10 @@ class ConnectorsApiIntegrationTests(unittest.TestCase):
         self.assertTrue(isolated.is_synthetic)
 
         # Audit recorded for both queries without leaking secrets
-        self.assertEqual(len(audit_events), 2)
-        self.assertEqual(audit_events[0]["outcome"], "INFO")
-        self.assertEqual(json.loads(audit_events[0]["detail"])["error_code"], "MOCK_REJECTED_IN_LIVE_MODE")
+        conn_events = [ev for ev in audit_events if ev["event"] == "CONNECTOR_QUERY"]
+        self.assertEqual(len(conn_events), 2)
+        self.assertEqual(conn_events[0]["outcome"], "INFO")
+        self.assertEqual(json.loads(conn_events[0]["detail"])["error_code"], "MOCK_REJECTED_IN_LIVE_MODE")
         self.assertNotIn(CANARY_SECRET, json.dumps(audit_events))
         self.assertNotIn(CANARY_REF_NAME, json.dumps(audit_events))
 
@@ -421,6 +441,7 @@ class ConnectorsApiIntegrationTests(unittest.TestCase):
                 actor="analista.sinse",
                 ip="127.0.0.1",
                 audit_writer=lambda *_args: (_ for _ in ()).throw(OSError("db down")),
+                subject=TEST_ANALYST_SUBJECT,
                 env=env,
                 clock=FIXED_CLOCK,
             )
@@ -508,6 +529,7 @@ class ConnectorsApiIntegrationTests(unittest.TestCase):
             actor="analista.sinse",
             ip="127.0.0.1",
             audit_writer=record_audit,
+            subject=TEST_ANALYST_SUBJECT,
             env=env,
             clock=FIXED_CLOCK,
         )
@@ -527,6 +549,7 @@ class ConnectorsApiIntegrationTests(unittest.TestCase):
             actor="analista.sinse",
             ip="127.0.0.1",
             audit_writer=record_audit,
+            subject=TEST_ANALYST_SUBJECT,
             env=env,
             clock=FIXED_CLOCK,
         )
@@ -544,6 +567,7 @@ class ConnectorsApiIntegrationTests(unittest.TestCase):
             actor="analista.sinse",
             ip="127.0.0.1",
             audit_writer=record_audit,
+            subject=TEST_ANALYST_SUBJECT,
             env=env,
             clock=FIXED_CLOCK,
         )
@@ -583,6 +607,7 @@ class ConnectorsApiIntegrationTests(unittest.TestCase):
             actor="analista.sinse",
             ip="127.0.0.1",
             audit_writer=record_audit,
+            subject=TEST_ANALYST_SUBJECT,
             env=env,
             clock=FIXED_CLOCK,
         )
@@ -595,7 +620,8 @@ class ConnectorsApiIntegrationTests(unittest.TestCase):
 
         # Confirm zero secret leakage across envelopes and audit trail
         self.assertNotIn(CANARY_SECRET, json.dumps(audit_events))
-        self.assertEqual(len(audit_events), 4)
+        conn_events = [ev for ev in audit_events if ev["event"] == "CONNECTOR_QUERY"]
+        self.assertEqual(len(conn_events), 4)
 
     def test_live_fetched_at_utc_uses_local_receipt_time_not_vendor_origin_time(self) -> None:
         audit_events: list[dict[str, Any]] = []
@@ -636,6 +662,7 @@ class ConnectorsApiIntegrationTests(unittest.TestCase):
             audit_writer=lambda ev, act, out, ip, det: audit_events.append(
                 {"event": ev, "actor": act, "outcome": out, "ip": ip, "detail": det}
             ),
+            subject=TEST_ANALYST_SUBJECT,
             env=env,
             clock=lambda: local_receipt_ts,
         )
@@ -657,13 +684,15 @@ class ConnectorsApiIntegrationTests(unittest.TestCase):
             audit_writer=lambda ev, act, out, ip, det: audit_events.append(
                 {"event": ev, "actor": act, "outcome": out, "ip": ip, "detail": det}
             ),
+            subject=TEST_ANALYST_SUBJECT,
             env=env,
             clock=lambda: local_receipt_ts,
         )
         self.assertEqual(sim_env.status, ConnectorStatus.SIMULADO)
         self.assertTrue(sim_env.is_synthetic)
         self.assertEqual(sim_env.fetched_at_utc, vendor_origin_ts)
-        self.assertEqual(len(audit_events), 2)
+        conn_events = [ev for ev in audit_events if ev["event"] == "CONNECTOR_QUERY"]
+        self.assertEqual(len(conn_events), 2)
 
 
 if __name__ == "__main__":

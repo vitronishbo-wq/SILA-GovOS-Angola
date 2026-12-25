@@ -7,15 +7,38 @@ synthetic.
 from __future__ import annotations
 
 import copy
+import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from types import MappingProxyType
 from typing import Any, Final
 
-from app.authz_abac import clearance_label, parse_clearance_rank, parse_utc_datetime
-from app.connectors.types import normalize_correlation_id
+from .authz_abac import clearance_label, parse_clearance_rank, parse_utc_datetime
 
 MIN_RELEASE_AUTHORITY_LEN: Final[int] = 4
+
+
+def _freeze_value(value: Any) -> Any:
+    """Recursively convert dicts/lists into immutable MappingProxyType/tuples."""
+    if isinstance(value, Mapping):
+        return MappingProxyType({k: _freeze_value(v) for k, v in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze_value(item) for item in value)
+    if isinstance(value, set):
+        return frozenset(_freeze_value(item) for item in value)
+    return copy.deepcopy(value)
+
+
+def _thaw_value(value: Any) -> Any:
+    """Recursively convert frozen structures back into plain JSON-serializable copies."""
+    if isinstance(value, Mapping):
+        return {k: _thaw_value(v) for k, v in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_thaw_value(item) for item in value]
+    if isinstance(value, frozenset):
+        return [_thaw_value(item) for item in value]
+    return copy.deepcopy(value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,7 +55,7 @@ class TearLineProjection:
     release_authority: str
     is_synthetic: bool
     projected_at_utc: str
-    payload: dict[str, Any]
+    payload: Mapping[str, Any]
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -46,7 +69,7 @@ class TearLineProjection:
             "release_authority": self.release_authority,
             "is_synthetic": self.is_synthetic,
             "projected_at_utc": self.projected_at_utc,
-            "payload": copy.deepcopy(self.payload),
+            "payload": _thaw_value(self.payload),
         }
 
 
@@ -352,7 +375,7 @@ def project_tear_line(
             raise ValueError("correlation_id inválido.")
         norm_corr = correlation_id.strip()
     else:
-        norm_corr = normalize_correlation_id(None)
+        norm_corr = str(uuid.uuid4())
 
     norm_allowed = _normalize_path_set(allowed_fields, label="allowed_fields")
     norm_redact = _normalize_path_set(redact_fields, label="redact_fields") or frozenset()
@@ -411,5 +434,5 @@ def project_tear_line(
         release_authority=clean_authority,
         is_synthetic=is_synthetic,
         projected_at_utc=projected_dt.isoformat(),
-        payload=projected,
+        payload=_freeze_value(projected),
     )

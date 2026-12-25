@@ -33,7 +33,18 @@ from .domain import (
     correlate_metadata,
     validate_envelope,
 )
+from .authz_abac import CLEARANCE_PUBLICO, ResourceAttributes, evaluate_access
 from .models import AuditEvent, Role, RolePermission, User, UserSession
+from .pep import (
+    ClearanceProvider,
+    PolicyAuditError,
+    PolicyDeniedError,
+    TrustedPolicyConfig,
+    build_effective_role_matrix,
+    enforce_policy,
+    resolve_resource_policy,
+    resolve_subject_claims,
+)
 from .repositories import (
     CoreRepository,
     MemoryCoreRepository,
@@ -62,6 +73,8 @@ engine = create_engine(settings.database_url, pool_pre_ping=True) if settings.da
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False) if engine else None
 _MEMORY_REPO_SINGLETON: MemoryCoreRepository | None = None
 CONNECTOR_REGISTRY: ConnectorRegistry = build_default_registry()
+POLICY_CONFIG: TrustedPolicyConfig = TrustedPolicyConfig.from_env()
+CLEARANCE_PROVIDER: ClearanceProvider | None = None
 
 
 def _envelope(data, meta: dict | None = None) -> dict:
@@ -127,6 +140,17 @@ app = FastAPI(
 @app.exception_handler(HTTPException)
 async def http_exception_handler(_request: Request, exc: HTTPException):
     return JSONResponse(status_code=exc.status_code, content={"error": str(exc.detail)})
+
+
+@app.exception_handler(PolicyAuditError)
+async def policy_audit_exception_handler(_request: Request, _exc: PolicyAuditError):
+    return JSONResponse(
+        status_code=503,
+        content={
+            "error": "Falha ao registar auditoria obrigatória.",
+            "code": "AUDIT_LOG_FAILED",
+        },
+    )
 
 
 @app.exception_handler(Exception)
@@ -241,6 +265,16 @@ def _current_session(request: Request, db: Session = Depends(get_db)) -> tuple[U
     return sess, user, perms
 
 
+def _build_trusted_subject(sess: UserSession, user: User):
+    return resolve_subject_claims(
+        user_id=str(user.id),
+        role_id=user.role_id,
+        active=bool(user.active),
+        token_expires_at_utc=sess.expires_at,
+        clearance_provider=CLEARANCE_PROVIDER,
+    )
+
+
 def _require_permission(permission: str):
     def dependency(
         request: Request,
@@ -248,16 +282,29 @@ def _require_permission(permission: str):
         db: Session = Depends(get_db),
     ):
         sess, user, perms = ctx
-        if permission not in perms:
-            _record_audit(
-                db,
-                "ACCESS_DENIED",
-                user.identifier,
-                "DENIED",
-                _client_ip(request),
-                f"Permissão insuficiente ({permission}) para {request.url.path}.",
+        route = request.scope.get("route")
+        route_path = getattr(route, "path", None) or request.url.path
+        resource = resolve_resource_policy(request.method, route_path, permission)
+        subject = _build_trusted_subject(sess, user)
+        effective_matrix = build_effective_role_matrix(user.role_id, perms)
+        try:
+            enforce_policy(
+                subject=subject,
+                resource=resource,
+                actor=user.identifier,
+                ip=_client_ip(request),
+                audit_writer=lambda ev, act, out, addr, det: _record_audit_fail_closed(
+                    db, ev, act, out, addr, det
+                ),
+                policy_config=POLICY_CONFIG,
+                role_matrix=effective_matrix,
+                audit_on_allow=False,
             )
-            raise HTTPException(status_code=403, detail="Permissão insuficiente.")
+        except PolicyDeniedError as exc:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Permissão insuficiente ({exc.reason_code}).",
+            ) from exc
         return sess, user, perms
 
     return dependency
@@ -513,8 +560,10 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db)):
 
 @app.get("/api/commands")
 def list_commands(ctx=Depends(_current_session)):
-    _sess, _user, perms = ctx
-    perm_set = set(perms)
+    sess, user, perms = ctx
+    subject = _build_trusted_subject(sess, user)
+    effective_matrix = build_effective_role_matrix(user.role_id, perms)
+    now_utc = datetime.now(timezone.utc)
     catalog = [
         {"id": "open-search", "label": "Pesquisa Operacional", "category": "Operações", "shortcut": "Ctrl+K", "requiredPermission": "search:execute", "windowType": "search", "available": True, "description": "Abrir janela independente de pesquisa."},
         {"id": "open-document", "label": "Leitura Documental", "category": "Operações", "shortcut": "Ctrl+Shift+D", "requiredPermission": "documents:read", "windowType": "document", "available": True, "description": "Abrir janela documental independente."},
@@ -522,7 +571,24 @@ def list_commands(ctx=Depends(_current_session)):
         {"id": "open-access", "label": "Controlo de Acesso", "category": "Segurança", "shortcut": "Ctrl+Shift+P", "requiredPermission": "access:read", "windowType": "access", "available": True, "description": "Verificar sessão e matriz RBAC."},
         {"id": "open-status", "label": "Estado do Sistema", "category": "Sistema", "shortcut": "Ctrl+Shift+S", "requiredPermission": "system:read", "windowType": "status", "available": True, "description": "Estado técnico mínimo do servidor."},
     ]
-    return {"commands": [cmd for cmd in catalog if cmd["requiredPermission"] in perm_set]}
+    visible = []
+    for cmd in catalog:
+        decision = evaluate_access(
+            subject,
+            ResourceAttributes(
+                resource_id=f"cmd:{cmd['id']}",
+                required_permission=cmd["requiredPermission"],
+                clearance_rank=CLEARANCE_PUBLICO,
+                required_compartments=(),
+                require_all_compartments=True,
+            ),
+            now_utc=now_utc,
+            role_matrix=effective_matrix,
+            authorized_break_glass_grantors=POLICY_CONFIG.authorized_break_glass_grantors,
+        )
+        if decision.allowed:
+            visible.append(cmd)
+    return {"commands": visible}
 
 
 @app.get("/api/search")
@@ -926,11 +992,40 @@ def _record_audit_fail_closed(
 
 @app.get("/api/connectors/status")
 def connectors_status(
+    request: Request,
     ctx=Depends(_require_permission("search:execute")),
     registry: ConnectorRegistry = Depends(_get_connector_registry),
+    db: Session = Depends(get_db),
 ):
-    _ = ctx
-    return {"connectors": get_connectors_status(registry)}
+    sess, user, perms = ctx
+    subject = _build_trusted_subject(sess, user)
+    effective_matrix = build_effective_role_matrix(user.role_id, perms)
+    try:
+        items = get_connectors_status(
+            registry,
+            subject=subject,
+            actor=user.identifier,
+            ip=_client_ip(request),
+            audit_writer=lambda ev, act, out, addr, det: _record_audit_fail_closed(
+                db, ev, act, out, addr, det
+            ),
+            policy_config=POLICY_CONFIG,
+            role_matrix=effective_matrix,
+        )
+    except PolicyDeniedError as exc:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Permissão insuficiente ({exc.reason_code}).",
+        ) from exc
+    except AuditPersistenceError:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error": "Falha ao registar auditoria obrigatória.",
+                "code": "AUDIT_LOG_FAILED",
+            },
+        )
+    return {"connectors": items}
 
 
 @app.post("/api/connectors/{domain}/query")
@@ -942,8 +1037,10 @@ def query_connector(
     registry: ConnectorRegistry = Depends(_get_connector_registry),
     db: Session = Depends(get_db),
 ):
-    _sess, user, _perms = ctx
+    sess, user, perms = ctx
     ip = _client_ip(request)
+    subject = _build_trusted_subject(sess, user)
+    effective_matrix = build_effective_role_matrix(user.role_id, perms)
     try:
         envelope = execute_connector_query(
             registry,
@@ -953,13 +1050,21 @@ def query_connector(
             correlation_id=payload.correlation_id,
             actor=user.identifier,
             ip=ip,
+            subject=subject,
+            policy_config=POLICY_CONFIG,
+            role_matrix=effective_matrix,
             audit_writer=lambda ev, act, out, addr, det: _record_audit_fail_closed(
                 db, ev, act, out, addr, det
             ),
         )
+    except PolicyDeniedError as exc:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Permissão insuficiente ({exc.reason_code}).",
+        ) from exc
     except ConnectorValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except AuditPersistenceError:
+    except (AuditPersistenceError, PolicyAuditError):
         return JSONResponse(
             status_code=503,
             content={

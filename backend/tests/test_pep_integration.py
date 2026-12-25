@@ -1,0 +1,482 @@
+from __future__ import annotations
+
+import ast
+import copy
+import json
+import sys
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "backend"))
+
+from app.authz_abac import (  # noqa: E402
+    CLEARANCE_PUBLICO,
+    CLEARANCE_RESERVADO,
+    CLEARANCE_SECRETO,
+    CLEARANCE_ULTRASSECRETO,
+    CompartmentGrant,
+    ResourceAttributes,
+    SubjectClaims,
+)
+from app.connectors import (  # noqa: E402
+    AuditPersistenceError,
+    build_default_registry,
+    execute_connector_query,
+    get_connectors_status,
+)
+from app.pep import (  # noqa: E402
+    PROTECTED_RESOURCE_POLICIES,
+    PolicyAuditError,
+    PolicyDeniedError,
+    TrustedPolicyConfig,
+    build_effective_role_matrix,
+    enforce_policy,
+    enforce_tear_line_projection,
+    resolve_resource_policy,
+    resolve_subject_claims,
+)
+
+FIXED_NOW = datetime(2026, 12, 25, 13, 0, 0, tzinfo=timezone.utc)
+FIXED_CLOCK = lambda: FIXED_NOW.isoformat()
+VALID_EXP = FIXED_NOW + timedelta(hours=1)
+CANARY_SECRET = "CANARY_SECRET_PEP_123456"
+
+PUBLIC_ROUTES_ALLOWLIST = frozenset(
+    {
+        ("GET", "/api/health"),
+        ("GET", "/api/system/status"),
+        ("GET", "/api/contracts/core.v1"),
+        ("GET", "/api/auth/session"),
+        ("POST", "/api/auth/identify"),
+        ("POST", "/api/auth/bootstrap"),
+        ("POST", "/api/auth/login"),
+        ("POST", "/api/auth/logout"),
+    }
+)
+
+
+def _load_main_ast() -> ast.Module:
+    source = (ROOT / "backend" / "app" / "main.py").read_text(encoding="utf-8")
+    return ast.parse(source, filename="backend/app/main.py")
+
+
+class PepIntegrationTests(unittest.TestCase):
+    def test_all_protected_fastapi_routes_registered_in_central_pep(self) -> None:
+        tree = _load_main_ast()
+        discovered: list[tuple[str, str, str | None]] = []
+
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            route_decs = []
+            for dec in node.decorator_list:
+                if (
+                    isinstance(dec, ast.Call)
+                    and isinstance(dec.func, ast.Attribute)
+                    and isinstance(dec.func.value, ast.Name)
+                    and dec.func.value.id == "app"
+                    and dec.func.attr in {"get", "post", "put", "patch", "delete"}
+                    and dec.args
+                    and isinstance(dec.args[0], ast.Constant)
+                    and isinstance(dec.args[0].value, str)
+                ):
+                    route_decs.append((dec.func.attr.upper(), dec.args[0].value))
+            if not route_decs:
+                continue
+
+            req_perm: str | None = None
+            uses_current_session = False
+            for default in node.args.defaults:
+                if (
+                    isinstance(default, ast.Call)
+                    and isinstance(default.func, ast.Name)
+                    and default.func.id == "Depends"
+                    and default.args
+                ):
+                    arg = default.args[0]
+                    if (
+                        isinstance(arg, ast.Call)
+                        and isinstance(arg.func, ast.Name)
+                        and arg.func.id == "_require_permission"
+                        and arg.args
+                        and isinstance(arg.args[0], ast.Constant)
+                        and isinstance(arg.args[0].value, str)
+                    ):
+                        req_perm = arg.args[0].value
+                    elif isinstance(arg, ast.Name) and arg.id == "_current_session":
+                        uses_current_session = True
+
+            for method, path in route_decs:
+                if (method, path) in PUBLIC_ROUTES_ALLOWLIST:
+                    continue
+                if (method, path) == ("GET", "/api/commands"):
+                    self.assertTrue(
+                        uses_current_session,
+                        "GET /api/commands deve depender de _current_session.",
+                    )
+                    continue
+                discovered.append((method, path, req_perm))
+
+        self.assertGreaterEqual(len(discovered), 18)
+        for method, path, perm in discovered:
+            self.assertIsNotNone(
+                perm,
+                f"Rota protegida {method} {path} sem _require_permission.",
+            )
+            assert perm is not None
+            policy = resolve_resource_policy(method, path, perm)
+            self.assertIsNotNone(
+                policy,
+                f"Rota protegida {method} {path} ({perm}) ausente em PROTECTED_RESOURCE_POLICIES.",
+            )
+
+        # Confirm main.py wires central PEP and fail-closed PolicyAuditError handler.
+        main_src = (ROOT / "backend" / "app" / "main.py").read_text(encoding="utf-8")
+        self.assertIn("enforce_policy(", main_src)
+        self.assertIn("resolve_resource_policy(", main_src)
+        self.assertIn("resolve_subject_claims(", main_src)
+        self.assertIn("build_effective_role_matrix(", main_src)
+        self.assertIn("exception_handler(PolicyAuditError)", main_src)
+        self.assertEqual(len(PROTECTED_RESOURCE_POLICIES), len(discovered))
+
+    def test_unregistered_route_and_missing_subject_fail_closed_with_audit(self) -> None:
+        audit_events: list[dict[str, Any]] = []
+
+        def audit(ev: str, act: str, out: str, ip: str, det: str) -> None:
+            audit_events.append({"event": ev, "actor": act, "outcome": out, "ip": ip, "detail": det})
+
+        subject = resolve_subject_claims(
+            user_id="analyst-1",
+            role_id="analyst",
+            active=True,
+            token_expires_at_utc=VALID_EXP,
+        )
+        # Unregistered route fails closed.
+        with self.assertRaises(PolicyDeniedError) as ctx_unreg:
+            enforce_policy(
+                subject=subject,
+                resource=resolve_resource_policy("GET", "/api/unknown/bypass", "search:execute"),
+                actor="analista.sinse",
+                ip="127.0.0.1",
+                audit_writer=audit,
+                now_utc=FIXED_NOW,
+            )
+        self.assertEqual(ctx_unreg.exception.reason_code, "DENY_UNREGISTERED_RESOURCE_POLICY")
+
+        # Direct connector service call without subject fails closed and never dispatches adapter.
+        registry = build_default_registry(env={}, clock=FIXED_CLOCK)
+        with self.assertRaises(PolicyDeniedError) as ctx_no_sub:
+            execute_connector_query(
+                registry,
+                domain="consulta_entidade",
+                query="REF-BYPASS",
+                actor="anon",
+                ip="127.0.0.1",
+                audit_writer=audit,
+                subject=None,
+                clock=FIXED_CLOCK,
+            )
+        self.assertEqual(ctx_no_sub.exception.reason_code, "DENY_MISSING_SUBJECT_CLAIMS")
+        self.assertEqual(len(audit_events), 2)
+        self.assertTrue(all(ev["event"] == "ACCESS_DENIED" for ev in audit_events))
+
+    def test_effective_role_matrix_blocks_db_escalation_and_malformed_perms(self) -> None:
+        # Extra DB permission not in canonical ROLE_MATRIX is dropped.
+        eff = build_effective_role_matrix("analyst", ["search:execute", "audit:read", "root:all"])
+        self.assertEqual(eff["analyst"][1], ("search:execute",))
+
+        # Bare string permissions rejected fail-closed.
+        self.assertEqual(build_effective_role_matrix("analyst", "search:execute"), {})
+        self.assertEqual(build_effective_role_matrix("unknown_role", ["search:execute"]), {})
+
+        # Empty env config yields empty allowlists (fail-closed).
+        empty_cfg = TrustedPolicyConfig.from_env({})
+        self.assertEqual(empty_cfg.authorized_break_glass_grantors, frozenset())
+        self.assertEqual(empty_cfg.authorized_release_authorities, frozenset())
+
+        # Malformed clearance provider marks claims invalid (fail-closed).
+        bad_subject = resolve_subject_claims(
+            user_id="analyst-1",
+            role_id="analyst",
+            active=True,
+            token_expires_at_utc=VALID_EXP,
+            clearance_provider=lambda _u, _r: ("BAD",),  # type: ignore[return-value]
+        )
+        self.assertFalse(bad_subject.claims_valid)
+
+        # Missing provider record yields ONLY PUBLICO with zero compartments.
+        baseline = resolve_subject_claims(
+            user_id="analyst-1",
+            role_id="analyst",
+            active=True,
+            token_expires_at_utc=VALID_EXP,
+            clearance_provider=None,
+        )
+        self.assertEqual(baseline.clearance_rank, CLEARANCE_PUBLICO)
+        self.assertEqual(baseline.compartments, ())
+
+    def test_connector_pep_enforces_clearance_compartments_sod_expiry_and_audit(self) -> None:
+        audit_events: list[dict[str, Any]] = []
+
+        def audit(ev: str, act: str, out: str, ip: str, det: str) -> None:
+            audit_events.append({"event": ev, "actor": act, "outcome": out, "ip": ip, "detail": det})
+
+        registry = build_default_registry(env={}, clock=FIXED_CLOCK)
+        classified_policy = ResourceAttributes(
+            resource_id="connector:registo_fiscal:classified",
+            required_permission="search:execute",
+            clearance_rank=CLEARANCE_SECRETO,
+            required_compartments=("OP_ALPHA", "OP_BETA"),
+        )
+        cfg = TrustedPolicyConfig(
+            authorized_break_glass_grantors=frozenset({"sec-officer-1"}),
+            authorized_release_authorities=frozenset({"DIR-OPERACOES-01"}),
+        )
+
+        # 1. Expired session denied.
+        expired = SubjectClaims(
+            user_id="analyst-1",
+            role_id="analyst",
+            clearance_rank=CLEARANCE_ULTRASSECRETO,
+            token_expires_at_utc=FIXED_NOW - timedelta(seconds=1),
+        )
+        with self.assertRaises(PolicyDeniedError) as ctx_exp:
+            execute_connector_query(
+                registry,
+                domain="registo_fiscal",
+                query="REF-EXP",
+                actor="analista.1",
+                ip="127.0.0.1",
+                audit_writer=audit,
+                subject=expired,
+                resource_policy=classified_policy,
+                policy_config=cfg,
+                now_utc=FIXED_NOW,
+            )
+        self.assertEqual(ctx_exp.exception.reason_code, "DENY_CLAIMS_EXPIRED")
+
+        # 2. Partial compartment denied even with rank 4.
+        partial = SubjectClaims(
+            user_id="analyst-1",
+            role_id="analyst",
+            clearance_rank=CLEARANCE_ULTRASSECRETO,
+            compartments=(
+                CompartmentGrant(
+                    compartment_code="OP_ALPHA",
+                    granted_at_utc=FIXED_NOW - timedelta(hours=1),
+                    granted_by_user_id="sec-officer-1",
+                ),
+            ),
+            token_expires_at_utc=VALID_EXP,
+        )
+        with self.assertRaises(PolicyDeniedError) as ctx_comp:
+            execute_connector_query(
+                registry,
+                domain="registo_fiscal",
+                query="REF-PART",
+                actor="analista.1",
+                ip="127.0.0.1",
+                audit_writer=audit,
+                subject=partial,
+                resource_policy=classified_policy,
+                policy_config=cfg,
+                now_utc=FIXED_NOW,
+            )
+        self.assertEqual(ctx_comp.exception.reason_code, "DENY_COMPARTMENT_MISSING")
+
+        # 3. Technical admin SoD denied even with rank 4 and all compartments.
+        both_grants = (
+            CompartmentGrant(
+                compartment_code="OP_ALPHA",
+                granted_at_utc=FIXED_NOW - timedelta(hours=1),
+                granted_by_user_id="sec-officer-1",
+            ),
+            CompartmentGrant(
+                compartment_code="OP_BETA",
+                granted_at_utc=FIXED_NOW - timedelta(hours=1),
+                granted_by_user_id="sec-officer-1",
+            ),
+        )
+        admin = SubjectClaims(
+            user_id="admin-1",
+            role_id="administrator",
+            clearance_rank=CLEARANCE_ULTRASSECRETO,
+            compartments=both_grants,
+            token_expires_at_utc=VALID_EXP,
+        )
+        with self.assertRaises(PolicyDeniedError) as ctx_sod:
+            execute_connector_query(
+                registry,
+                domain="registo_fiscal",
+                query="REF-ADMIN",
+                actor="admin.1",
+                ip="127.0.0.1",
+                audit_writer=audit,
+                subject=admin,
+                resource_policy=classified_policy,
+                policy_config=cfg,
+                now_utc=FIXED_NOW,
+            )
+        self.assertEqual(ctx_sod.exception.reason_code, "DENY_SOD_TECHNICAL_ADMIN")
+
+        # 4. Authorized analyst with BOTH active compartments succeeds.
+        analyst_ok = SubjectClaims(
+            user_id="analyst-1",
+            role_id="analyst",
+            clearance_rank=CLEARANCE_SECRETO,
+            compartments=both_grants,
+            token_expires_at_utc=VALID_EXP,
+        )
+        env_ok = execute_connector_query(
+            registry,
+            domain="registo_fiscal",
+            query=f"REF-{CANARY_SECRET}",
+            correlation_id="corr-pep-ok",
+            actor="analista.1",
+            ip="127.0.0.1",
+            audit_writer=audit,
+            subject=analyst_ok,
+            resource_policy=classified_policy,
+            policy_config=cfg,
+            now_utc=FIXED_NOW,
+        )
+        self.assertEqual(env_ok.status.value, "SIMULADO")
+        self.assertEqual(env_ok.correlation_id, "corr-pep-ok")
+
+        # 5. get_connectors_status denies auditor when subject supplied.
+        auditor = SubjectClaims(
+            user_id="auditor-1",
+            role_id="auditor",
+            clearance_rank=CLEARANCE_RESERVADO,
+            token_expires_at_utc=VALID_EXP,
+        )
+        with self.assertRaises(PolicyDeniedError) as ctx_aud:
+            get_connectors_status(
+                registry,
+                subject=auditor,
+                actor="auditor.1",
+                ip="127.0.0.1",
+                audit_writer=audit,
+                policy_config=cfg,
+                now_utc=FIXED_NOW,
+            )
+        self.assertEqual(ctx_aud.exception.reason_code, "DENY_RBAC_PERMISSION")
+
+        # 6. Audit write failure during PEP check fails closed (AuditPersistenceError / PolicyAuditError).
+        def broken_audit(*_args: Any) -> None:
+            raise OSError("audit db down")
+
+        with self.assertRaises(AuditPersistenceError):
+            execute_connector_query(
+                registry,
+                domain="consulta_entidade",
+                query="REF-AUDIT-FAIL",
+                actor="analista.1",
+                ip="127.0.0.1",
+                audit_writer=broken_audit,
+                subject=analyst_ok,
+                policy_config=cfg,
+                now_utc=FIXED_NOW,
+            )
+
+        with self.assertRaises(PolicyAuditError):
+            enforce_policy(
+                subject=auditor,
+                resource=resolve_resource_policy("GET", "/api/search", "search:execute"),
+                actor="auditor.1",
+                ip="127.0.0.1",
+                audit_writer=broken_audit,
+                policy_config=cfg,
+                now_utc=FIXED_NOW,
+            )
+
+        # Confirm zero query/secret leakage in audit events.
+        serialized = json.dumps(audit_events)
+        self.assertNotIn(CANARY_SECRET, serialized)
+        self.assertNotIn("REF-ADMIN", serialized)
+
+    def test_enforced_tear_line_is_deeply_immutable_and_audited(self) -> None:
+        audit_events: list[dict[str, Any]] = []
+
+        def audit(ev: str, act: str, out: str, ip: str, det: str) -> None:
+            audit_events.append({"event": ev, "actor": act, "outcome": out, "ip": ip, "detail": det})
+
+        cfg = TrustedPolicyConfig(
+            authorized_release_authorities=frozenset({"DIR-OPERACOES-01"}),
+        )
+        original = {
+            "id": "REC-TL-1",
+            "is_synthetic": False,
+            "details": {"region": "Luanda", "secret_token": CANARY_SECRET},
+            "tags": ["prioridade"],
+        }
+        snapshot = copy.deepcopy(original)
+
+        proj = enforce_tear_line_projection(
+            original,
+            origin_classification="SECRETO",
+            target_classification="RESERVADO",
+            release_authority="DIR-OPERACOES-01",
+            actor="analista.1",
+            ip="127.0.0.1",
+            audit_writer=audit,
+            policy_config=cfg,
+            allowed_fields=("id", "is_synthetic", "details.region", "tags"),
+            correlation_id="corr-tl-child",
+            parent_correlation_id="corr-tl-parent",
+            is_synthetic=False,
+            projected_at_utc=FIXED_NOW,
+        )
+
+        # Deep immutability prevents accidental mutation of projection result.
+        with self.assertRaises(TypeError):
+            proj.payload["id"] = "MUTADO"  # type: ignore[index]
+        with self.assertRaises(TypeError):
+            proj.payload["details"]["region"] = "MUTADO"
+        with self.assertRaises(AttributeError):
+            proj.payload["tags"].append("MUTADO")
+
+        # Exported dict copy is mutable JSON-serializable without mutating projection or original.
+        exported = proj.to_dict()
+        exported["payload"]["tags"].append("copia")
+        self.assertEqual(original, snapshot)
+        self.assertEqual(proj.payload["tags"], ("prioridade",))
+        self.assertEqual(len(audit_events), 1)
+        self.assertEqual(audit_events[0]["event"], "TEAR_LINE_PROJECTED")
+        self.assertNotIn(CANARY_SECRET, json.dumps(audit_events))
+
+        # Unauthorized authority is denied and audited as TEAR_LINE_DENIED.
+        with self.assertRaises(ValueError):
+            enforce_tear_line_projection(
+                original,
+                origin_classification="SECRETO",
+                target_classification="RESERVADO",
+                release_authority="AUTORIDADE-FALSA",
+                actor="analista.1",
+                ip="127.0.0.1",
+                audit_writer=audit,
+                policy_config=cfg,
+                allowed_fields=("id",),
+            )
+        self.assertEqual(audit_events[1]["event"], "TEAR_LINE_DENIED")
+
+        # Audit persistence failure on tear-line fails closed.
+        with self.assertRaises(PolicyAuditError):
+            enforce_tear_line_projection(
+                original,
+                origin_classification="SECRETO",
+                target_classification="RESERVADO",
+                release_authority="DIR-OPERACOES-01",
+                actor="analista.1",
+                ip="127.0.0.1",
+                audit_writer=lambda *_a: (_ for _ in ()).throw(OSError("db down")),
+                policy_config=cfg,
+                allowed_fields=("id",),
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
