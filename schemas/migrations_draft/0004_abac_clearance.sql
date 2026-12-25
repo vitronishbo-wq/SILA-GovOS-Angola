@@ -5,17 +5,16 @@
 -- Este ficheiro é apenas um rascunho de referência para futura migração Alembic
 -- (0004_abac_clearance). As migrações existentes 0001..0003 não foram alteradas.
 --
--- Pré-requisitos verificados contra 0001..0003:
+-- Pré-requisitos verificados contra 0001..0003 e docker-compose.staging.yml:
+--   - PostgreSQL alvo confirmado: postgres:16-alpine (gen_random_uuid() e
+--     isfinite(TIMESTAMPTZ) são nativos no PostgreSQL 13+; PG <= 12 exigiria
+--     pgcrypto ou geração de UUID em Python como em 0001/0002).
 --   - Revisão Alembic anterior EXATA: down_revision = '0003_metadata_ver_append_only'
 --     (não usar '0003_metadata_versions_append_only', que é o nome do ficheiro).
 --   - Tabelas existentes referenciadas: users(id, active, role_id) e
 --     role_permissions(role_id, permission) da migração 0001_initial_foundation.
 --   - Não existe tabela de concessores autorizados em 0001..0003; a autorização
 --     de break-glass usa SINSE_BREAK_GLASS_GRANTORS + users.active = TRUE.
---   - gen_random_uuid() é nativo no PostgreSQL 13+; em PG <= 12 exigir extensão
---     pgcrypto ou gerar UUID em Python (como em 0001/0002).
---   - Em PostgreSQL real, considerar CHECK isfinite() nas colunas TIMESTAMPTZ
---     e índice adicional em (user_id, revoked_at_utc) se o volume crescer.
 --
 -- Escala MAC de referência:
 --   1 = PUBLICO
@@ -53,7 +52,14 @@ CREATE TABLE IF NOT EXISTS subject_clearances (
         CHECK (revoked_at_utc IS NULL OR revoked_at_utc >= granted_at_utc),
     -- Separação de funções: proibição de autoconcessão de credenciação.
     CONSTRAINT chk_subject_clearances_no_self_grant
-        CHECK (user_id <> granted_by_user_id)
+        CHECK (user_id <> granted_by_user_id),
+    -- Integridade temporal: proíbe timestamps 'infinity'/'-infinity' (PostgreSQL 13+).
+    CONSTRAINT chk_subject_clearances_finite_timestamps
+        CHECK (
+            isfinite(granted_at_utc)
+            AND (expires_at_utc IS NULL OR isfinite(expires_at_utc))
+            AND (revoked_at_utc IS NULL OR isfinite(revoked_at_utc))
+        )
 );
 
 COMMENT ON TABLE subject_clearances IS
@@ -96,7 +102,13 @@ CREATE INDEX IF NOT EXISTS ix_subject_clearances_granted_by
 -- INNER JOIN role_permissions rp
 --     ON rp.role_id = u.role_id
 --    AND rp.permission = $6
--- LEFT JOIN subject_clearances sc
+-- LEFT JOIN (
+--     SELECT sc.*
+--     FROM subject_clearances sc
+--     INNER JOIN users g
+--         ON g.id = sc.granted_by_user_id
+--        AND g.active = TRUE
+-- ) sc
 --     ON sc.user_id = u.id
 --    AND sc.revoked_at_utc IS NULL
 --    AND sc.granted_at_utc <= $2

@@ -132,6 +132,56 @@ CONNECTOR_RESOURCE_POLICIES: Final[dict[str, ResourceAttributes]] = {
 }
 
 
+@dataclass(frozen=True, slots=True)
+class RouteAccessPolicy:
+    """Explicit security classification metadata for every registered FastAPI route."""
+
+    category: str
+    required_permission: str | None
+    clearance_rank: int | None
+    required_compartments: tuple[str, ...]
+    audit_mode: str
+
+
+# Explicit, exhaustive access matrix for all 27 FastAPI route registrations.
+# Public routes are declared explicitly — never inferred from missing clearance.
+# Categories:
+#   - public_unauthenticated: health/status/contract endpoints (no session, no clearance)
+#   - auth_lifecycle: session bootstrap/login/logout/identify (audited where applicable)
+#   - session_filtered: authenticated UI catalog filtered strictly by evaluate_access
+#   - protected_public: PEP-enforced rank 1 (PUBLICO), zero compartments
+#   - protected_admin: PEP-enforced administrative/audit visibility (RBAC restricted)
+ROUTE_ACCESS_MATRIX: Final[dict[tuple[str, str], RouteAccessPolicy]] = {
+    ("GET", "/api/health"): RouteAccessPolicy("public_unauthenticated", None, None, (), "none"),
+    ("GET", "/api/system/status"): RouteAccessPolicy("public_unauthenticated", None, None, (), "none"),
+    ("GET", "/api/contracts/core.v1"): RouteAccessPolicy("public_unauthenticated", None, None, (), "none"),
+    ("GET", "/api/auth/session"): RouteAccessPolicy("auth_lifecycle", None, None, (), "none"),
+    ("POST", "/api/auth/identify"): RouteAccessPolicy("auth_lifecycle", None, None, (), "auth_audit"),
+    ("POST", "/api/auth/bootstrap"): RouteAccessPolicy("auth_lifecycle", None, None, (), "auth_audit"),
+    ("POST", "/api/auth/login"): RouteAccessPolicy("auth_lifecycle", None, None, (), "auth_audit"),
+    ("POST", "/api/auth/logout"): RouteAccessPolicy("auth_lifecycle", None, None, (), "auth_audit"),
+    ("GET", "/api/commands"): RouteAccessPolicy("session_filtered", None, CLEARANCE_PUBLICO, (), "none"),
+    ("GET", "/api/search"): RouteAccessPolicy("protected_public", "search:execute", CLEARANCE_PUBLICO, (), "pre_and_post_mandatory"),
+    ("GET", "/api/audit"): RouteAccessPolicy("protected_admin", "audit:read", CLEARANCE_PUBLICO, (), "pre_and_post_mandatory"),
+    ("GET", "/api/access/roles"): RouteAccessPolicy("protected_admin", "access:read", CLEARANCE_PUBLICO, (), "pre_op_mandatory"),
+    ("GET", "/api/metadata"): RouteAccessPolicy("protected_public", "metadata:read", CLEARANCE_PUBLICO, (), "pre_op_mandatory"),
+    ("POST", "/api/metadata"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
+    ("GET", "/api/metadata/{record_id}"): RouteAccessPolicy("protected_public", "metadata:read", CLEARANCE_PUBLICO, (), "pre_op_mandatory"),
+    ("PUT", "/api/metadata/{record_id}"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
+    ("PATCH", "/api/metadata/{record_id}"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
+    ("DELETE", "/api/metadata/{record_id}"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
+    ("GET", "/api/metadata/{record_id}/history"): RouteAccessPolicy("protected_public", "metadata:read", CLEARANCE_PUBLICO, (), "pre_op_mandatory"),
+    ("GET", "/api/metadata/{record_id}/versions"): RouteAccessPolicy("protected_public", "metadata:read", CLEARANCE_PUBLICO, (), "pre_op_mandatory"),
+    ("POST", "/api/metadata/correlate"): RouteAccessPolicy("protected_public", "crosslink:execute", CLEARANCE_PUBLICO, (), "pre_and_post_mandatory"),
+    ("POST", "/api/cross-link/query"): RouteAccessPolicy("protected_public", "crosslink:execute", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
+    ("GET", "/api/jobs"): RouteAccessPolicy("protected_public", "jobs:read", CLEARANCE_PUBLICO, (), "pre_op_mandatory"),
+    ("GET", "/api/jobs/{job_id}"): RouteAccessPolicy("protected_public", "jobs:read", CLEARANCE_PUBLICO, (), "pre_op_mandatory"),
+    ("POST", "/api/jobs/{job_id}/cancel"): RouteAccessPolicy("protected_public", "jobs:cancel", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
+    ("GET", "/api/connectors/status"): RouteAccessPolicy("protected_public", "search:execute", CLEARANCE_PUBLICO, (), "pre_and_service_mandatory"),
+    ("POST", "/api/connectors/{domain}/query"): RouteAccessPolicy("protected_public", "search:execute", CLEARANCE_PUBLICO, (), "pre_and_service_mandatory"),
+}
+
+
 def resolve_resource_policy(
     method: str,
     route_path: str,

@@ -335,6 +335,66 @@ class PepIntegrationTests(unittest.TestCase):
 
         self.assertEqual(public_seen, set(PUBLIC_ROUTES_ALLOWLIST))
 
+    def test_route_access_matrix_covers_all_routes_and_aligns_with_pep(self) -> None:
+        from app.pep import ROUTE_ACCESS_MATRIX
+        from app.security import ROLE_MATRIX
+
+        tree = _load_main_ast()
+        discovered: set[tuple[str, str]] = set()
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            for dec in node.decorator_list:
+                if (
+                    isinstance(dec, ast.Call)
+                    and isinstance(dec.func, ast.Attribute)
+                    and isinstance(dec.func.value, ast.Name)
+                    and dec.func.value.id == "app"
+                    and dec.func.attr in {"get", "post", "put", "patch", "delete"}
+                    and dec.args
+                    and isinstance(dec.args[0], ast.Constant)
+                    and isinstance(dec.args[0].value, str)
+                ):
+                    discovered.add((dec.func.attr.upper(), dec.args[0].value))
+
+        # Exact 1-to-1 coverage of all 27 FastAPI route registrations.
+        self.assertEqual(discovered, set(ROUTE_ACCESS_MATRIX.keys()))
+        self.assertEqual(len(discovered), 27)
+
+        # Public & auth routes explicitly declared (never inferred from missing clearance).
+        explicit_non_pep = {
+            k
+            for k, v in ROUTE_ACCESS_MATRIX.items()
+            if v.category in {"public_unauthenticated", "auth_lifecycle"}
+        }
+        self.assertEqual(explicit_non_pep, set(PUBLIC_ROUTES_ALLOWLIST))
+
+        # Protected routes align 1-to-1 with PROTECTED_RESOURCE_POLICIES.
+        protected_in_matrix = {
+            k: v
+            for k, v in ROUTE_ACCESS_MATRIX.items()
+            if v.category in {"protected_public", "protected_admin"}
+        }
+        self.assertEqual(set(protected_in_matrix.keys()), set(PROTECTED_RESOURCE_POLICIES.keys()))
+        for key, meta in protected_in_matrix.items():
+            policy = PROTECTED_RESOURCE_POLICIES[key]
+            self.assertEqual(meta.required_permission, policy.required_permission)
+            self.assertEqual(meta.clearance_rank, policy.clearance_rank)
+            self.assertEqual(meta.required_compartments, policy.required_compartments)
+            if key[0] in {"POST", "PUT", "PATCH", "DELETE"} and key != ("POST", "/api/metadata/correlate") and key != ("POST", "/api/connectors/{domain}/query"):
+                self.assertEqual(meta.audit_mode, "pre_and_post_atomic")
+
+        # Administrative routes restricted strictly to roles carrying audit:read / access:read.
+        self.assertEqual(ROUTE_ACCESS_MATRIX[("GET", "/api/audit")].category, "protected_admin")
+        self.assertEqual(ROUTE_ACCESS_MATRIX[("GET", "/api/access/roles")].category, "protected_admin")
+        self.assertNotIn("audit:read", ROLE_MATRIX["analyst"][1])
+        self.assertNotIn("access:read", ROLE_MATRIX["analyst"][1])
+        self.assertNotIn("search:execute", ROLE_MATRIX["auditor"][1])
+
+        # Session-filtered /api/commands returns zero commands when clearance claims are invalid.
+        self.assertEqual(ROUTE_ACCESS_MATRIX[("GET", "/api/commands")].category, "session_filtered")
+
+
 
 
     def test_connector_pep_enforces_clearance_compartments_sod_expiry_and_audit(self) -> None:

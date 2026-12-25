@@ -542,6 +542,57 @@ class ClearanceProviderTests(unittest.TestCase):
         with self.assertRaises(ClearanceActivationError):
             activate_clearance_provider("auto-env-magic")
 
+    def test_unavailable_and_not_found_never_fallback_even_with_legacy_opt_in(self) -> None:
+        from app.clearance_provider import ClearanceLoadResult
+
+        class _StaticProvider:
+            def __init__(self, result: ClearanceLoadResult) -> None:
+                self._result = result
+
+            def load(self, _user_id: str, _role_id: str) -> ClearanceLoadResult:
+                return self._result
+
+            def status(self) -> dict[str, str]:
+                return {"provider": "static", "state": self._result.status.value, "reason_code": self._result.reason_code}
+
+        for status, reason in (
+            (ClearanceProviderStatus.UNAVAILABLE, "CLEARANCE_TABLE_UNAVAILABLE"),
+            (ClearanceProviderStatus.UNAVAILABLE, "CLEARANCE_INTEGRITY_ERROR"),
+            (ClearanceProviderStatus.NOT_FOUND, "CLEARANCE_RECORD_NOT_FOUND"),
+        ):
+            p = _StaticProvider(ClearanceLoadResult(status=status, reason_code=reason))
+            subject = resolve_subject_claims(
+                user_id=str(USER_UUID),
+                role_id="analyst",
+                active=True,
+                token_expires_at_utc=VALID_EXP,
+                clearance_provider=p,
+                allow_unconfigured_public_baseline=True,
+            )
+            self.assertFalse(subject.claims_valid)
+            self.assertEqual(subject.clearance_rank, 0)
+            with self.assertRaises(PolicyDeniedError) as ctx:
+                enforce_policy(
+                    subject=subject,
+                    resource=ResourceAttributes(
+                        resource_id="api:search",
+                        required_permission="search:execute",
+                        clearance_rank=CLEARANCE_PUBLICO,
+                    ),
+                    actor="analista.1",
+                    ip="127.0.0.1",
+                    audit_writer=lambda *_a: None,
+                    now_utc=FIXED_NOW,
+                )
+            self.assertEqual(ctx.exception.reason_code, "DENY_INVALID_SUBJECT_CLAIMS")
+
+        # Verify draft 0004 SQL carries exact PG 16 and 0003 revision guards.
+        draft_sql = (ROOT / "schemas" / "migrations_draft" / "0004_abac_clearance.sql").read_text(encoding="utf-8")
+        self.assertIn("0003_metadata_ver_append_only", draft_sql)
+        self.assertIn("chk_subject_clearances_finite_timestamps", draft_sql)
+        self.assertIn("isfinite(granted_at_utc)", draft_sql)
+        self.assertIn("INNER JOIN users g", draft_sql)
+
 
 if __name__ == "__main__":
     unittest.main()
