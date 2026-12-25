@@ -127,7 +127,8 @@ class MemoryCoreRepository(CoreRepository):
         row = self._records.get(record_id)
         return copy.deepcopy(row) if row else None
 
-    def create_metadata(self, payload: dict[str, Any], actor: str) -> dict[str, Any]:
+    def create_metadata(self, payload: dict[str, Any], actor: str, *, commit: bool = True) -> dict[str, Any]:
+        _ = commit
         norm_type, attributes = validate_metadata_payload(
             payload.get("entityType", ""),
             payload.get("attributes") or {},
@@ -166,7 +167,8 @@ class MemoryCoreRepository(CoreRepository):
         ]
         return copy.deepcopy(record)
 
-    def update_metadata(self, record_id: str, payload: dict[str, Any], actor: str) -> dict[str, Any] | None:
+    def update_metadata(self, record_id: str, payload: dict[str, Any], actor: str, *, commit: bool = True) -> dict[str, Any] | None:
+        _ = commit
         existing = self._records.get(record_id)
         if not existing:
             return None
@@ -205,7 +207,8 @@ class MemoryCoreRepository(CoreRepository):
         )
         return copy.deepcopy(updated)
 
-    def archive_metadata(self, record_id: str, actor: str) -> dict[str, Any] | None:
+    def archive_metadata(self, record_id: str, actor: str, *, commit: bool = True) -> dict[str, Any] | None:
+        _ = commit
         existing = self._records.get(record_id)
         if not existing:
             return None
@@ -228,7 +231,8 @@ class MemoryCoreRepository(CoreRepository):
     def list_metadata_history(self, record_id: str) -> list[dict[str, Any]]:
         return [copy.deepcopy(entry) for entry in self._history.get(record_id, [])]
 
-    def create_job(self, job_type: str, actor: str) -> dict[str, Any]:
+    def create_job(self, job_type: str, actor: str, *, commit: bool = True) -> dict[str, Any]:
+        _ = commit
         now = _iso_now()
         job_id = str(uuid.uuid4())
         job = {
@@ -255,7 +259,9 @@ class MemoryCoreRepository(CoreRepository):
         progress: int | None = None,
         result: dict[str, Any] | None = None,
         error: str | None = None,
+        commit: bool = True,
     ) -> dict[str, Any] | None:
+        _ = commit
         job = self._jobs.get(job_id)
         if not job:
             return None
@@ -285,8 +291,8 @@ class MemoryCoreRepository(CoreRepository):
         rows = sorted(self._jobs.values(), key=lambda j: j["createdAt"], reverse=True)
         return [copy.deepcopy(j) for j in rows[: max(1, min(200, limit))]]
 
-    def cancel_job(self, job_id: str) -> dict[str, Any] | None:
-        return self.update_job(job_id, status="cancelled", error="Cancelado pelo operador.")
+    def cancel_job(self, job_id: str, *, commit: bool = True) -> dict[str, Any] | None:
+        return self.update_job(job_id, status="cancelled", error="Cancelado pelo operador.", commit=commit)
 
 
 class SqlAlchemyCoreRepository(CoreRepository):
@@ -383,7 +389,7 @@ class SqlAlchemyCoreRepository(CoreRepository):
         row = self._db.get(MetadataRecordModel, uid)
         return self._serialize_record(row) if row else None
 
-    def create_metadata(self, payload: dict[str, Any], actor: str) -> dict[str, Any]:
+    def create_metadata(self, payload: dict[str, Any], actor: str, *, commit: bool = True) -> dict[str, Any]:
         from .models import MetadataRecord as MetadataRecordModel
         from .models import MetadataVersion as MetadataVersionModel
 
@@ -422,10 +428,13 @@ class SqlAlchemyCoreRepository(CoreRepository):
                 changed_at=now,
             )
         )
-        self._db.commit()
+        if commit:
+            self._db.commit()
+        else:
+            self._db.flush()
         return snap
 
-    def update_metadata(self, record_id: str, payload: dict[str, Any], actor: str) -> dict[str, Any] | None:
+    def update_metadata(self, record_id: str, payload: dict[str, Any], actor: str, *, commit: bool = True) -> dict[str, Any] | None:
         from .models import MetadataRecord as MetadataRecordModel
         from .models import MetadataVersion as MetadataVersionModel
 
@@ -468,10 +477,13 @@ class SqlAlchemyCoreRepository(CoreRepository):
                 changed_at=now,
             )
         )
-        self._db.commit()
+        if commit:
+            self._db.commit()
+        else:
+            self._db.flush()
         return snap
 
-    def archive_metadata(self, record_id: str, actor: str) -> dict[str, Any] | None:
+    def archive_metadata(self, record_id: str, actor: str, *, commit: bool = True) -> dict[str, Any] | None:
         from .models import MetadataRecord as MetadataRecordModel
         from .models import MetadataVersion as MetadataVersionModel
 
@@ -498,7 +510,10 @@ class SqlAlchemyCoreRepository(CoreRepository):
                 changed_at=now,
             )
         )
-        self._db.commit()
+        if commit:
+            self._db.commit()
+        else:
+            self._db.flush()
         return snap
 
     def list_metadata_history(self, record_id: str) -> list[dict[str, Any]]:
@@ -527,13 +542,16 @@ class SqlAlchemyCoreRepository(CoreRepository):
             for v in self._db.scalars(stmt)
         ]
 
-    def create_job(self, job_type: str, actor: str) -> dict[str, Any]:
+    def create_job(self, job_type: str, actor: str, *, commit: bool = True) -> dict[str, Any]:
         from .models import TaskJob as TaskJobModel
 
         now = datetime.now(timezone.utc)
         row = TaskJobModel(job_type=job_type, status="queued", progress=0, created_by=actor, created_at=now, updated_at=now)
         self._db.add(row)
-        self._db.commit()
+        if commit:
+            self._db.commit()
+        else:
+            self._db.flush()
         return self._serialize_job(row)
 
     def update_job(
@@ -544,6 +562,7 @@ class SqlAlchemyCoreRepository(CoreRepository):
         progress: int | None = None,
         result: dict[str, Any] | None = None,
         error: str | None = None,
+        commit: bool = True,
     ) -> dict[str, Any] | None:
         from .models import TaskJob as TaskJobModel
 
@@ -570,7 +589,10 @@ class SqlAlchemyCoreRepository(CoreRepository):
         if error is not None:
             row.error = error
         row.updated_at = now
-        self._db.commit()
+        if commit:
+            self._db.commit()
+        else:
+            self._db.flush()
         return self._serialize_job(row)
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:
@@ -590,8 +612,27 @@ class SqlAlchemyCoreRepository(CoreRepository):
         stmt = select(TaskJobModel).order_by(TaskJobModel.created_at.desc()).limit(max(1, min(200, limit)))
         return [self._serialize_job(row) for row in self._db.scalars(stmt)]
 
-    def cancel_job(self, job_id: str) -> dict[str, Any] | None:
-        return self.update_job(job_id, status="cancelled", error="Cancelado pelo operador.")
+    def cancel_job(self, job_id: str, *, commit: bool = True) -> dict[str, Any] | None:
+        return self.update_job(job_id, status="cancelled", error="Cancelado pelo operador.", commit=commit)
+
+
+def commit_with_mandatory_audit(db: Any, audit_row: Any) -> None:
+    """Persist staged repository writes and mandatory audit row in one transaction.
+
+    Rolls back the entire SQLAlchemy transaction (including any prior flushed
+    data mutations on ``db``) if adding or committing ``audit_row`` fails.
+    """
+    try:
+        db.add(audit_row)
+        db.commit()
+    except Exception:
+        rollback_fn = getattr(db, "rollback", None)
+        if callable(rollback_fn):
+            try:
+                rollback_fn()
+            except Exception:
+                pass
+        raise
 
 
 def resolve_fail_closed_memory_flag(*, database_url: str, app_env: str, allow_memory_repo: bool) -> bool:

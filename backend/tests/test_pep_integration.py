@@ -207,7 +207,7 @@ class PepIntegrationTests(unittest.TestCase):
         )
         self.assertFalse(bad_subject.claims_valid)
 
-        # Missing provider record yields ONLY PUBLICO with zero compartments.
+        # Missing provider fails closed by default (never silently fabricates PUBLICO).
         baseline = resolve_subject_claims(
             user_id="analyst-1",
             role_id="analyst",
@@ -215,8 +215,127 @@ class PepIntegrationTests(unittest.TestCase):
             token_expires_at_utc=VALID_EXP,
             clearance_provider=None,
         )
-        self.assertEqual(baseline.clearance_rank, CLEARANCE_PUBLICO)
+        self.assertFalse(baseline.claims_valid)
+        self.assertEqual(baseline.clearance_rank, 0)
         self.assertEqual(baseline.compartments, ())
+
+        # Explicit opt-in legacy baseline yields ONLY PUBLICO with zero compartments.
+        legacy_baseline = resolve_subject_claims(
+            user_id="analyst-1",
+            role_id="analyst",
+            active=True,
+            token_expires_at_utc=VALID_EXP,
+            clearance_provider=None,
+            allow_unconfigured_public_baseline=True,
+        )
+        self.assertTrue(legacy_baseline.claims_valid)
+        self.assertEqual(legacy_baseline.clearance_rank, CLEARANCE_PUBLICO)
+        self.assertEqual(legacy_baseline.compartments, ())
+
+    def test_main_protected_routes_enforce_mandatory_fail_closed_audit(self) -> None:
+        tree = _load_main_ast()
+        checked_routes = 0
+        found_audit_on_allow_true = False
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name == "_require_permission":
+                for call in ast.walk(node):
+                    if (
+                        isinstance(call, ast.Call)
+                        and isinstance(call.func, ast.Name)
+                        and call.func.id == "enforce_policy"
+                    ):
+                        for kw in call.keywords:
+                            if (
+                                kw.arg == "audit_on_allow"
+                                and isinstance(kw.value, ast.Constant)
+                                and kw.value.value is True
+                            ):
+                                found_audit_on_allow_true = True
+
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            route_decs = [
+                (dec.func.attr.upper(), dec.args[0].value)
+                for dec in node.decorator_list
+                if (
+                    isinstance(dec, ast.Call)
+                    and isinstance(dec.func, ast.Attribute)
+                    and isinstance(dec.func.value, ast.Name)
+                    and dec.func.value.id == "app"
+                    and dec.func.attr in {"get", "post", "put", "patch", "delete"}
+                    and dec.args
+                    and isinstance(dec.args[0], ast.Constant)
+                    and isinstance(dec.args[0].value, str)
+                )
+            ]
+            if not route_decs:
+                continue
+            if all((m, p) in PUBLIC_ROUTES_ALLOWLIST for m, p in route_decs):
+                continue
+            if route_decs == [("GET", "/api/commands")]:
+                continue
+
+            checked_routes += len(route_decs)
+            for call in ast.walk(node):
+                if (
+                    isinstance(call, ast.Call)
+                    and isinstance(call.func, ast.Name)
+                    and call.func.id == "_record_audit"
+                ):
+                    self.fail(
+                        f"Rota protegida {route_decs} ({node.name}) usa _record_audit em vez de _audit_protected_fail_closed."
+                    )
+
+        self.assertTrue(
+            found_audit_on_allow_true,
+            "_require_permission deve chamar enforce_policy(..., audit_on_allow=True).",
+        )
+        self.assertEqual(checked_routes, len(PROTECTED_RESOURCE_POLICIES))
+        main_src = (ROOT / "backend" / "app" / "main.py").read_text(encoding="utf-8")
+        self.assertIn("UnconfiguredClearanceProvider()", main_src)
+        self.assertIn("_audit_protected_fail_closed(", main_src)
+
+    def test_public_and_auth_routes_independent_of_clearance_provider(self) -> None:
+        tree = _load_main_ast()
+        public_seen: set[tuple[str, str]] = set()
+
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            route_decs = [
+                (dec.func.attr.upper(), dec.args[0].value)
+                for dec in node.decorator_list
+                if (
+                    isinstance(dec, ast.Call)
+                    and isinstance(dec.func, ast.Attribute)
+                    and isinstance(dec.func.value, ast.Name)
+                    and dec.func.value.id == "app"
+                    and dec.func.attr in {"get", "post", "put", "patch", "delete"}
+                    and dec.args
+                    and isinstance(dec.args[0], ast.Constant)
+                    and isinstance(dec.args[0].value, str)
+                )
+            ]
+            for method, path in route_decs:
+                if (method, path) not in PUBLIC_ROUTES_ALLOWLIST:
+                    continue
+                public_seen.add((method, path))
+                src = ast.unparse(node)
+                self.assertNotIn(
+                    "_require_permission",
+                    src,
+                    f"Rota pública/auth {method} {path} não deve depender do clearance provider.",
+                )
+                self.assertNotIn(
+                    "_build_trusted_subject",
+                    src,
+                    f"Rota pública/auth {method} {path} não deve bloquear por clearance.",
+                )
+
+        self.assertEqual(public_seen, set(PUBLIC_ROUTES_ALLOWLIST))
+
+
 
     def test_connector_pep_enforces_clearance_compartments_sod_expiry_and_audit(self) -> None:
         audit_events: list[dict[str, Any]] = []

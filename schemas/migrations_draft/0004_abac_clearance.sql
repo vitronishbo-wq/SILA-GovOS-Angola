@@ -5,6 +5,18 @@
 -- Este ficheiro é apenas um rascunho de referência para futura migração Alembic
 -- (0004_abac_clearance). As migrações existentes 0001..0003 não foram alteradas.
 --
+-- Pré-requisitos verificados contra 0001..0003:
+--   - Revisão Alembic anterior EXATA: down_revision = '0003_metadata_ver_append_only'
+--     (não usar '0003_metadata_versions_append_only', que é o nome do ficheiro).
+--   - Tabelas existentes referenciadas: users(id, active, role_id) e
+--     role_permissions(role_id, permission) da migração 0001_initial_foundation.
+--   - Não existe tabela de concessores autorizados em 0001..0003; a autorização
+--     de break-glass usa SINSE_BREAK_GLASS_GRANTORS + users.active = TRUE.
+--   - gen_random_uuid() é nativo no PostgreSQL 13+; em PG <= 12 exigir extensão
+--     pgcrypto ou gerar UUID em Python (como em 0001/0002).
+--   - Em PostgreSQL real, considerar CHECK isfinite() nas colunas TIMESTAMPTZ
+--     e índice adicional em (user_id, revoked_at_utc) se o volume crescer.
+--
 -- Escala MAC de referência:
 --   1 = PUBLICO
 --   2 = RESERVADO

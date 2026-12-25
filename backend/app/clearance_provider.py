@@ -1,0 +1,568 @@
+"""Clearance provider interfaces and safe implementations for SINSE ABAC/MAC.
+
+Stdlib only at import time (no SQLAlchemy/DB imports until a real session is
+explicitly passed to ``SqlAlchemyDraftClearanceProvider``).
+
+Schema alignment note:
+- ``SqlAlchemyDraftClearanceProvider`` targets the unapplied draft table
+  ``subject_clearances`` documented in
+  ``schemas/migrations_draft/0004_abac_clearance.sql``.
+- It never creates, alters, or migrates tables automatically.
+- When persistence is not configured or unavailable, providers return explicit
+  fail-closed states (never fabricating ``CLEARANCE_PUBLICO`` or compartments).
+"""
+from __future__ import annotations
+
+import threading
+import uuid
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Any, Protocol
+
+from .authz_abac import (
+    COMPARTMENT_CODE_RE,
+    MIN_BREAK_GLASS_REASON_LEN,
+    CompartmentGrant,
+    parse_clearance_rank,
+    parse_utc_datetime,
+)
+
+
+class ClearanceProviderStatus(str, Enum):
+    """Explicit operational state of a clearance resolution attempt."""
+
+    CONFIGURED = "CONFIGURED"
+    NOT_FOUND = "NOT_FOUND"
+    UNCONFIGURED = "UNCONFIGURED"
+    UNAVAILABLE = "UNAVAILABLE"
+
+
+@dataclass(frozen=True, slots=True)
+class ClearanceLoadResult:
+    """Explicit fail-closed result returned by clearance providers."""
+
+    status: ClearanceProviderStatus
+    clearance_rank: int | None = None
+    compartments: tuple[CompartmentGrant, ...] = ()
+    is_technical_admin: bool | None = None
+    reason_code: str = "CLEARANCE_PROVIDER_UNCONFIGURED"
+
+    @property
+    def is_usable(self) -> bool:
+        return (
+            self.status == ClearanceProviderStatus.CONFIGURED
+            and self.clearance_rank is not None
+        )
+
+    def as_legacy_tuple(
+        self,
+    ) -> tuple[int, tuple[CompartmentGrant, ...], bool | None] | None:
+        if not self.is_usable or self.clearance_rank is None:
+            return None
+        return (self.clearance_rank, self.compartments, self.is_technical_admin)
+
+
+class ClearanceProviderProtocol(Protocol):
+    """Structured clearance provider contract supporting explicit status reporting."""
+
+    def load(self, user_id: str, role_id: str) -> ClearanceLoadResult: ...
+
+    def status(self) -> dict[str, str]: ...
+
+
+class UnconfiguredClearanceProvider:
+    """Explicit fail-closed provider used until 0004_abac_clearance is active."""
+
+    def __init__(self, reason_code: str = "CLEARANCE_PERSISTENCE_UNCONFIGURED") -> None:
+        self._reason_code = reason_code
+
+    def load(self, user_id: str, role_id: str) -> ClearanceLoadResult:
+        _ = (user_id, role_id)
+        return ClearanceLoadResult(
+            status=ClearanceProviderStatus.UNCONFIGURED,
+            clearance_rank=None,
+            compartments=(),
+            is_technical_admin=None,
+            reason_code=self._reason_code,
+        )
+
+    def __call__(
+        self, user_id: str, role_id: str
+    ) -> tuple[int, tuple[CompartmentGrant, ...], bool | None] | None:
+        return self.load(user_id, role_id).as_legacy_tuple()
+
+    def status(self) -> dict[str, str]:
+        return {
+            "provider": "unconfigured",
+            "state": ClearanceProviderStatus.UNCONFIGURED.value,
+            "reason_code": self._reason_code,
+        }
+
+
+class InMemoryClearanceProvider:
+    """Explicit DEV/TEST provider storing synthetic clearance & compartment rows.
+
+    Preserves full grant metadata (grantor, reason, grant/expiry/revocation UTC
+    timestamps, break-glass flag) without inventing defaults for unknown users.
+    """
+
+    def __init__(
+        self,
+        records: Mapping[
+            str,
+            tuple[int | str, Iterable[CompartmentGrant], bool | None],
+        ]
+        | None = None,
+    ) -> None:
+        self._lock = threading.Lock()
+        self._records: dict[str, ClearanceLoadResult] = {}
+        if records:
+            for user_id, (rank, grants, is_admin) in records.items():
+                self.set_clearance(
+                    user_id=user_id,
+                    clearance_rank=rank,
+                    compartments=grants,
+                    is_technical_admin=is_admin,
+                )
+
+    def set_clearance(
+        self,
+        *,
+        user_id: str,
+        clearance_rank: int | str,
+        compartments: Iterable[CompartmentGrant] = (),
+        is_technical_admin: bool | None = None,
+    ) -> None:
+        if not isinstance(user_id, str) or not user_id.strip():
+            raise ValueError("user_id inválido para InMemoryClearanceProvider.")
+        parsed_rank = parse_clearance_rank(clearance_rank)
+        if parsed_rank is None:
+            raise ValueError("clearance_rank inválido (esperado 1..4 ou rótulo MAC).")
+        if is_technical_admin is not None and not isinstance(is_technical_admin, bool):
+            raise ValueError("is_technical_admin deve ser bool ou None.")
+        grants_tuple = tuple(compartments)
+        if not all(isinstance(g, CompartmentGrant) for g in grants_tuple):
+            raise ValueError("compartments deve conter apenas CompartmentGrant.")
+        entry = ClearanceLoadResult(
+            status=ClearanceProviderStatus.CONFIGURED,
+            clearance_rank=parsed_rank,
+            compartments=grants_tuple,
+            is_technical_admin=is_technical_admin,
+            reason_code="CLEARANCE_LOADED",
+        )
+        with self._lock:
+            self._records[user_id.strip().lower()] = entry
+
+    def load(self, user_id: str, role_id: str) -> ClearanceLoadResult:
+        if not isinstance(user_id, str) or not user_id.strip():
+            return ClearanceLoadResult(
+                status=ClearanceProviderStatus.NOT_FOUND,
+                reason_code="CLEARANCE_INVALID_USER_ID",
+            )
+        with self._lock:
+            entry = self._records.get(user_id.strip().lower())
+        if entry is None:
+            return ClearanceLoadResult(
+                status=ClearanceProviderStatus.NOT_FOUND,
+                reason_code="CLEARANCE_RECORD_NOT_FOUND",
+            )
+        is_admin = (role_id == "administrator") or bool(entry.is_technical_admin)
+        return ClearanceLoadResult(
+            status=ClearanceProviderStatus.CONFIGURED,
+            clearance_rank=entry.clearance_rank,
+            compartments=entry.compartments,
+            is_technical_admin=is_admin,
+            reason_code="CLEARANCE_LOADED",
+        )
+
+    def __call__(
+        self, user_id: str, role_id: str
+    ) -> tuple[int, tuple[CompartmentGrant, ...], bool | None] | None:
+        return self.load(user_id, role_id).as_legacy_tuple()
+
+    def status(self) -> dict[str, str]:
+        return {
+            "provider": "in-memory-dev-test",
+            "state": ClearanceProviderStatus.CONFIGURED.value,
+            "reason_code": "CLEARANCE_MEMORY_READY",
+        }
+
+
+# Parameterized draft SQL matching schemas/migrations_draft/0004_abac_clearance.sql
+# and users(id, active) from 0001_initial_foundation.
+# Never executes DDL; returns all rows for user_id joined with grantor status
+# so authz_abac and this adapter perform authoritative expiration, revocation,
+# break-glass, active-grantor, and self-grant validation.
+_DRAFT_SELECT_CLEARANCES_SQL = """
+SELECT
+    sc.clearance_rank,
+    sc.compartment_code,
+    sc.is_break_glass,
+    sc.granted_by_user_id,
+    sc.reason_ref,
+    sc.granted_at_utc,
+    sc.expires_at_utc,
+    sc.revoked_at_utc,
+    g.active AS grantor_active
+FROM subject_clearances sc
+INNER JOIN users g
+    ON g.id = sc.granted_by_user_id
+WHERE sc.user_id = :user_id
+"""
+
+
+class ClearanceActivationError(ValueError):
+    """Raised when explicit clearance provider activation preconditions are not met."""
+
+
+def _coerce_utc(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    parsed = parse_utc_datetime(value)
+    if parsed is not None:
+        return parsed
+    if isinstance(value, datetime) and value.tzinfo is not None:
+        return value.astimezone(timezone.utc)
+    return None
+
+
+def _execute_draft_select(session: Any, sql_stmt: Any, user_uuid: uuid.UUID, *, owns_session: bool) -> list[Any]:
+    """Execute draft SELECT inside a SAVEPOINT when borrowing an active session.
+
+    Prevents a missing ``subject_clearances`` table or query error from poisoning
+    a shared PostgreSQL transaction (``InFailedSqlTransaction``) used later for
+    mandatory audit logging.
+    """
+    if not owns_session:
+        in_tx_fn = getattr(session, "in_transaction", None)
+        begin_nested_fn = getattr(session, "begin_nested", None)
+        if callable(in_tx_fn) and callable(begin_nested_fn) and in_tx_fn():
+            with begin_nested_fn():
+                return list(session.execute(sql_stmt, {"user_id": user_uuid}).mappings().all())
+    try:
+        return list(session.execute(sql_stmt, {"user_id": user_uuid}).mappings().all())
+    except Exception:
+        if owns_session:
+            rollback_fn = getattr(session, "rollback", None)
+            if callable(rollback_fn):
+                try:
+                    rollback_fn()
+                except Exception:
+                    pass
+        raise
+
+
+class SqlAlchemyDraftClearanceProvider:
+    """Reference PostgreSQL adapter aligned with draft 0004_abac_clearance.sql.
+
+    NOT activated automatically until migration 0004 is reviewed and applied.
+    Reuses the application's existing ``SessionLocal`` factory (or an already
+    open request-scoped ``Session`` via ``load_with_session``) — never creates
+    a second SQLAlchemy engine or database connection configuration.
+    """
+
+    def __init__(
+        self,
+        session_factory: Any | None,
+        *,
+        clock: Callable[[], datetime] | None = None,
+        authorized_break_glass_grantors: Iterable[str] | None = None,
+    ) -> None:
+        self._session_factory = session_factory
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._allowed_grantors: frozenset[str] = (
+            frozenset(
+                g.strip().lower()
+                for g in authorized_break_glass_grantors
+                if isinstance(g, str) and g.strip()
+            )
+            if authorized_break_glass_grantors is not None
+            else frozenset()
+        )
+
+    def _parse_rows(
+        self,
+        rows: Iterable[Mapping[str, Any]],
+        user_uuid: uuid.UUID,
+        role_id: str,
+    ) -> ClearanceLoadResult:
+        max_rank: int | None = None
+        grants: list[CompartmentGrant] = []
+        valid_inactive_rows = 0
+        integrity_rejected_rows = 0
+        now_utc = _coerce_utc(self._clock()) or datetime.now(timezone.utc)
+        norm_user = str(user_uuid).strip().lower()
+
+        for row in rows:
+            row_rank = parse_clearance_rank(row.get("clearance_rank"))
+            if row_rank is None:
+                integrity_rejected_rows += 1
+                continue
+
+            granted_raw = row.get("granted_at_utc")
+            expires_raw = row.get("expires_at_utc")
+            revoked_raw = row.get("revoked_at_utc")
+
+            granted_dt = _coerce_utc(granted_raw)
+            if granted_dt is None:
+                integrity_rejected_rows += 1
+                continue
+
+            # Fail-closed: non-null malformed/naive expiry or revocation timestamps
+            # must reject the row instead of silently becoming None (unbounded).
+            if expires_raw is not None:
+                expires_dt = _coerce_utc(expires_raw)
+                if expires_dt is None or expires_dt <= granted_dt:
+                    integrity_rejected_rows += 1
+                    continue
+            else:
+                expires_dt = None
+
+            if revoked_raw is not None:
+                revoked_dt = _coerce_utc(revoked_raw)
+                if revoked_dt is None or revoked_dt < granted_dt:
+                    integrity_rejected_rows += 1
+                    continue
+            else:
+                revoked_dt = None
+
+            # Draft 0004 CHECK: compartment_code NULL or ^[A-Z0-9][A-Z0-9_-]{1,63}$.
+            raw_comp = row.get("compartment_code")
+            norm_comp: str | None = None
+            if raw_comp is not None:
+                if not isinstance(raw_comp, str):
+                    integrity_rejected_rows += 1
+                    continue
+                cleaned_comp = raw_comp.strip().upper()
+                if not COMPARTMENT_CODE_RE.match(cleaned_comp):
+                    integrity_rejected_rows += 1
+                    continue
+                norm_comp = cleaned_comp
+
+            # Draft 0004 CHECK: reason_ref NOT NULL and length(btrim(reason_ref)) >= 4.
+            reason_raw = row.get("reason_ref")
+            reason_ok = (
+                isinstance(reason_raw, str)
+                and len(reason_raw.strip()) >= MIN_BREAK_GLASS_REASON_LEN
+            )
+            if not reason_ok:
+                integrity_rejected_rows += 1
+                continue
+
+            # Draft 0004 CHECK: granted_by_user_id NOT NULL, distinct from user_id, and active user.
+            grantor_raw = row.get("granted_by_user_id")
+            norm_grantor = (
+                str(grantor_raw).strip().lower()
+                if grantor_raw is not None and str(grantor_raw).strip()
+                else None
+            )
+            if norm_grantor is None or norm_grantor == norm_user:
+                integrity_rejected_rows += 1
+                continue
+
+            if row.get("grantor_active") is not True:
+                integrity_rejected_rows += 1
+                continue
+
+            is_bg = bool(row.get("is_break_glass"))
+            if is_bg and (expires_dt is None or norm_grantor not in self._allowed_grantors):
+                integrity_rejected_rows += 1
+                continue
+
+            if norm_comp is not None:
+                grants.append(
+                    CompartmentGrant(
+                        compartment_code=norm_comp,
+                        granted_at_utc=granted_dt,
+                        expires_at_utc=expires_dt,
+                        revoked_at_utc=revoked_dt,
+                        is_break_glass=is_bg,
+                        granted_by_user_id=str(grantor_raw),
+                        reason_ref=reason_raw.strip(),
+                    )
+                )
+
+            # Only count active, unrevoked, unexpired rows toward effective max clearance_rank.
+            row_is_active = (
+                granted_dt <= now_utc
+                and (revoked_dt is None or revoked_dt > now_utc)
+                and (expires_dt is None or expires_dt > now_utc)
+            )
+            if row_is_active:
+                if max_rank is None or row_rank > max_rank:
+                    max_rank = row_rank
+            else:
+                valid_inactive_rows += 1
+
+        if max_rank is None:
+            # Never mask structurally corrupt / integrity-violating rows as NOT_FOUND.
+            if valid_inactive_rows == 0 and integrity_rejected_rows > 0:
+                return ClearanceLoadResult(
+                    status=ClearanceProviderStatus.UNAVAILABLE,
+                    compartments=tuple(grants),
+                    reason_code="CLEARANCE_INTEGRITY_ERROR",
+                )
+            return ClearanceLoadResult(
+                status=ClearanceProviderStatus.NOT_FOUND,
+                compartments=tuple(grants),
+                reason_code="CLEARANCE_NO_ACTIVE_RANK",
+            )
+
+        return ClearanceLoadResult(
+            status=ClearanceProviderStatus.CONFIGURED,
+            clearance_rank=max_rank,
+            compartments=tuple(grants),
+            is_technical_admin=(role_id == "administrator"),
+            reason_code="CLEARANCE_LOADED",
+        )
+
+    def load_with_session(
+        self,
+        session: Any | None,
+        user_id: str,
+        role_id: str,
+    ) -> ClearanceLoadResult:
+        owns_session = session is None
+        if owns_session and self._session_factory is None:
+            return ClearanceLoadResult(
+                status=ClearanceProviderStatus.UNCONFIGURED,
+                reason_code="CLEARANCE_DB_NOT_CONFIGURED",
+            )
+        try:
+            user_uuid = uuid.UUID(str(user_id).strip())
+        except (ValueError, TypeError):
+            return ClearanceLoadResult(
+                status=ClearanceProviderStatus.NOT_FOUND,
+                reason_code="CLEARANCE_INVALID_USER_ID",
+            )
+
+        try:
+            from sqlalchemy import text
+        except ImportError:
+            return ClearanceLoadResult(
+                status=ClearanceProviderStatus.UNAVAILABLE,
+                reason_code="CLEARANCE_SQLALCHEMY_UNAVAILABLE",
+            )
+
+        active_session = session
+        if owns_session:
+            try:
+                active_session = self._session_factory()
+            except Exception:
+                return ClearanceLoadResult(
+                    status=ClearanceProviderStatus.UNAVAILABLE,
+                    reason_code="CLEARANCE_DB_UNAVAILABLE",
+                )
+
+        try:
+            rows = _execute_draft_select(
+                active_session,
+                text(_DRAFT_SELECT_CLEARANCES_SQL),
+                user_uuid,
+                owns_session=owns_session,
+            )
+        except Exception:
+            return ClearanceLoadResult(
+                status=ClearanceProviderStatus.UNAVAILABLE,
+                reason_code="CLEARANCE_TABLE_UNAVAILABLE",
+            )
+        finally:
+            if owns_session:
+                close_fn = getattr(active_session, "close", None)
+                if callable(close_fn):
+                    try:
+                        close_fn()
+                    except Exception:
+                        pass
+
+        if not rows:
+            return ClearanceLoadResult(
+                status=ClearanceProviderStatus.NOT_FOUND,
+                reason_code="CLEARANCE_RECORD_NOT_FOUND",
+            )
+
+        return self._parse_rows(rows, user_uuid, role_id)
+
+    def load(self, user_id: str, role_id: str) -> ClearanceLoadResult:
+        return self.load_with_session(None, user_id, role_id)
+
+    def __call__(
+        self, user_id: str, role_id: str
+    ) -> tuple[int, tuple[CompartmentGrant, ...], bool | None] | None:
+        return self.load(user_id, role_id).as_legacy_tuple()
+
+    def status(self) -> dict[str, str]:
+        if self._session_factory is None:
+            return {
+                "provider": "sqlalchemy-draft-0004",
+                "state": ClearanceProviderStatus.UNCONFIGURED.value,
+                "reason_code": "CLEARANCE_DB_NOT_CONFIGURED",
+            }
+        return {
+            "provider": "sqlalchemy-draft-0004",
+            "state": ClearanceProviderStatus.CONFIGURED.value,
+            "reason_code": "CLEARANCE_DRAFT_READY_UNVERIFIED",
+        }
+
+
+def build_draft_sqlalchemy_clearance_provider(
+    session_factory: Any | None,
+    *,
+    authorized_break_glass_grantors: Iterable[str] | None = None,
+    clock: Callable[[], datetime] | None = None,
+) -> SqlAlchemyDraftClearanceProvider:
+    """Create a draft 0004 provider bound to the existing SessionLocal factory.
+
+    Never creates a second SQLAlchemy engine or DB connection configuration.
+    """
+    return SqlAlchemyDraftClearanceProvider(
+        session_factory,
+        clock=clock,
+        authorized_break_glass_grantors=authorized_break_glass_grantors,
+    )
+
+
+def activate_clearance_provider(
+    mode: str = "unconfigured",
+    *,
+    session_factory: Any | None = None,
+    authorized_break_glass_grantors: Iterable[str] | None = None,
+    schema_0004_approved: bool = False,
+    allow_in_memory: bool = False,
+    clock: Callable[[], datetime] | None = None,
+) -> ClearanceProviderProtocol:
+    """Explicit opt-in factory preventing accidental env-only activation.
+
+    - ``unconfigured`` (default): returns ``UnconfiguredClearanceProvider``.
+    - ``sqlalchemy-draft-0004``: requires BOTH ``schema_0004_approved=True`` AND
+      a non-None ``session_factory``; otherwise raises ``ClearanceActivationError``.
+    - ``in-memory``: requires ``allow_in_memory=True`` (DEV/TEST only).
+    """
+    clean_mode = mode.strip().lower() if isinstance(mode, str) else ""
+    if clean_mode == "unconfigured":
+        return UnconfiguredClearanceProvider()
+    if clean_mode == "sqlalchemy-draft-0004":
+        if not schema_0004_approved:
+            raise ClearanceActivationError(
+                "Ativação bloqueada: migração 0004_abac_clearance ainda não aprovada/aplicada."
+            )
+        if session_factory is None:
+            raise ClearanceActivationError(
+                "Ativação bloqueada: session_factory existente (SessionLocal) obrigatória."
+            )
+        return build_draft_sqlalchemy_clearance_provider(
+            session_factory,
+            authorized_break_glass_grantors=authorized_break_glass_grantors,
+            clock=clock,
+        )
+    if clean_mode == "in-memory":
+        if not allow_in_memory:
+            raise ClearanceActivationError(
+                "Ativação bloqueada: provider em memória exige allow_in_memory=True."
+            )
+        return InMemoryClearanceProvider()
+    raise ClearanceActivationError(f"Modo de clearance provider inválido: '{clean_mode}'.")
+
+

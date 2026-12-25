@@ -34,6 +34,10 @@ from .domain import (
     validate_envelope,
 )
 from .authz_abac import CLEARANCE_PUBLICO, ResourceAttributes, evaluate_access
+from .clearance_provider import (
+    UnconfiguredClearanceProvider,
+    activate_clearance_provider,
+)
 from .models import AuditEvent, Role, RolePermission, User, UserSession
 from .pep import (
     ClearanceProvider,
@@ -50,6 +54,7 @@ from .repositories import (
     MemoryCoreRepository,
     PersistenceConfigError,
     SqlAlchemyCoreRepository,
+    commit_with_mandatory_audit,
     resolve_fail_closed_memory_flag,
 )
 from .security import (
@@ -74,7 +79,17 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False) if e
 _MEMORY_REPO_SINGLETON: MemoryCoreRepository | None = None
 CONNECTOR_REGISTRY: ConnectorRegistry = build_default_registry()
 POLICY_CONFIG: TrustedPolicyConfig = TrustedPolicyConfig.from_env()
-CLEARANCE_PROVIDER: ClearanceProvider | None = None
+CLEARANCE_PROVIDER: ClearanceProvider = UnconfiguredClearanceProvider()
+
+
+def _build_draft_clearance_provider(*, schema_0004_approved: bool = False) -> ClearanceProvider:
+    """Explicit opt-in wiring reusing existing SessionLocal; blocked until 0004 is approved."""
+    return activate_clearance_provider(
+        "sqlalchemy-draft-0004",
+        session_factory=SessionLocal,
+        authorized_break_glass_grantors=POLICY_CONFIG.authorized_break_glass_grantors,
+        schema_0004_approved=schema_0004_approved,
+    )
 
 
 def _envelope(data, meta: dict | None = None) -> dict:
@@ -108,6 +123,31 @@ def _get_repo() -> CoreRepository:
         yield SqlAlchemyCoreRepository(db)
     finally:
         db.close()
+
+
+def _repo_for_session(db: Session) -> CoreRepository:
+    """Bind repository to the caller's existing request-scoped SQLAlchemy session.
+
+    Ensures data mutations and mandatory ``audit_events`` inserts share a single
+    database transaction without opening a second connection or engine.
+    """
+    global _MEMORY_REPO_SINGLETON
+    try:
+        use_memory = resolve_fail_closed_memory_flag(
+            database_url=settings.database_url,
+            app_env=settings.app_env,
+            allow_memory_repo=settings.sinse_allow_memory_repo,
+        )
+    except PersistenceConfigError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if use_memory:
+        if _MEMORY_REPO_SINGLETON is None:
+            _MEMORY_REPO_SINGLETON = MemoryCoreRepository(
+                app_env=settings.app_env,
+                allow_memory_repo=settings.sinse_allow_memory_repo,
+            )
+        return _MEMORY_REPO_SINGLETON
+    return SqlAlchemyCoreRepository(db)
 
 
 def get_db():
@@ -265,13 +305,14 @@ def _current_session(request: Request, db: Session = Depends(get_db)) -> tuple[U
     return sess, user, perms
 
 
-def _build_trusted_subject(sess: UserSession, user: User):
+def _build_trusted_subject(sess: UserSession, user: User, db: Session | None = None):
     return resolve_subject_claims(
         user_id=str(user.id),
         role_id=user.role_id,
         active=bool(user.active),
         token_expires_at_utc=sess.expires_at,
         clearance_provider=CLEARANCE_PROVIDER,
+        db_session=db,
     )
 
 
@@ -285,7 +326,7 @@ def _require_permission(permission: str):
         route = request.scope.get("route")
         route_path = getattr(route, "path", None) or request.url.path
         resource = resolve_resource_policy(request.method, route_path, permission)
-        subject = _build_trusted_subject(sess, user)
+        subject = _build_trusted_subject(sess, user, db=db)
         effective_matrix = build_effective_role_matrix(user.role_id, perms)
         try:
             enforce_policy(
@@ -298,7 +339,7 @@ def _require_permission(permission: str):
                 ),
                 policy_config=POLICY_CONFIG,
                 role_matrix=effective_matrix,
-                audit_on_allow=False,
+                audit_on_allow=True,
             )
         except PolicyDeniedError as exc:
             raise HTTPException(
@@ -559,9 +600,9 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db)):
 
 
 @app.get("/api/commands")
-def list_commands(ctx=Depends(_current_session)):
+def list_commands(ctx=Depends(_current_session), db: Session = Depends(get_db)):
     sess, user, perms = ctx
-    subject = _build_trusted_subject(sess, user)
+    subject = _build_trusted_subject(sess, user, db=db)
     effective_matrix = build_effective_role_matrix(user.role_id, perms)
     now_utc = datetime.now(timezone.utc)
     catalog = [
@@ -600,7 +641,7 @@ def search(
     db: Session = Depends(get_db),
 ):
     _sess, user, _perms = ctx
-    _record_audit(
+    _audit_protected_fail_closed(
         db,
         "SEARCH_EXECUTED",
         user.identifier,
@@ -628,7 +669,7 @@ def list_audit(
 ):
     _sess, user, _perms = ctx
     rows = list(db.scalars(select(AuditEvent).order_by(AuditEvent.timestamp.desc()).limit(limit)))
-    _record_audit(
+    _audit_protected_fail_closed(
         db,
         "AUDIT_VIEWED",
         user.identifier,
@@ -750,21 +791,44 @@ def _metadata_reject_event(message: str) -> str:
     return "METADATA_REJECTED_PII" if "anti-PII" in message else "METADATA_REJECTED_SCHEMA"
 
 
+def _sanitize_validation_audit_detail(event: str, exc: Exception) -> str:
+    """Return a closed, PII/secret-free reason code for audit_events.detail."""
+    msg = str(exc)
+    if event == "METADATA_REJECTED_PII" or "anti-PII" in msg:
+        return "METADATA_PII_REJECTED"
+    if "arquivado" in msg.lower():
+        return "METADATA_ARCHIVED_IMMUTABLE"
+    if event == "CORRELATION_REJECTED":
+        return "CORRELATION_VALIDATION_FAILED"
+    if event == "CROSSLINK_REJECTED":
+        return "CROSSLINK_VALIDATION_FAILED"
+    return "METADATA_SCHEMA_INVALID"
+
+
 @app.post("/api/metadata", status_code=201)
 def create_metadata(
     payload: MetadataCreateRequest,
     request: Request,
     ctx=Depends(_require_permission("metadata:write")),
-    repo: CoreRepository = Depends(_get_repo),
     db: Session = Depends(get_db),
 ):
     _sess, user, _perms = ctx
+    repo = _repo_for_session(db)
     try:
-        created = repo.create_metadata(payload.model_dump(), user.identifier)
+        created = repo.create_metadata(payload.model_dump(), user.identifier, commit=False)
     except ValueError as exc:
-        _record_audit(db, _metadata_reject_event(str(exc)), user.identifier, "DENIED", _client_ip(request), str(exc))
+        db.rollback()
+        ev = _metadata_reject_event(str(exc))
+        _audit_protected_fail_closed(
+            db,
+            ev,
+            user.identifier,
+            "DENIED",
+            _client_ip(request),
+            _sanitize_validation_audit_detail(ev, exc),
+        )
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    _record_audit(
+    _commit_protected_audit(
         db,
         "METADATA_CREATED",
         user.identifier,
@@ -795,18 +859,33 @@ def update_metadata(
     payload: MetadataUpdateRequest,
     request: Request,
     ctx=Depends(_require_permission("metadata:write")),
-    repo: CoreRepository = Depends(_get_repo),
     db: Session = Depends(get_db),
 ):
     _sess, user, _perms = ctx
+    repo = _repo_for_session(db)
     try:
-        updated = repo.update_metadata(record_id, payload.model_dump(exclude_unset=True), user.identifier)
+        updated = repo.update_metadata(
+            record_id,
+            payload.model_dump(exclude_unset=True),
+            user.identifier,
+            commit=False,
+        )
     except ValueError as exc:
-        _record_audit(db, _metadata_reject_event(str(exc)), user.identifier, "DENIED", _client_ip(request), str(exc))
+        db.rollback()
+        ev = _metadata_reject_event(str(exc))
+        _audit_protected_fail_closed(
+            db,
+            ev,
+            user.identifier,
+            "DENIED",
+            _client_ip(request),
+            _sanitize_validation_audit_detail(ev, exc),
+        )
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not updated:
+        db.rollback()
         raise HTTPException(status_code=404, detail="Registo de metadados não encontrado.")
-    _record_audit(
+    _commit_protected_audit(
         db,
         "METADATA_UPDATED",
         user.identifier,
@@ -822,14 +901,15 @@ def archive_metadata(
     record_id: str,
     request: Request,
     ctx=Depends(_require_permission("metadata:write")),
-    repo: CoreRepository = Depends(_get_repo),
     db: Session = Depends(get_db),
 ):
     _sess, user, _perms = ctx
-    archived = repo.archive_metadata(record_id, user.identifier)
+    repo = _repo_for_session(db)
+    archived = repo.archive_metadata(record_id, user.identifier, commit=False)
     if not archived:
+        db.rollback()
         raise HTTPException(status_code=404, detail="Registo de metadados não encontrado.")
-    _record_audit(
+    _commit_protected_audit(
         db,
         "METADATA_ARCHIVED",
         user.identifier,
@@ -859,15 +939,22 @@ def correlate_metadata_endpoint(
     payload: MetadataCorrelateRequest,
     request: Request,
     ctx=Depends(_require_permission("crosslink:execute")),
-    repo: CoreRepository = Depends(_get_repo),
     db: Session = Depends(get_db),
 ):
     _sess, user, _perms = ctx
+    repo = _repo_for_session(db)
     try:
         records = repo.list_metadata(entity_type=payload.entityType, include_archived=False)
         result = correlate_metadata(records, payload.model_dump())
     except ValueError as exc:
-        _record_audit(db, "CORRELATION_REJECTED", user.identifier, "DENIED", _client_ip(request), str(exc))
+        _audit_protected_fail_closed(
+            db,
+            "CORRELATION_REJECTED",
+            user.identifier,
+            "DENIED",
+            _client_ip(request),
+            _sanitize_validation_audit_detail("CORRELATION_REJECTED", exc),
+        )
         return JSONResponse(
             status_code=400,
             content={
@@ -876,7 +963,7 @@ def correlate_metadata_endpoint(
                 "code": "CORRELATION_VALIDATION_ERROR",
             },
         )
-    _record_audit(
+    _audit_protected_fail_closed(
         db,
         "METADATA_CORRELATED",
         user.identifier,
@@ -892,20 +979,41 @@ def execute_cross_link(
     payload: CrossLinkQueryRequest,
     request: Request,
     ctx=Depends(_require_permission("crosslink:execute")),
-    repo: CoreRepository = Depends(_get_repo),
     db: Session = Depends(get_db),
 ):
     _sess, user, _perms = ctx
-    job = repo.create_job("crosslink.correlate", user.identifier)
+    repo = _repo_for_session(db)
+    job = repo.create_job("crosslink.correlate", user.identifier, commit=False)
     try:
-        repo.update_job(job["id"], status="running", progress=25)
+        repo.update_job(job["id"], status="running", progress=25, commit=False)
         records = repo.list_metadata(entity_type=payload.entityType, include_archived=False)
         result = compute_cross_links(records, payload.model_dump())
-        completed = repo.update_job(job["id"], status="completed", progress=100, result=result)
+        completed = repo.update_job(
+            job["id"],
+            status="completed",
+            progress=100,
+            result=result,
+            commit=False,
+        )
     except ValueError as exc:
-        repo.update_job(job["id"], status="failed", error=str(exc))
+        db.rollback()
+        failed_job = repo.create_job("crosslink.correlate", user.identifier, commit=False)
+        repo.update_job(
+            failed_job["id"],
+            status="failed",
+            error="Falha de validação.",
+            commit=False,
+        )
+        _commit_protected_audit(
+            db,
+            "CROSSLINK_REJECTED",
+            user.identifier,
+            "DENIED",
+            _client_ip(request),
+            _sanitize_validation_audit_detail("CROSSLINK_REJECTED", exc),
+        )
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    _record_audit(
+    _commit_protected_audit(
         db,
         "CROSSLINK_EXECUTED",
         user.identifier,
@@ -945,14 +1053,15 @@ def cancel_job(
     job_id: str,
     request: Request,
     ctx=Depends(_require_permission("jobs:cancel")),
-    repo: CoreRepository = Depends(_get_repo),
     db: Session = Depends(get_db),
 ):
     _sess, user, _perms = ctx
-    job = repo.cancel_job(job_id)
+    repo = _repo_for_session(db)
+    job = repo.cancel_job(job_id, commit=False)
     if not job:
+        db.rollback()
         raise HTTPException(status_code=404, detail="Tarefa não encontrada.")
-    _record_audit(
+    _commit_protected_audit(
         db,
         "TASKJOB_CANCELLED",
         user.identifier,
@@ -990,6 +1099,38 @@ def _record_audit_fail_closed(
         raise
 
 
+def _audit_protected_fail_closed(
+    db: Session,
+    event: str,
+    actor: str,
+    outcome: str,
+    ip: str,
+    detail: str,
+) -> None:
+    try:
+        _record_audit_fail_closed(db, event, actor, outcome, ip, detail)
+    except Exception as exc:
+        raise PolicyAuditError("Falha ao registar auditoria obrigatória.") from exc
+
+
+def _commit_protected_audit(
+    db: Session,
+    event: str,
+    actor: str,
+    outcome: str,
+    ip: str,
+    detail: str,
+) -> None:
+    """Atomically commit staged repository writes + mandatory AuditEvent on one Session."""
+    try:
+        commit_with_mandatory_audit(
+            db,
+            AuditEvent(event=event, actor=actor, outcome=outcome, ip_address=ip, detail=detail),
+        )
+    except Exception as exc:
+        raise PolicyAuditError("Falha ao registar auditoria obrigatória.") from exc
+
+
 @app.get("/api/connectors/status")
 def connectors_status(
     request: Request,
@@ -998,7 +1139,7 @@ def connectors_status(
     db: Session = Depends(get_db),
 ):
     sess, user, perms = ctx
-    subject = _build_trusted_subject(sess, user)
+    subject = _build_trusted_subject(sess, user, db=db)
     effective_matrix = build_effective_role_matrix(user.role_id, perms)
     try:
         items = get_connectors_status(
@@ -1039,7 +1180,7 @@ def query_connector(
 ):
     sess, user, perms = ctx
     ip = _client_ip(request)
-    subject = _build_trusted_subject(sess, user)
+    subject = _build_trusted_subject(sess, user, db=db)
     effective_matrix = build_effective_role_matrix(user.role_id, perms)
     try:
         envelope = execute_connector_query(

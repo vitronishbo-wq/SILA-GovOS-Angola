@@ -23,14 +23,22 @@ from .authz_abac import (
     evaluate_access,
     parse_clearance_rank,
 )
+from .clearance_provider import (
+    ClearanceLoadResult,
+    ClearanceProviderProtocol,
+    ClearanceProviderStatus,
+)
 from .security import ROLE_MATRIX
 from .tear_line import MIN_RELEASE_AUTHORITY_LEN, TearLineProjection, project_tear_line
 
 AuditWriter = Callable[[str, str, str, str, str], None]
-ClearanceProvider = Callable[
-    [str, str],
-    tuple[int | str, tuple[CompartmentGrant, ...], bool | None] | None,
-]
+ClearanceProvider = (
+    ClearanceProviderProtocol
+    | Callable[
+        [str, str],
+        tuple[int | str, tuple[CompartmentGrant, ...], bool | None] | None,
+    ]
+)
 
 ENV_BREAK_GLASS_GRANTORS: Final[str] = "SINSE_BREAK_GLASS_GRANTORS"
 ENV_RELEASE_AUTHORITIES: Final[str] = "SINSE_RELEASE_AUTHORITIES"
@@ -172,6 +180,37 @@ def build_effective_role_matrix(
     return {clean_role: (label, effective)}
 
 
+def clearance_provider_status(provider: ClearanceProvider | None) -> dict[str, str]:
+    """Return sanitized diagnostic state of the configured clearance provider."""
+    if provider is None:
+        return {
+            "provider": "none",
+            "state": ClearanceProviderStatus.UNCONFIGURED.value,
+            "reason_code": "CLEARANCE_PROVIDER_NOT_SET",
+        }
+    status_fn = getattr(provider, "status", None)
+    if callable(status_fn):
+        try:
+            raw = status_fn()
+            if isinstance(raw, dict):
+                return {
+                    "provider": str(raw.get("provider", "custom")),
+                    "state": str(raw.get("state", ClearanceProviderStatus.UNAVAILABLE.value)),
+                    "reason_code": str(raw.get("reason_code", "UNKNOWN")),
+                }
+        except Exception:
+            return {
+                "provider": "custom",
+                "state": ClearanceProviderStatus.UNAVAILABLE.value,
+                "reason_code": "CLEARANCE_PROVIDER_STATUS_ERROR",
+            }
+    return {
+        "provider": "callable",
+        "state": ClearanceProviderStatus.CONFIGURED.value,
+        "reason_code": "CLEARANCE_CALLABLE_CONFIGURED",
+    }
+
+
 def resolve_subject_claims(
     *,
     user_id: str,
@@ -179,41 +218,85 @@ def resolve_subject_claims(
     active: bool,
     token_expires_at_utc: datetime | str | None,
     clearance_provider: ClearanceProvider | None = None,
+    allow_unconfigured_public_baseline: bool = False,
+    db_session: Any | None = None,
 ) -> SubjectClaims:
     """Build SubjectClaims strictly from trusted server-side session & provider.
 
-    When no ``clearance_provider`` record exists yet (schema 0001..0003 baseline),
-    assigns ONLY ``CLEARANCE_PUBLICO`` with zero compartments — never elevated
-    clearance and never compartments. Any malformed provider output sets
-    ``claims_valid=False`` (fail-closed).
+    Fail-closed by default: when ``clearance_provider`` is unset, unconfigured,
+    unavailable, or has no record for the user, ``claims_valid=False`` and
+    ``clearance_rank=0`` are returned (never silently escalating to
+    ``CLEARANCE_PUBLICO``). Only an explicit
+    ``allow_unconfigured_public_baseline=True`` permits PUBLICO-only legacy
+    fallback for ``None``/``UNCONFIGURED`` providers (never for errors or
+    classified resources).
     """
     is_tech_admin: bool | None = True if role_id == "administrator" else False
-    clearance_rank: int | str = CLEARANCE_PUBLICO
+    clearance_rank: int | str = 0
     compartments: tuple[CompartmentGrant, ...] = ()
-    claims_valid = True
+    claims_valid = False
 
-    if clearance_provider is not None:
-        try:
-            provided = clearance_provider(str(user_id), str(role_id))
-        except Exception:
-            provided = None
-            claims_valid = False
-        if provided is not None:
-            if not isinstance(provided, (tuple, list)) or len(provided) != 3:
-                claims_valid = False
-            else:
+    if clearance_provider is None:
+        if allow_unconfigured_public_baseline:
+            clearance_rank = CLEARANCE_PUBLICO
+            claims_valid = True
+    else:
+        load_with_session_fn = getattr(clearance_provider, "load_with_session", None)
+        load_fn = getattr(clearance_provider, "load", None)
+        if callable(load_with_session_fn) and db_session is not None:
+            try:
+                loaded = load_with_session_fn(db_session, str(user_id), str(role_id))
+            except Exception:
+                loaded = None
+        elif callable(load_fn):
+            try:
+                loaded = load_fn(str(user_id), str(role_id))
+            except Exception:
+                loaded = None
+        else:
+            loaded = None
+
+        if callable(load_with_session_fn) or callable(load_fn):
+            if isinstance(loaded, ClearanceLoadResult):
+                if loaded.is_usable and loaded.clearance_rank is not None:
+                    parsed_rank = parse_clearance_rank(loaded.clearance_rank)
+                    if parsed_rank is not None and (
+                        loaded.is_technical_admin is None
+                        or isinstance(loaded.is_technical_admin, bool)
+                    ):
+                        clearance_rank = parsed_rank
+                        compartments = tuple(loaded.compartments)
+                        is_tech_admin = (role_id == "administrator") or bool(
+                            loaded.is_technical_admin
+                        )
+                        claims_valid = True
+                elif (
+                    loaded.status == ClearanceProviderStatus.UNCONFIGURED
+                    and allow_unconfigured_public_baseline
+                ):
+                    clearance_rank = CLEARANCE_PUBLICO
+                    claims_valid = True
+        else:
+            try:
+                provided = clearance_provider(str(user_id), str(role_id))
+            except Exception:
+                provided = None
+            if provided is None:
+                if allow_unconfigured_public_baseline:
+                    clearance_rank = CLEARANCE_PUBLICO
+                    claims_valid = True
+            elif isinstance(provided, (tuple, list)) and len(provided) == 3:
                 prov_rank, prov_compartments, prov_is_admin = provided
                 parsed_rank = parse_clearance_rank(prov_rank)
                 if (
-                    parsed_rank is None
-                    or not isinstance(prov_compartments, (tuple, list))
-                    or (prov_is_admin is not None and not isinstance(prov_is_admin, bool))
+                    parsed_rank is not None
+                    and isinstance(prov_compartments, (tuple, list))
+                    and (prov_is_admin is None or isinstance(prov_is_admin, bool))
                 ):
-                    claims_valid = False
-                else:
                     clearance_rank = parsed_rank
                     compartments = tuple(prov_compartments)
                     is_tech_admin = (role_id == "administrator") or bool(prov_is_admin)
+                    claims_valid = True
 
     return SubjectClaims(
         user_id=str(user_id),
