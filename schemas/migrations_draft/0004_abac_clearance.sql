@@ -30,6 +30,9 @@ CREATE TABLE IF NOT EXISTS subject_clearances (
     -- Break-glass nunca pode ser indefinido: expiração UTC obrigatória.
     CONSTRAINT chk_subject_clearances_break_glass_expiry
         CHECK (NOT is_break_glass OR expires_at_utc IS NOT NULL),
+    -- Break-glass exige justificação verificável não-vazia (>= 4 caracteres).
+    CONSTRAINT chk_subject_clearances_break_glass_reason
+        CHECK (NOT is_break_glass OR length(btrim(reason_ref)) >= 4),
     -- Expiração deve ser estritamente posterior à concessão.
     CONSTRAINT chk_subject_clearances_expiry_after_grant
         CHECK (expires_at_utc IS NULL OR expires_at_utc > granted_at_utc),
@@ -41,6 +44,9 @@ CREATE TABLE IF NOT EXISTS subject_clearances (
         CHECK (user_id <> granted_by_user_id)
 );
 
+COMMENT ON TABLE subject_clearances IS
+    'Rascunho não-aplicado: credenciações MAC/ABAC e compartimentos com expiração e revogação.';
+
 CREATE INDEX IF NOT EXISTS ix_subject_clearances_active_user
     ON subject_clearances (user_id, compartment_code, expires_at_utc)
     WHERE revoked_at_utc IS NULL;
@@ -49,16 +55,22 @@ CREATE INDEX IF NOT EXISTS ix_subject_clearances_granted_by
     ON subject_clearances (granted_by_user_id, granted_at_utc);
 
 -- =============================================================================
--- PREDICADO DE REFERÊNCIA (PostgreSQL `&&` — interseção de compartimentos)
+-- PREDICADO DE REFERÊNCIA (PostgreSQL `@>` — TODOS os compartimentos obrigatórios)
 -- =============================================================================
 -- Parâmetros esperados (via query parametrizada):
---   $1 :: UUID     -> user_id do sujeito autenticado
+--   $1 :: UUID        -> user_id do sujeito autenticado
 --   $2 :: TIMESTAMPTZ -> instante UTC de avaliação (ex.: now())
---   $3 :: SMALLINT -> required_clearance_rank do recurso (1..4)
---   $4 :: TEXT[]   -> required_compartments do recurso (ex.: ARRAY['OP_ALPHA','OP_BETA'])
---   $5 :: BOOLEAN  -> true se o sujeito for administrador técnico (SoD)
+--   $3 :: SMALLINT    -> required_clearance_rank do recurso (1..4)
+--   $4 :: TEXT[]      -> required_compartments do recurso (ex.: ARRAY['OP_ALPHA','OP_BETA'])
+--   $5 :: BOOLEAN     -> true se o sujeito for administrador técnico (SoD)
+--   $6 :: VARCHAR(64) -> required_permission (validada contra role_permissions / ROLE_MATRIX)
 --
--- Nota: para exigir TODOS os compartimentos do recurso, substituir `&&` por `@>`.
+-- Nota de segurança:
+--   - TODOS os compartimentos listados em $4 devem estar ativos (`@>`).
+--     Nenhuma opção permissiva (`&&`) pode contornar esta política.
+--   - Na integração futura, validar também que granted_by_user_id pertence a
+--     um concessor autorizado ativo (não apenas distinto de user_id), pois
+--     migrações 0001..0003 ainda não possuem tabela de concessores autorizados.
 --
 -- SELECT
 --     u.id AS user_id,
@@ -69,25 +81,40 @@ CREATE INDEX IF NOT EXISTS ix_subject_clearances_granted_by
 --         ARRAY[]::TEXT[]
 --     ) AS active_compartments
 -- FROM users u
+-- INNER JOIN role_permissions rp
+--     ON rp.role_id = u.role_id
+--    AND rp.permission = $6
 -- LEFT JOIN subject_clearances sc
 --     ON sc.user_id = u.id
 --    AND sc.revoked_at_utc IS NULL
 --    AND sc.granted_at_utc <= $2
 --    AND (sc.expires_at_utc IS NULL OR sc.expires_at_utc > $2)
+--    AND (
+--         NOT sc.is_break_glass
+--         OR (
+--             sc.expires_at_utc IS NOT NULL
+--             AND sc.expires_at_utc > $2
+--             AND sc.granted_by_user_id <> sc.user_id
+--             AND length(btrim(sc.reason_ref)) >= 4
+--         )
+--    )
 -- WHERE u.id = $1
 --   AND u.active = TRUE
+--   AND $3 BETWEEN 1 AND 4
+--   AND ($4 IS NULL OR array_position($4, NULL) IS NULL)
 -- GROUP BY u.id
 -- HAVING
 --     -- Separação de funções: admin técnico sem leitura de sigilo implícita.
 --     NOT ($5 AND $3 >= 2)
+--     AND NOT (u.role_id = 'administrator' AND $3 >= 2)
 --     -- Clearance MAC suficiente.
 --     AND COALESCE(MAX(sc.clearance_rank), 0) >= $3
---     -- Interseção não-vazia de múltiplos compartimentos ativos via operador `&&`.
+--     -- TODOS os compartimentos obrigatórios do recurso devem estar ativos (`@>`).
 --     AND (
 --         COALESCE(cardinality($4), 0) = 0
 --         OR COALESCE(
 --             ARRAY_AGG(DISTINCT sc.compartment_code)
 --                 FILTER (WHERE sc.compartment_code IS NOT NULL),
 --             ARRAY[]::TEXT[]
---         ) && $4
+--         ) @> $4
 --     );

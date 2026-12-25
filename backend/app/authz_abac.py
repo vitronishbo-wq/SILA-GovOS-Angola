@@ -3,7 +3,8 @@
 Combines:
 - RBAC role permissions from ``app.security.ROLE_MATRIX``
 - Hierarchical clearance scale (1=PUBLICO, 2=RESERVADO, 3=SECRETO, 4=ULTRASSECRETO)
-- Active compartment intersection with automatic expiration and revocation
+- Mandatory ALL active compartments policy (no permissive bypass)
+- Automatic expiration, revocation, and hardened break-glass validation
 - Separation of duties (technical admins receive no implicit classified read)
 """
 from __future__ import annotations
@@ -21,6 +22,8 @@ CLEARANCE_PUBLICO: Final[int] = 1
 CLEARANCE_RESERVADO: Final[int] = 2
 CLEARANCE_SECRETO: Final[int] = 3
 CLEARANCE_ULTRASSECRETO: Final[int] = 4
+
+MIN_BREAK_GLASS_REASON_LEN: Final[int] = 4
 
 
 class ClearanceLevel(IntEnum):
@@ -107,6 +110,18 @@ def _is_non_blank_str(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
+def _normalize_user_id_set(values: Iterable[str] | None) -> frozenset[str] | None:
+    if values is None:
+        return None
+    if isinstance(values, (str, bytes)) or not isinstance(values, Iterable):
+        return frozenset()
+    result: set[str] = set()
+    for item in values:
+        if isinstance(item, str) and item.strip():
+            result.add(item.strip().lower())
+    return frozenset(result)
+
+
 @dataclass(frozen=True, slots=True)
 class CompartmentGrant:
     """Immutable compartment clearance assignment with optional expiration/revocation."""
@@ -136,13 +151,17 @@ class SubjectClaims:
 
 @dataclass(frozen=True, slots=True)
 class ResourceAttributes:
-    """Target resource security classification and compartment constraints."""
+    """Target resource security classification and mandatory compartment constraints.
+
+    All compartments listed in ``required_compartments`` must be active and
+    authorized. Setting ``require_all_compartments=False`` is rejected fail-closed.
+    """
 
     resource_id: str
     required_permission: str
     clearance_rank: int | str
     required_compartments: tuple[str, ...] = ()
-    require_all_compartments: bool = False
+    require_all_compartments: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,31 +220,34 @@ def _deny(
     )
 
 
-def resolve_active_compartments(
+def _classify_compartments(
     grants: Iterable[CompartmentGrant],
     now_utc: datetime | str,
     *,
     subject_user_id: str | None = None,
-) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    authorized_break_glass_grantors: Iterable[str] | None = None,
+) -> tuple[frozenset[str], frozenset[str], frozenset[str], frozenset[str]]:
     """Classify compartment grants at ``now_utc``.
 
-    Returns ``(active, expired, revoked)``. Invalid, malformed, or self-granted
-    grants are never added to ``active`` (fail-closed). Break-glass grants
-    without a valid ``expires_at_utc`` are rejected automatically.
+    Returns ``(active, expired, revoked, invalid_break_glass)``.
+    Malformed, inconsistent, self-granted, or unverified break-glass entries
+    are never added to ``active`` (fail-closed).
     """
     now_dt = parse_utc_datetime(now_utc)
     if now_dt is None:
-        return frozenset(), frozenset(), frozenset()
+        return frozenset(), frozenset(), frozenset(), frozenset()
 
     normalized_subject = (
-        subject_user_id.strip()
+        subject_user_id.strip().lower()
         if isinstance(subject_user_id, str) and subject_user_id.strip()
         else None
     )
+    allowed_grantors = _normalize_user_id_set(authorized_break_glass_grantors)
 
     active: set[str] = set()
     expired: set[str] = set()
     revoked: set[str] = set()
+    invalid_bg: set[str] = set()
 
     for grant in grants:
         if not isinstance(grant, CompartmentGrant):
@@ -235,11 +257,29 @@ def resolve_active_compartments(
             continue
         if not isinstance(grant.is_break_glass, bool):
             continue
+
+        # Explicit blank grantor is malformed and rejected on all grants.
+        if grant.granted_by_user_id is not None and not _is_non_blank_str(
+            grant.granted_by_user_id
+        ):
+            if grant.is_break_glass:
+                invalid_bg.add(code)
+            continue
+
+        norm_grantor = (
+            grant.granted_by_user_id.strip().lower()
+            if isinstance(grant.granted_by_user_id, str)
+            else None
+        )
+
+        # Case-insensitive self-grant prohibition across all grants.
         if (
             normalized_subject is not None
-            and isinstance(grant.granted_by_user_id, str)
-            and grant.granted_by_user_id.strip() == normalized_subject
+            and norm_grantor is not None
+            and norm_grantor == normalized_subject
         ):
+            if grant.is_break_glass:
+                invalid_bg.add(code)
             continue
 
         granted_dt = parse_utc_datetime(grant.granted_at_utc)
@@ -248,14 +288,29 @@ def resolve_active_compartments(
 
         if grant.revoked_at_utc is not None:
             revoked_dt = parse_utc_datetime(grant.revoked_at_utc)
-            if revoked_dt is None or revoked_dt <= now_dt:
+            if revoked_dt is None or revoked_dt < granted_dt or revoked_dt <= now_dt:
                 revoked.add(code)
                 continue
 
-        if grant.is_break_glass and grant.expires_at_utc is None:
-            # Break-glass grants MUST carry an explicit UTC expiry.
-            expired.add(code)
-            continue
+        if grant.is_break_glass:
+            # Break-glass requires distinct authorized grantor, justification, and verifiable expiry.
+            if (
+                norm_grantor is None
+                or normalized_subject is None
+                or allowed_grantors is None
+                or norm_grantor not in allowed_grantors
+            ):
+                invalid_bg.add(code)
+                continue
+            if (
+                not isinstance(grant.reason_ref, str)
+                or len(grant.reason_ref.strip()) < MIN_BREAK_GLASS_REASON_LEN
+            ):
+                invalid_bg.add(code)
+                continue
+            if grant.expires_at_utc is None:
+                invalid_bg.add(code)
+                continue
 
         if grant.expires_at_utc is not None:
             expires_dt = parse_utc_datetime(grant.expires_at_utc)
@@ -265,11 +320,37 @@ def resolve_active_compartments(
 
         active.add(code)
 
-    # Active grant for the same code supersedes older expired/revoked historical entries.
+    # An active, valid grant supersedes older expired/revoked/invalid historical rows.
     expired -= active
     revoked -= active
-    revoked -= expired
-    return frozenset(active), frozenset(expired), frozenset(revoked)
+    invalid_bg -= active
+    return (
+        frozenset(active),
+        frozenset(expired),
+        frozenset(revoked),
+        frozenset(invalid_bg),
+    )
+
+
+def resolve_active_compartments(
+    grants: Iterable[CompartmentGrant],
+    now_utc: datetime | str,
+    *,
+    subject_user_id: str | None = None,
+    authorized_break_glass_grantors: Iterable[str] | None = None,
+) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    """Classify compartment grants at ``now_utc``.
+
+    Returns ``(active, expired, revoked)``. Invalid, malformed, self-granted,
+    or unverified break-glass entries are never added to ``active`` (fail-closed).
+    """
+    active, expired, revoked, _ = _classify_compartments(
+        grants,
+        now_utc,
+        subject_user_id=subject_user_id,
+        authorized_break_glass_grantors=authorized_break_glass_grantors,
+    )
+    return active, expired, revoked
 
 
 def evaluate_access(
@@ -278,10 +359,12 @@ def evaluate_access(
     now_utc: datetime | str | None = None,
     *,
     role_matrix: Mapping[str, tuple[str, list[str] | tuple[str, ...]]] | None = None,
+    authorized_break_glass_grantors: Iterable[str] | None = None,
 ) -> AccessDecision:
-    """Evaluate RBAC + MAC clearance + active compartments + separation of duties.
+    """Evaluate RBAC + MAC clearance + ALL required compartments + SoD.
 
-    Fail-closed on any missing, invalid, malformed, or expired claim/timestamp.
+    Fail-closed on any missing, invalid, malformed, inconsistent, or expired
+    claim/timestamp, and rejects any permissive compartment bypass option.
     """
     checks: dict[str, bool] = {
         "valid_clock": False,
@@ -323,22 +406,29 @@ def evaluate_access(
             checks=checks,
         )
 
-    if subject.token_expires_at_utc is not None:
-        token_exp = parse_utc_datetime(subject.token_expires_at_utc)
-        if token_exp is None:
-            return _deny(
-                "DENY_INVALID_SUBJECT_CLAIMS",
-                evaluated_iso,
-                subject_role=role_id,
-                checks=checks,
-            )
-        if now_dt >= token_exp:
-            return _deny(
-                "DENY_CLAIMS_EXPIRED",
-                evaluated_iso,
-                subject_role=role_id,
-                checks=checks,
-            )
+    # Claims expiration is mandatory (fail-closed when missing).
+    if subject.token_expires_at_utc is None:
+        return _deny(
+            "DENY_MISSING_CLAIMS_EXPIRY",
+            evaluated_iso,
+            subject_role=role_id,
+            checks=checks,
+        )
+    token_exp = parse_utc_datetime(subject.token_expires_at_utc)
+    if token_exp is None:
+        return _deny(
+            "DENY_INVALID_SUBJECT_CLAIMS",
+            evaluated_iso,
+            subject_role=role_id,
+            checks=checks,
+        )
+    if now_dt >= token_exp:
+        return _deny(
+            "DENY_CLAIMS_EXPIRED",
+            evaluated_iso,
+            subject_role=role_id,
+            checks=checks,
+        )
 
     subject_rank = parse_clearance_rank(subject.clearance_rank)
     if subject_rank is None:
@@ -385,6 +475,14 @@ def evaluate_access(
             effective_clearance_rank=subject_rank,
             checks=checks,
         )
+    if not resource.require_all_compartments:
+        return _deny(
+            "DENY_PERMISSIVE_POLICY_FORBIDDEN",
+            evaluated_iso,
+            subject_role=role_id,
+            effective_clearance_rank=subject_rank,
+            checks=checks,
+        )
 
     required_rank = parse_clearance_rank(resource.clearance_rank)
     if required_rank is None:
@@ -423,10 +521,32 @@ def evaluate_access(
 
     # 1. RBAC permission check against ROLE_MATRIX
     matrix = ROLE_MATRIX if role_matrix is None else role_matrix
+    if not isinstance(matrix, Mapping):
+        return _deny(
+            "DENY_INVALID_ROLE_MATRIX",
+            evaluated_iso,
+            subject_role=role_id,
+            effective_clearance_rank=subject_rank,
+            required_clearance_rank=required_rank,
+            checks=checks,
+        )
     role_entry = matrix.get(role_id)
     if role_entry is None:
         return _deny(
             "DENY_UNKNOWN_ROLE",
+            evaluated_iso,
+            subject_role=role_id,
+            effective_clearance_rank=subject_rank,
+            required_clearance_rank=required_rank,
+            checks=checks,
+        )
+    if (
+        not isinstance(role_entry, (tuple, list))
+        or len(role_entry) != 2
+        or not isinstance(role_entry[1], (list, tuple, set, frozenset))
+    ):
+        return _deny(
+            "DENY_INVALID_ROLE_MATRIX",
             evaluated_iso,
             subject_role=role_id,
             effective_clearance_rank=subject_rank,
@@ -471,32 +591,27 @@ def evaluate_access(
         )
     checks["clearance_rank"] = True
 
-    # 4. Active compartment intersection (automatic expiry & revocation)
-    active, expired, revoked = resolve_active_compartments(
+    # 4. Mandatory ALL active compartments (automatic expiry, revocation, break-glass verification)
+    active, expired, revoked, invalid_bg = _classify_compartments(
         subject.compartments,
         now_dt,
         subject_user_id=subject.user_id,
+        authorized_break_glass_grantors=authorized_break_glass_grantors,
     )
     matched = tuple(sorted(active & required_compartments))
     expired_relevant = tuple(sorted(expired & required_compartments))
     revoked_relevant = tuple(sorted(revoked & required_compartments))
+    invalid_bg_relevant = tuple(sorted(invalid_bg & required_compartments))
 
     if required_compartments:
         missing = required_compartments - active
-        satisfied = (
-            not missing
-            if resource.require_all_compartments
-            else bool(matched)
-        )
-        if not satisfied:
-            if expired_relevant and not revoked_relevant:
-                reason = "DENY_COMPARTMENT_EXPIRED"
-            elif revoked_relevant and not expired_relevant:
+        if missing:
+            if invalid_bg_relevant:
+                reason = "DENY_INVALID_BREAK_GLASS"
+            elif revoked_relevant:
                 reason = "DENY_COMPARTMENT_REVOKED"
             elif expired_relevant:
                 reason = "DENY_COMPARTMENT_EXPIRED"
-            elif revoked_relevant:
-                reason = "DENY_COMPARTMENT_REVOKED"
             else:
                 reason = "DENY_COMPARTMENT_MISSING"
             return _deny(
