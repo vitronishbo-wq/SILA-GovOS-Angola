@@ -1,0 +1,93 @@
+-- =============================================================================
+-- RASCUNHO NÃO-APLICADO — REFERÊNCIA ARQUITETURAL (NÃO EXECUTAR EM 0001..0003)
+-- SINSE 2.0 — Fase ABAC/MAC: credenciações e compartimentos ativos
+-- =============================================================================
+-- Este ficheiro é apenas um rascunho de referência para futura migração Alembic
+-- (0004_abac_clearance). As migrações existentes 0001..0003 não foram alteradas.
+--
+-- Escala MAC de referência:
+--   1 = PUBLICO
+--   2 = RESERVADO
+--   3 = SECRETO
+--   4 = ULTRASSECRETO
+-- =============================================================================
+
+CREATE TABLE IF NOT EXISTS subject_clearances (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    clearance_rank SMALLINT NOT NULL CHECK (clearance_rank BETWEEN 1 AND 4),
+    compartment_code VARCHAR(64) NULL CHECK (
+        compartment_code IS NULL
+        OR compartment_code ~ '^[A-Z0-9][A-Z0-9_-]{1,63}$'
+    ),
+    is_break_glass BOOLEAN NOT NULL DEFAULT FALSE,
+    granted_by_user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    reason_ref VARCHAR(160) NOT NULL CHECK (length(btrim(reason_ref)) >= 4),
+    granted_at_utc TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at_utc TIMESTAMPTZ NULL,
+    revoked_at_utc TIMESTAMPTZ NULL,
+
+    -- Break-glass nunca pode ser indefinido: expiração UTC obrigatória.
+    CONSTRAINT chk_subject_clearances_break_glass_expiry
+        CHECK (NOT is_break_glass OR expires_at_utc IS NOT NULL),
+    -- Expiração deve ser estritamente posterior à concessão.
+    CONSTRAINT chk_subject_clearances_expiry_after_grant
+        CHECK (expires_at_utc IS NULL OR expires_at_utc > granted_at_utc),
+    -- Revogação nunca anterior à concessão.
+    CONSTRAINT chk_subject_clearances_revoked_after_grant
+        CHECK (revoked_at_utc IS NULL OR revoked_at_utc >= granted_at_utc),
+    -- Separação de funções: proibição de autoconcessão de credenciação.
+    CONSTRAINT chk_subject_clearances_no_self_grant
+        CHECK (user_id <> granted_by_user_id)
+);
+
+CREATE INDEX IF NOT EXISTS ix_subject_clearances_active_user
+    ON subject_clearances (user_id, compartment_code, expires_at_utc)
+    WHERE revoked_at_utc IS NULL;
+
+CREATE INDEX IF NOT EXISTS ix_subject_clearances_granted_by
+    ON subject_clearances (granted_by_user_id, granted_at_utc);
+
+-- =============================================================================
+-- PREDICADO DE REFERÊNCIA (PostgreSQL `&&` — interseção de compartimentos)
+-- =============================================================================
+-- Parâmetros esperados (via query parametrizada):
+--   $1 :: UUID     -> user_id do sujeito autenticado
+--   $2 :: TIMESTAMPTZ -> instante UTC de avaliação (ex.: now())
+--   $3 :: SMALLINT -> required_clearance_rank do recurso (1..4)
+--   $4 :: TEXT[]   -> required_compartments do recurso (ex.: ARRAY['OP_ALPHA','OP_BETA'])
+--   $5 :: BOOLEAN  -> true se o sujeito for administrador técnico (SoD)
+--
+-- Nota: para exigir TODOS os compartimentos do recurso, substituir `&&` por `@>`.
+--
+-- SELECT
+--     u.id AS user_id,
+--     COALESCE(MAX(sc.clearance_rank), 0) AS effective_clearance_rank,
+--     COALESCE(
+--         ARRAY_AGG(DISTINCT sc.compartment_code)
+--             FILTER (WHERE sc.compartment_code IS NOT NULL),
+--         ARRAY[]::TEXT[]
+--     ) AS active_compartments
+-- FROM users u
+-- LEFT JOIN subject_clearances sc
+--     ON sc.user_id = u.id
+--    AND sc.revoked_at_utc IS NULL
+--    AND sc.granted_at_utc <= $2
+--    AND (sc.expires_at_utc IS NULL OR sc.expires_at_utc > $2)
+-- WHERE u.id = $1
+--   AND u.active = TRUE
+-- GROUP BY u.id
+-- HAVING
+--     -- Separação de funções: admin técnico sem leitura de sigilo implícita.
+--     NOT ($5 AND $3 >= 2)
+--     -- Clearance MAC suficiente.
+--     AND COALESCE(MAX(sc.clearance_rank), 0) >= $3
+--     -- Interseção não-vazia de múltiplos compartimentos ativos via operador `&&`.
+--     AND (
+--         COALESCE(cardinality($4), 0) = 0
+--         OR COALESCE(
+--             ARRAY_AGG(DISTINCT sc.compartment_code)
+--                 FILTER (WHERE sc.compartment_code IS NOT NULL),
+--             ARRAY[]::TEXT[]
+--         ) && $4
+--     );
