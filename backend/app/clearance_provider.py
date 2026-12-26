@@ -14,6 +14,7 @@ Schema alignment note:
 from __future__ import annotations
 
 import json
+import os
 import threading
 import uuid
 from collections.abc import Callable, Iterable, Mapping
@@ -670,5 +671,142 @@ def activate_clearance_provider(
             )
         return InMemoryClearanceProvider()
     raise ClearanceActivationError(f"Modo de clearance provider inválido: '{clean_mode}'.")
+
+
+REQUIRED_CLEARANCE_ALEMBIC_REVISION: str = "0004_abac_clearance"
+ENV_CLEARANCE_PROVIDER_ENABLED: str = "CLEARANCE_PROVIDER_ENABLED"
+
+
+def parse_clearance_provider_enabled_flag(raw: str | None) -> bool:
+    """Strictly parse CLEARANCE_PROVIDER_ENABLED (only None, 'false', or 'true').
+
+    Any other value (including empty string, '1', 'yes', etc.) fails closed with
+    ClearanceActivationError.
+    """
+    if raw is None:
+        return False
+    if not isinstance(raw, str):
+        raise ClearanceActivationError(
+            f"Valor inválido para {ENV_CLEARANCE_PROVIDER_ENABLED}: esperado 'true', 'false' ou ausente."
+        )
+    norm = raw.strip().lower()
+    if norm == "false":
+        return False
+    if norm == "true":
+        return True
+    raise ClearanceActivationError(
+        f"Valor inválido para {ENV_CLEARANCE_PROVIDER_ENABLED}: '{raw}'. "
+        "Permitidos: 'true', 'false' ou ausente."
+    )
+
+
+def verify_clearance_provider_preconditions(
+    *,
+    session_factory: Any | None,
+    audit_writer: Callable[[str, str, str, str, str], None] | None,
+) -> None:
+    """Fail-fast precondition check before activating SqlAlchemyDraftClearanceProvider.
+
+    Requires:
+      1. Non-None session_factory and callable audit_writer.
+      2. Database Alembic head strictly equal to '0004_abac_clearance'.
+      3. Presence of public.subject_clearances.
+      4. Presence of public.audit_events and INSERT privilege for current_user.
+    """
+    if session_factory is None:
+        raise ClearanceActivationError(
+            f"{ENV_CLEARANCE_PROVIDER_ENABLED}=true exige DATABASE_URL / session_factory configurada."
+        )
+    if audit_writer is None or not callable(audit_writer):
+        raise ClearanceActivationError(
+            f"{ENV_CLEARANCE_PROVIDER_ENABLED}=true exige audit_writer disponível."
+        )
+    try:
+        from sqlalchemy import text
+    except ImportError as exc:
+        raise ClearanceActivationError(
+            f"{ENV_CLEARANCE_PROVIDER_ENABLED}=true bloqueado: SQLAlchemy indisponível."
+        ) from exc
+
+    session: Any = None
+    try:
+        session = session_factory()
+        revs = list(session.execute(text("SELECT version_num FROM alembic_version LIMIT 2")).scalars().all())
+        if revs != [REQUIRED_CLEARANCE_ALEMBIC_REVISION]:
+            raise ClearanceActivationError(
+                f"{ENV_CLEARANCE_PROVIDER_ENABLED}=true bloqueado: schema Alembic deve ser "
+                f"'{REQUIRED_CLEARANCE_ALEMBIC_REVISION}' (actual: {revs})."
+            )
+        sc_exists = bool(
+            session.execute(text("SELECT to_regclass('public.subject_clearances') IS NOT NULL")).scalar()
+        )
+        if not sc_exists:
+            raise ClearanceActivationError(
+                f"{ENV_CLEARANCE_PROVIDER_ENABLED}=true bloqueado: tabela public.subject_clearances ausente."
+            )
+        ae_exists = bool(
+            session.execute(text("SELECT to_regclass('public.audit_events') IS NOT NULL")).scalar()
+        )
+        if not ae_exists:
+            raise ClearanceActivationError(
+                f"{ENV_CLEARANCE_PROVIDER_ENABLED}=true bloqueado: tabela public.audit_events ausente."
+            )
+        ae_can_insert = bool(
+            session.execute(
+                text("SELECT has_table_privilege(current_user, 'public.audit_events', 'INSERT')")
+            ).scalar()
+        )
+        if not ae_can_insert:
+            raise ClearanceActivationError(
+                f"{ENV_CLEARANCE_PROVIDER_ENABLED}=true bloqueado: sem privilégio INSERT em public.audit_events."
+            )
+    except ClearanceActivationError:
+        raise
+    except Exception as exc:
+        raise ClearanceActivationError(
+            f"{ENV_CLEARANCE_PROVIDER_ENABLED}=true bloqueado: falha ao validar schema 0004/audit_events."
+        ) from exc
+    finally:
+        if session is not None:
+            close_fn = getattr(session, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
+
+
+def resolve_runtime_clearance_provider(
+    *,
+    raw_flag: str | None = None,
+    use_env: bool = True,
+    session_factory: Any | None = None,
+    audit_writer: Callable[[str, str, str, str, str], None] | None = None,
+    authorized_break_glass_grantors: Iterable[str] | None = None,
+    clock: Callable[[], datetime] | None = None,
+) -> ClearanceProviderProtocol:
+    """Resolve runtime clearance provider strictly fail-closed.
+
+    - Flag absent or 'false' -> UnconfiguredClearanceProvider().
+    - Flag 'true' -> verifies 0004 schema & audit writer preconditions, then
+      returns SqlAlchemyDraftClearanceProvider bound to session_factory.
+    - Invalid flag or failed precondition -> raises ClearanceActivationError.
+    """
+    effective_raw = os.environ.get(ENV_CLEARANCE_PROVIDER_ENABLED) if use_env and raw_flag is None else raw_flag
+    if not parse_clearance_provider_enabled_flag(effective_raw):
+        return UnconfiguredClearanceProvider()
+    verify_clearance_provider_preconditions(
+        session_factory=session_factory,
+        audit_writer=audit_writer,
+    )
+    return activate_clearance_provider(
+        "sqlalchemy-draft-0004",
+        session_factory=session_factory,
+        authorized_break_glass_grantors=authorized_break_glass_grantors,
+        schema_0004_approved=True,
+        audit_writer=audit_writer,
+        clock=clock,
+    )
+
 
 

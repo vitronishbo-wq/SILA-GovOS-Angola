@@ -234,7 +234,42 @@ if [[ "${CUR_DB}" != "${EPHEMERAL_DB}" ]]; then
   exit 1
 fi
 
-# 2. Aplicar migrações 0001..0004 (upgrade head) apenas na DB efémera
+# 2a. Aplicar 0001..0003 e confirmar que CLEARANCE_PROVIDER_ENABLED=true bloqueia arranque (<0004)
+(
+  cd "${REPO_ROOT}/backend"
+  DATABASE_URL="${EPHEMERAL_ADMIN_SA}" alembic -c alembic.ini upgrade 0003_metadata_ver_append_only
+)
+PYTHONPATH="${REPO_ROOT}" DATABASE_URL="${EPHEMERAL_ADMIN_SA}" python3 - <<'PY'
+import os
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from backend.app.clearance_provider import (
+    ClearanceActivationError,
+    UnconfiguredClearanceProvider,
+    resolve_runtime_clearance_provider,
+)
+
+engine = create_engine(os.environ["DATABASE_URL"], pool_pre_ping=True)
+Session = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+
+assert isinstance(resolve_runtime_clearance_provider(raw_flag=None, use_env=False), UnconfiguredClearanceProvider)
+assert isinstance(resolve_runtime_clearance_provider(raw_flag="false", use_env=False), UnconfiguredClearanceProvider)
+for bad in ("", "1", "yes"):
+    try:
+        resolve_runtime_clearance_provider(raw_flag=bad, use_env=False, session_factory=Session, audit_writer=lambda *_a: None)
+        raise AssertionError(f"Flag inválida não bloqueada: {bad!r}")
+    except ClearanceActivationError:
+        pass
+try:
+    resolve_runtime_clearance_provider(raw_flag="true", use_env=False, session_factory=Session, audit_writer=lambda *_a: None)
+    raise AssertionError("Esperado bloqueio com CLEARANCE_PROVIDER_ENABLED=true sobre schema 0003")
+except ClearanceActivationError as exc:
+    assert "0004_abac_clearance" in str(exc), exc
+engine.dispose()
+print("PASS: [PG16] Gating fail-closed bloqueou flag inválida e schema 0003")
+PY
+
+# 2b. Aplicar migrações 0001..0004 (upgrade head) apenas na DB efémera
 (
   cd "${REPO_ROOT}/backend"
   DATABASE_URL="${EPHEMERAL_ADMIN_SA}" alembic -c alembic.ini upgrade head
@@ -296,6 +331,7 @@ from backend.app.clearance_provider import (
     ClearanceAuditError,
     ClearanceProviderStatus,
     SqlAlchemyDraftClearanceProvider,
+    resolve_runtime_clearance_provider,
 )
 from backend.app.models import AuditEvent, MetadataRecord, Role, RolePermission, User
 from backend.app.security import ROLE_MATRIX
@@ -396,17 +432,20 @@ def make_audit_writer(session_cls, *, commit: bool):
             session_cls.flush()
     return _write
 
-provider_valid = SqlAlchemyDraftClearanceProvider(
-    AppSession,
+provider_valid = resolve_runtime_clearance_provider(
+    raw_flag="true",
+    use_env=False,
+    session_factory=AppSession,
     clock=lambda: now,
     authorized_break_glass_grantors=(str(grantor_active),),
     audit_writer=make_audit_writer(AppSession, commit=True),
 )
+assert isinstance(provider_valid, SqlAlchemyDraftClearanceProvider), type(provider_valid)
 res_valid = provider_valid.load(str(valid_uid), "analyst")
 assert res_valid.status == ClearanceProviderStatus.CONFIGURED, res_valid
 assert res_valid.clearance_rank == CLEARANCE_SECRETO, res_valid
 assert {g.compartment_code for g in res_valid.compartments} == {"OP_ALPHA", "OP_BETA"}, res_valid
-print("PASS: [PG16] Leitura real de linhas válidas em subject_clearances (rank=3, OP_ALPHA+OP_BETA)")
+print("PASS: [PG16] Gating real activou SqlAlchemyDraftClearanceProvider em 0004 + leitura válida (rank=3, OP_ALPHA+OP_BETA)")
 
 # Test 2a: DB-level CHECK constraints enforce structural integrity (0004 defense in depth)
 bad_inserts = [
@@ -565,9 +604,31 @@ if [[ "${probe_meta_cnt}" != "0" ]]; then
 fi
 echo "PASS: [psql independente] Rollback mid-transaction confirmado (0 metadata_records persistidos)"
 
-# 5. REVOKE INSERT em audit_events + prova HTTP 503 AUDIT_LOG_FAILED via uvicorn isolado
+# 5. REVOKE INSERT em audit_events + bloqueio de gating no arranque + prova HTTP 503 AUDIT_LOG_FAILED
 psql_admin_exec "${EPHEMERAL_ADMIN_PSQL}" \
   -c "REVOKE INSERT ON TABLE audit_events FROM \"${EPHEMERAL_ROLE}\";" >/dev/null
+
+PYTHONPATH="${REPO_ROOT}" DATABASE_URL="${EPHEMERAL_APP_SA}" python3 - <<'PY'
+import os
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from backend.app.clearance_provider import ClearanceActivationError, resolve_runtime_clearance_provider
+
+engine = create_engine(os.environ["DATABASE_URL"], pool_pre_ping=True)
+Session = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+try:
+    resolve_runtime_clearance_provider(
+        raw_flag="true",
+        use_env=False,
+        session_factory=Session,
+        audit_writer=lambda *_a: None,
+    )
+    raise AssertionError("Esperado bloqueio de arranque com INSERT revogado em audit_events")
+except ClearanceActivationError as exc:
+    assert "audit_events" in str(exc), exc
+engine.dispose()
+print("PASS: [PG16] Gating fail-closed bloqueou CLEARANCE_PROVIDER_ENABLED=true sem INSERT em audit_events")
+PY
 
 cat > "${TMP_DIR}/probe_adr0001_app.py" <<'PY'
 import os

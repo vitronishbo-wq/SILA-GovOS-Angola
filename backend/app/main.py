@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import os
 import secrets
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -44,8 +46,10 @@ from .domain import (
 )
 from .authz_abac import CLEARANCE_PUBLICO, ResourceAttributes, evaluate_access
 from .clearance_provider import (
+    ClearanceAuditError,
     UnconfiguredClearanceProvider,
     activate_clearance_provider,
+    resolve_runtime_clearance_provider,
 )
 from .models import AuditEvent, Role, RolePermission, User, UserSession
 from .pep import (
@@ -92,6 +96,29 @@ POLICY_CONFIG: TrustedPolicyConfig = TrustedPolicyConfig.from_env()
 CLEARANCE_PROVIDER: ClearanceProvider = UnconfiguredClearanceProvider()
 
 
+def _write_clearance_audit_fail_closed(
+    event: str, actor: str, outcome: str, ip: str, detail: str
+) -> None:
+    """Persist CLEARANCE_POLICY_ROW_REJECTED in an isolated fail-closed DB transaction."""
+    if SessionLocal is None:
+        raise RuntimeError("SessionLocal indisponível para auditoria de credenciação.")
+    with SessionLocal() as audit_db:
+        try:
+            audit_db.add(
+                AuditEvent(
+                    event=event,
+                    actor=actor,
+                    outcome=outcome,
+                    ip_address=ip,
+                    detail=detail,
+                )
+            )
+            audit_db.commit()
+        except Exception:
+            audit_db.rollback()
+            raise
+
+
 def _build_draft_clearance_provider(*, schema_0004_approved: bool = False) -> ClearanceProvider:
     """Explicit opt-in wiring reusing existing SessionLocal; blocked until 0004 is approved."""
     return activate_clearance_provider(
@@ -99,6 +126,7 @@ def _build_draft_clearance_provider(*, schema_0004_approved: bool = False) -> Cl
         session_factory=SessionLocal,
         authorized_break_glass_grantors=POLICY_CONFIG.authorized_break_glass_grantors,
         schema_0004_approved=schema_0004_approved,
+        audit_writer=_write_clearance_audit_fail_closed,
     )
 
 
@@ -180,10 +208,24 @@ class CredentialRequest(BaseModel):
     bootstrapToken: str | None = Field(default=None, max_length=256)
 
 
+@asynccontextmanager
+async def _app_lifespan(_app: FastAPI):
+    global CLEARANCE_PROVIDER
+    CLEARANCE_PROVIDER = resolve_runtime_clearance_provider(
+        raw_flag=os.environ.get("CLEARANCE_PROVIDER_ENABLED"),
+        use_env=False,
+        session_factory=SessionLocal,
+        audit_writer=_write_clearance_audit_fail_closed,
+        authorized_break_glass_grantors=POLICY_CONFIG.authorized_break_glass_grantors,
+    )
+    yield
+
+
 app = FastAPI(
     title="SINSE API",
     description="Serviço de Informações e Segurança do Estado (DP n.º 114/19) — Contrato REST portátil.",
     version=settings.api_contract_version,
+    lifespan=_app_lifespan,
 )
 
 
@@ -199,6 +241,18 @@ async def policy_audit_exception_handler(_request: Request, _exc: PolicyAuditErr
         content={
             "error": "Falha ao registar auditoria obrigatória.",
             "code": "AUDIT_LOG_FAILED",
+        },
+    )
+
+
+@app.exception_handler(ClearanceAuditError)
+async def clearance_audit_exception_handler(_request: Request, exc: ClearanceAuditError):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "contractVersion": settings.api_contract_version,
+            "error": str(exc),
+            "code": exc.code,
         },
     )
 
