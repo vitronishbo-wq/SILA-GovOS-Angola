@@ -21,6 +21,15 @@ from .connectors import (
     execute_connector_query,
     get_connectors_status,
 )
+from .connectors.osint_triage_service import (
+    OsintProviderRegistry,
+    TriageStorageNotConfiguredError,
+    build_osint_registry,
+    execute_osint_provider_query,
+    execute_triage_mutation_blocked,
+    get_osint_providers_status,
+    get_triage_queue_status,
+)
 from .domain import (
     CONTRACT,
     CORRELATION_DEFAULT_MAX_RESULTS,
@@ -78,6 +87,7 @@ engine = create_engine(settings.database_url, pool_pre_ping=True) if settings.da
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False) if engine else None
 _MEMORY_REPO_SINGLETON: MemoryCoreRepository | None = None
 CONNECTOR_REGISTRY: ConnectorRegistry = build_default_registry()
+OSINT_REGISTRY: OsintProviderRegistry = build_osint_registry()
 POLICY_CONFIG: TrustedPolicyConfig = TrustedPolicyConfig.from_env()
 CLEARANCE_PROVIDER: ClearanceProvider = UnconfiguredClearanceProvider()
 
@@ -363,9 +373,30 @@ def health():
 
 
 @app.get("/api/system/status")
-def system_status():
+def system_status(request: Request):
+    authenticated = False
+    bootstrap_required = False
+    db_reachable = False
+    if SessionLocal is not None:
+        db = SessionLocal()
+        try:
+            bootstrap_required = _bootstrap_allowed(db)
+            raw_token = request.cookies.get(settings.session_cookie_name)
+            if raw_token:
+                try:
+                    _current_session(request, db)
+                    authenticated = True
+                except HTTPException:
+                    authenticated = False
+            db_reachable = True
+        except Exception:
+            authenticated = False
+            bootstrap_required = False
+            db_reachable = False
+        finally:
+            db.close()
     return {
-        "status": "operational",
+        "status": "operational" if db_reachable else "degraded",
         "service": "SINSE",
         "legalDesignation": "Serviço de Informações e Segurança do Estado",
         "legalReference": "Decreto Presidencial n.º 114/19",
@@ -377,8 +408,8 @@ def system_status():
         "futureIdentityProvider": "keycloak",
         "uptimeSeconds": int(time.monotonic() - STARTED_AT),
         "serverTime": datetime.now(timezone.utc).isoformat(),
-        "authenticated": False,
-        "bootstrapRequired": False,
+        "authenticated": authenticated,
+        "bootstrapRequired": bootstrap_required,
     }
 
 
@@ -392,7 +423,11 @@ def get_session(request: Request, db: Session = Depends(get_db)):
         sess, user, perms = _current_session(request, db)
     except HTTPException:
         return {"authenticated": False, "bootstrapRequired": boot_allowed}
-    role_label = ROLE_MATRIX.get(user.role_id, (user.role_id, []))[0]
+    effective_matrix = build_effective_role_matrix(user.role_id, perms)
+    role_label, safe_perms = effective_matrix.get(
+        user.role_id,
+        (ROLE_MATRIX.get(user.role_id, (user.role_id, []))[0], ()),
+    )
     return {
         "authenticated": True,
         "bootstrapRequired": False,
@@ -401,7 +436,7 @@ def get_session(request: Request, db: Session = Depends(get_db)):
             "identifier": user.identifier,
             "role": user.role_id,
             "roleLabel": role_label,
-            "permissions": perms,
+            "permissions": list(safe_perms),
         },
         "session": {
             "id": str(sess.id),
@@ -468,7 +503,7 @@ def bootstrap_admin(
         expires_at=datetime.now(timezone.utc) + timedelta(seconds=settings.session_ttl_seconds),
     )
     db.add(sess)
-    _record_audit(db, "AUTH_BOOTSTRAP_COMPLETED", identifier, "ALLOWED", ip, "Credencial inicial definida.")
+    _record_audit_fail_closed(db, "AUTH_BOOTSTRAP_COMPLETED", identifier, "ALLOWED", ip, "Credencial inicial definida.")
     _set_session_cookie(request, response, raw_token)
     role_label, perms = ROLE_MATRIX["administrator"]
     return {
@@ -558,10 +593,14 @@ def login(
         expires_at=datetime.now(timezone.utc) + timedelta(seconds=settings.session_ttl_seconds),
     )
     db.add(sess)
-    _record_audit(db, "AUTH_LOGIN_SUCCESS", identifier, "ALLOWED", ip, f"Sessão criada ({user.role_id}).")
+    _record_audit_fail_closed(db, "AUTH_LOGIN_SUCCESS", identifier, "ALLOWED", ip, f"Sessão criada ({user.role_id}).")
     _set_session_cookie(request, response, raw_token)
-    perms = list(db.scalars(select(RolePermission.permission).where(RolePermission.role_id == user.role_id)))
-    role_label = ROLE_MATRIX.get(user.role_id, (user.role_id, []))[0]
+    raw_perms = list(db.scalars(select(RolePermission.permission).where(RolePermission.role_id == user.role_id)))
+    effective_matrix = build_effective_role_matrix(user.role_id, raw_perms)
+    role_label, safe_perms = effective_matrix.get(
+        user.role_id,
+        (ROLE_MATRIX.get(user.role_id, (user.role_id, []))[0], ()),
+    )
     return {
         "authenticated": True,
         "user": {
@@ -569,7 +608,7 @@ def login(
             "identifier": user.identifier,
             "role": user.role_id,
             "roleLabel": role_label,
-            "permissions": perms,
+            "permissions": list(safe_perms),
         },
         "session": {
             "id": str(sess.id),
@@ -587,7 +626,7 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db)):
         if sess:
             sess.revoked_at = datetime.now(timezone.utc)
             user = db.get(User, sess.user_id)
-            _record_audit(
+            _record_audit_fail_closed(
                 db,
                 "AUTH_LOGOUT",
                 user.identifier if user else "unknown",
@@ -1197,6 +1236,10 @@ def query_connector(
             audit_writer=lambda ev, act, out, addr, det: _record_audit_fail_closed(
                 db, ev, act, out, addr, det
             ),
+            # Route-level _require_permission("search:execute") already emitted ACCESS_ALLOWED
+            # for this logical request; domain PEP still evaluates policy, emits ACCESS_DENIED
+            # on denial, and CONNECTOR_QUERY remains mandatory and fail-closed.
+            audit_on_allow=False,
         )
     except PolicyDeniedError as exc:
         raise HTTPException(
@@ -1214,3 +1257,196 @@ def query_connector(
             },
         )
     return envelope.to_dict()
+
+
+class OsintQueryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(min_length=1, max_length=120)
+    limit: int = Field(default=5, ge=1, le=20)
+    correlation_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+def _get_osint_registry() -> OsintProviderRegistry:
+    return OSINT_REGISTRY
+
+
+@app.get("/api/connectors/osint/status")
+def osint_providers_status(
+    request: Request,
+    ctx=Depends(_require_permission("search:execute")),
+    registry: OsintProviderRegistry = Depends(_get_osint_registry),
+    db: Session = Depends(get_db),
+):
+    sess, user, perms = ctx
+    subject = _build_trusted_subject(sess, user, db=db)
+    effective_matrix = build_effective_role_matrix(user.role_id, perms)
+    try:
+        items = get_osint_providers_status(
+            registry,
+            subject=subject,
+            actor=user.identifier,
+            ip=_client_ip(request),
+            audit_writer=lambda ev, act, out, addr, det: _audit_protected_fail_closed(
+                db, ev, act, out, addr, det
+            ),
+            policy_config=POLICY_CONFIG,
+            role_matrix=effective_matrix,
+            audit_on_allow=False,
+        )
+    except PolicyDeniedError as exc:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Permissão insuficiente ({exc.reason_code}).",
+        ) from exc
+    except (AuditPersistenceError, PolicyAuditError):
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error": "Falha ao registar auditoria obrigatória.",
+                "code": "AUDIT_LOG_FAILED",
+            },
+        )
+    return {"providers": items, "live_enabled": bool(registry.settings.live_enabled)}
+
+
+@app.post("/api/connectors/osint/{provider_id}/query")
+def query_osint_provider(
+    provider_id: str,
+    payload: OsintQueryRequest,
+    request: Request,
+    ctx=Depends(_require_permission("search:execute")),
+    registry: OsintProviderRegistry = Depends(_get_osint_registry),
+    db: Session = Depends(get_db),
+):
+    sess, user, perms = ctx
+    ip = _client_ip(request)
+    subject = _build_trusted_subject(sess, user, db=db)
+    effective_matrix = build_effective_role_matrix(user.role_id, perms)
+    try:
+        result = execute_osint_provider_query(
+            registry,
+            provider_id=provider_id,
+            query=payload.query,
+            limit=payload.limit,
+            correlation_id=payload.correlation_id,
+            actor=user.identifier,
+            ip=ip,
+            subject=subject,
+            policy_config=POLICY_CONFIG,
+            role_matrix=effective_matrix,
+            audit_writer=lambda ev, act, out, addr, det: _audit_protected_fail_closed(
+                db, ev, act, out, addr, det
+            ),
+            audit_on_allow=False,
+        )
+    except PolicyDeniedError as exc:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Permissão insuficiente ({exc.reason_code}).",
+        ) from exc
+    except ConnectorValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (AuditPersistenceError, PolicyAuditError):
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error": "Falha ao registar auditoria obrigatória.",
+                "code": "AUDIT_LOG_FAILED",
+            },
+        )
+    return result
+
+
+@app.get("/api/triage")
+def list_triage_items(
+    request: Request,
+    ctx=Depends(_require_permission("search:execute")),
+    db: Session = Depends(get_db),
+):
+    _sess, user, _perms = ctx
+    try:
+        return get_triage_queue_status(
+            triage_repo=None,
+            actor=user.identifier,
+            ip=_client_ip(request),
+            audit_writer=lambda ev, act, out, addr, det: _audit_protected_fail_closed(
+                db, ev, act, out, addr, det
+            ),
+        )
+    except TriageStorageNotConfiguredError as exc:
+        return JSONResponse(status_code=503, content=exc.to_response_payload())
+    except (AuditPersistenceError, PolicyAuditError):
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error": "Falha ao registar auditoria obrigatória.",
+                "code": "AUDIT_LOG_FAILED",
+            },
+        )
+
+
+@app.post("/api/triage/{item_id}/promote")
+def promote_triage_item(
+    item_id: str,
+    request: Request,
+    ctx=Depends(_require_permission("metadata:write")),
+    db: Session = Depends(get_db),
+):
+    _sess, user, _perms = ctx
+    try:
+        execute_triage_mutation_blocked(
+            action="promote",
+            item_id=item_id,
+            triage_repo=None,
+            actor=user.identifier,
+            ip=_client_ip(request),
+            audit_writer=lambda ev, act, out, addr, det: _audit_protected_fail_closed(
+                db, ev, act, out, addr, det
+            ),
+        )
+    except ConnectorValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except TriageStorageNotConfiguredError as exc:
+        return JSONResponse(status_code=503, content=exc.to_response_payload())
+    except (AuditPersistenceError, PolicyAuditError):
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error": "Falha ao registar auditoria obrigatória.",
+                "code": "AUDIT_LOG_FAILED",
+            },
+        )
+
+
+@app.post("/api/triage/{item_id}/discard")
+def discard_triage_item(
+    item_id: str,
+    request: Request,
+    ctx=Depends(_require_permission("metadata:write")),
+    db: Session = Depends(get_db),
+):
+    _sess, user, _perms = ctx
+    try:
+        execute_triage_mutation_blocked(
+            action="discard",
+            item_id=item_id,
+            triage_repo=None,
+            actor=user.identifier,
+            ip=_client_ip(request),
+            audit_writer=lambda ev, act, out, addr, det: _audit_protected_fail_closed(
+                db, ev, act, out, addr, det
+            ),
+        )
+    except ConnectorValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except TriageStorageNotConfiguredError as exc:
+        return JSONResponse(status_code=503, content=exc.to_response_payload())
+    except (AuditPersistenceError, PolicyAuditError):
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error": "Falha ao registar auditoria obrigatória.",
+                "code": "AUDIT_LOG_FAILED",
+            },
+        )

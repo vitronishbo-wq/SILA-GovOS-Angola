@@ -121,6 +121,11 @@ PROTECTED_RESOURCE_POLICIES: Final[dict[tuple[str, str], ResourceAttributes]] = 
     ("POST", "/api/jobs/{job_id}/cancel"): _public_resource("api:jobs:cancel", "jobs:cancel"),
     ("GET", "/api/connectors/status"): _public_resource("api:connectors:status", "search:execute"),
     ("POST", "/api/connectors/{domain}/query"): _public_resource("api:connectors:query", "search:execute"),
+    ("GET", "/api/connectors/osint/status"): _public_resource("api:connectors:osint:status", "search:execute"),
+    ("POST", "/api/connectors/osint/{provider_id}/query"): _public_resource("api:connectors:osint:query", "search:execute"),
+    ("GET", "/api/triage"): _public_resource("api:triage:list", "search:execute"),
+    ("POST", "/api/triage/{item_id}/promote"): _public_resource("api:triage:promote", "metadata:write"),
+    ("POST", "/api/triage/{item_id}/discard"): _public_resource("api:triage:discard", "metadata:write"),
 }
 
 # Closed registry for direct connector service execution (prevents service bypass).
@@ -129,6 +134,14 @@ CONNECTOR_RESOURCE_POLICIES: Final[dict[str, ResourceAttributes]] = {
     "registo_fiscal": _public_resource("connector:registo_fiscal", "search:execute"),
     "registo_automovel": _public_resource("connector:registo_automovel", "search:execute"),
     "fontes_abertas": _public_resource("connector:fontes_abertas", "search:execute"),
+}
+
+# Closed registry for direct OSINT provider service execution (prevents service bypass).
+OSINT_RESOURCE_POLICIES: Final[dict[str, ResourceAttributes]] = {
+    "osm_nominatim": _public_resource("osint:osm_nominatim", "search:execute"),
+    "rdap_network": _public_resource("osint:rdap_network", "search:execute"),
+    "gdelt_events": _public_resource("osint:gdelt_events", "search:execute"),
+    "gleif_entities": _public_resource("osint:gleif_entities", "search:execute"),
 }
 
 
@@ -143,7 +156,7 @@ class RouteAccessPolicy:
     audit_mode: str
 
 
-# Explicit, exhaustive access matrix for all 27 FastAPI route registrations.
+# Explicit, exhaustive access matrix for all 32 FastAPI route registrations.
 # Public routes are declared explicitly — never inferred from missing clearance.
 # Categories:
 #   - public_unauthenticated: health/status/contract endpoints (no session, no clearance)
@@ -179,6 +192,11 @@ ROUTE_ACCESS_MATRIX: Final[dict[tuple[str, str], RouteAccessPolicy]] = {
     ("POST", "/api/jobs/{job_id}/cancel"): RouteAccessPolicy("protected_public", "jobs:cancel", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
     ("GET", "/api/connectors/status"): RouteAccessPolicy("protected_public", "search:execute", CLEARANCE_PUBLICO, (), "pre_and_service_mandatory"),
     ("POST", "/api/connectors/{domain}/query"): RouteAccessPolicy("protected_public", "search:execute", CLEARANCE_PUBLICO, (), "pre_and_service_mandatory"),
+    ("GET", "/api/connectors/osint/status"): RouteAccessPolicy("protected_public", "search:execute", CLEARANCE_PUBLICO, (), "pre_and_service_mandatory"),
+    ("POST", "/api/connectors/osint/{provider_id}/query"): RouteAccessPolicy("protected_public", "search:execute", CLEARANCE_PUBLICO, (), "pre_and_service_mandatory"),
+    ("GET", "/api/triage"): RouteAccessPolicy("protected_public", "search:execute", CLEARANCE_PUBLICO, (), "pre_op_mandatory"),
+    ("POST", "/api/triage/{item_id}/promote"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
+    ("POST", "/api/triage/{item_id}/discard"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
 }
 
 

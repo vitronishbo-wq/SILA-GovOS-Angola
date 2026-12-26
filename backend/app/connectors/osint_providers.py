@@ -4,6 +4,7 @@ import copy
 import hashlib
 import ipaddress
 import json
+import math
 import os
 import re
 import threading
@@ -17,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Final
 
-from .http_adapter import validate_endpoint_url
+from .http_adapter import _NoRedirectHandler, validate_endpoint_url
 from .resilience import (
     RETRYABLE_HTTP_STATUSES,
     ConnectorError,
@@ -244,7 +245,11 @@ class GlobalRateLimiter:
     """Thread-safe service-wide rate limiter using monotonic timestamps."""
 
     def __init__(self, *, min_interval_seconds: float = MIN_NOMINATIM_INTERVAL_SECONDS) -> None:
-        if isinstance(min_interval_seconds, bool) or float(min_interval_seconds) < MIN_NOMINATIM_INTERVAL_SECONDS:
+        if (
+            isinstance(min_interval_seconds, bool)
+            or not math.isfinite(float(min_interval_seconds))
+            or float(min_interval_seconds) < MIN_NOMINATIM_INTERVAL_SECONDS
+        ):
             raise ValueError(f"min_interval_seconds deve ser >= {MIN_NOMINATIM_INTERVAL_SECONDS}.")
         self._min_interval = float(min_interval_seconds)
         self._lock = threading.Lock()
@@ -290,7 +295,11 @@ class OsintLruCache:
     ) -> None:
         if isinstance(max_entries, bool) or int(max_entries) < 1:
             raise ValueError("max_entries deve ser >= 1.")
-        if isinstance(ttl_seconds, bool) or float(ttl_seconds) <= 0.0:
+        if (
+            isinstance(ttl_seconds, bool)
+            or not math.isfinite(float(ttl_seconds))
+            or float(ttl_seconds) <= 0.0
+        ):
             raise ValueError("ttl_seconds deve ser > 0.")
         self._max_entries = int(max_entries)
         self._ttl_seconds = float(ttl_seconds)
@@ -338,7 +347,11 @@ class OsintCircuitBreaker:
     ) -> None:
         if failure_threshold < 1:
             raise ValueError("failure_threshold deve ser >= 1.")
-        if recovery_seconds <= 0.0:
+        if (
+            isinstance(recovery_seconds, bool)
+            or not math.isfinite(float(recovery_seconds))
+            or float(recovery_seconds) <= 0.0
+        ):
             raise ValueError("recovery_seconds deve ser > 0.")
         self._failure_threshold = int(failure_threshold)
         self._recovery_seconds = float(recovery_seconds)
@@ -388,8 +401,9 @@ class OsintCircuitBreaker:
 
 def _stdlib_osint_get(url: str, headers: dict[str, str], timeout_seconds: float) -> tuple[int, Any]:
     req = urllib.request.Request(url, headers=headers, method="GET")
+    opener = urllib.request.build_opener(_NoRedirectHandler())
     try:
-        with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+        with opener.open(req, timeout=timeout_seconds) as resp:
             status = int(resp.getcode())
             raw = resp.read(MAX_RESPONSE_BYTES + 1)
             if len(raw) > MAX_RESPONSE_BYTES:
@@ -710,7 +724,7 @@ class BaseOsintProvider:
                 error_code="INVALID_UPSTREAM_PAYLOAD",
                 started=started,
             )
-        except BaseException:
+        except Exception:
             self.circuit_breaker.record_failure()
             return self._envelope(
                 status=ConnectorStatus.ERRO,

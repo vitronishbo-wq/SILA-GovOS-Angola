@@ -10,10 +10,22 @@ import type {
   ConnectorStatusItem,
   ConnectorStatusResponse,
   CrossLinkQuery,
+  DossierPreviewListResponse,
+  DossierWorkspaceRecord,
   IdentifyResponse,
   MetadataPayload,
   MetadataRecord,
   MetadataVersionEntry,
+  OsintPreviewProvenance,
+  OsintPreviewQueryRequest,
+  OsintPreviewQueryResponse,
+  OsintPreviewStatusResponse,
+  OsintPreviewStorageMode,
+  OsintPreviewTriageResponse,
+  OsintProviderHealth,
+  OsintProviderId,
+  OsintProviderMode,
+  OsintProviderStatusItem,
   RoleDefinition,
   SearchResponse,
   SessionResponse,
@@ -210,6 +222,385 @@ export function validateConnectorEnvelope(raw: unknown): ConnectorEnvelope {
   };
 }
 
+const OSINT_PROVIDERS_SET = new Set<string>([
+  'osm_nominatim',
+  'rdap_network',
+  'gdelt_events',
+  'gleif_entities',
+]);
+const OSINT_MODES_SET = new Set<string>(['disabled', 'simulated', 'live']);
+const OSINT_HEALTH_SET = new Set<string>(['INDISPONIVEL', 'OK', 'ERRO', 'LIGADO']);
+const OSINT_STORAGE_MODES_SET = new Set<string>(['in-memory-preview', 'unavailable']);
+
+function validateOsintErrorCode(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string') {
+    throw new ApiError('Campo error_code inválido no preview OSINT.', 502, {
+      code: 'INVALID_ENVELOPE',
+    });
+  }
+  const normalized = value.trim().toUpperCase();
+  if (!normalized || OSINT_HEALTH_SET.has(normalized)) {
+    throw new ApiError('Campo error_code não pode reutilizar literais de saúde.', 502, {
+      code: 'INVALID_ENVELOPE',
+    });
+  }
+  return normalized;
+}
+
+function validateOsintProvenance(raw: unknown): OsintPreviewProvenance {
+  if (!isPlainRecord(raw)) {
+    throw new ApiError('Proveniência OSINT inválida.', 502, { code: 'INVALID_ENVELOPE' });
+  }
+  if (
+    typeof raw.provider_id !== 'string' ||
+    !OSINT_PROVIDERS_SET.has(raw.provider_id) ||
+    typeof raw.source_id !== 'string' ||
+    !raw.source_id.trim() ||
+    typeof raw.storage_mode !== 'string' ||
+    !OSINT_STORAGE_MODES_SET.has(raw.storage_mode) ||
+    typeof raw.endpoint_valid !== 'boolean' ||
+    typeof raw.checked_at_utc !== 'string' ||
+    !isValidUtcIso(raw.checked_at_utc) ||
+    typeof raw.live_probe_verified !== 'boolean' ||
+    typeof raw.is_synthetic !== 'boolean'
+  ) {
+    throw new ApiError('Proveniência OSINT incompleta ou inválida.', 502, {
+      code: 'INVALID_ENVELOPE',
+    });
+  }
+  const endpointUrl =
+    raw.endpoint_url === null || raw.endpoint_url === undefined
+      ? null
+      : typeof raw.endpoint_url === 'string' && raw.endpoint_url.startsWith('https://')
+        ? raw.endpoint_url
+        : (() => {
+            throw new ApiError('URL de proveniência OSINT inválida.', 502, {
+              code: 'INVALID_ENVELOPE',
+            });
+          })();
+  const endpointHash =
+    raw.endpoint_hash === null || raw.endpoint_hash === undefined
+      ? null
+      : typeof raw.endpoint_hash === 'string' && raw.endpoint_hash.trim()
+        ? raw.endpoint_hash.trim()
+        : null;
+  const lastProbeAt =
+    raw.last_probe_at_utc === null || raw.last_probe_at_utc === undefined
+      ? null
+      : typeof raw.last_probe_at_utc === 'string' && isValidUtcIso(raw.last_probe_at_utc)
+        ? raw.last_probe_at_utc
+        : (() => {
+            throw new ApiError('Timestamp de sonda OSINT inválido.', 502, {
+              code: 'INVALID_ENVELOPE',
+            });
+          })();
+
+  return {
+    provider_id: raw.provider_id as OsintProviderId,
+    source_id: raw.source_id.trim(),
+    storage_mode: raw.storage_mode as OsintPreviewStorageMode,
+    endpoint_url: endpointUrl,
+    endpoint_valid: raw.endpoint_valid,
+    endpoint_hash: endpointHash,
+    checked_at_utc: raw.checked_at_utc,
+    last_probe_at_utc: lastProbeAt,
+    live_probe_verified: raw.live_probe_verified,
+    is_synthetic: raw.is_synthetic,
+  };
+}
+
+export function validateOsintPreviewStatusResponse(raw: unknown): OsintPreviewStatusResponse {
+  if (!isPlainRecord(raw) || !Array.isArray(raw.providers)) {
+    throw new ApiError('Resposta de estado OSINT preview fora do contrato.', 502, {
+      code: 'INVALID_ENVELOPE',
+    });
+  }
+  if (
+    typeof raw.contractVersion !== 'string' ||
+    typeof raw.requestId !== 'string' ||
+    typeof raw.storageMode !== 'string' ||
+    !OSINT_STORAGE_MODES_SET.has(raw.storageMode) ||
+    typeof raw.repositoryAvailable !== 'boolean' ||
+    typeof raw.is_synthetic !== 'boolean' ||
+    typeof raw.liveEnabled !== 'boolean' ||
+    typeof raw.liveProbeSupported !== 'boolean' ||
+    typeof raw.checkedAt !== 'string' ||
+    !isValidUtcIso(raw.checkedAt)
+  ) {
+    throw new ApiError('Cabeçalho de estado OSINT preview inválido.', 502, {
+      code: 'INVALID_ENVELOPE',
+    });
+  }
+
+  const providers: OsintProviderStatusItem[] = raw.providers.map((entry) => {
+    if (!isPlainRecord(entry)) {
+      throw new ApiError('Provedor OSINT inválido.', 502, { code: 'INVALID_ENVELOPE' });
+    }
+    if (
+      typeof entry.provider_id !== 'string' ||
+      !OSINT_PROVIDERS_SET.has(entry.provider_id) ||
+      typeof entry.label !== 'string' ||
+      !entry.label.trim() ||
+      typeof entry.source_id !== 'string' ||
+      !entry.source_id.trim() ||
+      typeof entry.mode !== 'string' ||
+      !OSINT_MODES_SET.has(entry.mode) ||
+      typeof entry.health !== 'string' ||
+      !OSINT_HEALTH_SET.has(entry.health) ||
+      typeof entry.is_synthetic !== 'boolean' ||
+      typeof entry.storage_mode !== 'string' ||
+      !OSINT_STORAGE_MODES_SET.has(entry.storage_mode) ||
+      typeof entry.live_enabled !== 'boolean' ||
+      typeof entry.live_probe_verified !== 'boolean' ||
+      typeof entry.requires_user_agent !== 'boolean' ||
+      typeof entry.user_agent_configured !== 'boolean' ||
+      typeof entry.timeout_ms !== 'number' ||
+      !Number.isFinite(entry.timeout_ms) ||
+      typeof entry.rate_limit_min_interval_ms !== 'number' ||
+      !Number.isFinite(entry.rate_limit_min_interval_ms) ||
+      typeof entry.endpoint_valid !== 'boolean'
+    ) {
+      throw new ApiError('Campos obrigatórios inválidos no provedor OSINT.', 502, {
+        code: 'INVALID_ENVELOPE',
+      });
+    }
+
+    // Strict fail-closed consistency: never allow LIGADO when disabled, synthetic, or unprobed
+    if (
+      entry.health === 'LIGADO' &&
+      (!entry.live_enabled || !entry.live_probe_verified || entry.is_synthetic || entry.mode !== 'live')
+    ) {
+      throw new ApiError('Estado LIGADO inconsistente com configuração ou sonda OSINT.', 502, {
+        code: 'INVALID_ENVELOPE',
+      });
+    }
+    if (entry.storage_mode === 'in-memory-preview' && !entry.is_synthetic) {
+      throw new ApiError('Preview em memória sem marcação is_synthetic=true.', 502, {
+        code: 'INVALID_ENVELOPE',
+      });
+    }
+
+    const endpointUrl =
+      entry.endpoint_url === null || entry.endpoint_url === undefined
+        ? null
+        : typeof entry.endpoint_url === 'string' && entry.endpoint_url.startsWith('https://')
+          ? entry.endpoint_url
+          : null;
+
+    return {
+      provider_id: entry.provider_id as OsintProviderId,
+      label: entry.label.trim(),
+      source_id: entry.source_id.trim(),
+      mode: entry.mode as OsintProviderMode,
+      health: entry.health as OsintProviderHealth,
+      error_code: validateOsintErrorCode(entry.error_code),
+      is_synthetic: entry.is_synthetic,
+      storage_mode: entry.storage_mode as OsintPreviewStorageMode,
+      live_enabled: entry.live_enabled,
+      live_probe_verified: entry.live_probe_verified,
+      requires_user_agent: entry.requires_user_agent,
+      user_agent_configured: entry.user_agent_configured,
+      timeout_ms: entry.timeout_ms,
+      rate_limit_min_interval_ms: entry.rate_limit_min_interval_ms,
+      circuit_breaker_state:
+        typeof entry.circuit_breaker_state === 'string' ? entry.circuit_breaker_state : null,
+      cache_entries:
+        typeof entry.cache_entries === 'number' && Number.isFinite(entry.cache_entries)
+          ? entry.cache_entries
+          : null,
+      last_probe_at_utc:
+        typeof entry.last_probe_at_utc === 'string' && isValidUtcIso(entry.last_probe_at_utc)
+          ? entry.last_probe_at_utc
+          : null,
+      endpoint_url: endpointUrl,
+      endpoint_valid: entry.endpoint_valid,
+      provenance: validateOsintProvenance(entry.provenance),
+    };
+  });
+
+  return {
+    contractVersion: raw.contractVersion,
+    requestId: raw.requestId,
+    storageMode: raw.storageMode as OsintPreviewStorageMode,
+    repositoryAvailable: raw.repositoryAvailable,
+    is_synthetic: raw.is_synthetic,
+    liveEnabled: raw.liveEnabled,
+    liveProbeSupported: raw.liveProbeSupported,
+    checkedAt: raw.checkedAt,
+    providers,
+  };
+}
+
+export function validateOsintPreviewQueryResponse(raw: unknown): OsintPreviewQueryResponse {
+  if (!isPlainRecord(raw)) {
+    throw new ApiError('Resposta de consulta OSINT preview inválida.', 502, {
+      code: 'INVALID_ENVELOPE',
+    });
+  }
+  if (
+    typeof raw.contractVersion !== 'string' ||
+    typeof raw.requestId !== 'string' ||
+    typeof raw.provider_id !== 'string' ||
+    !OSINT_PROVIDERS_SET.has(raw.provider_id) ||
+    typeof raw.source_id !== 'string' ||
+    !raw.source_id.trim() ||
+    typeof raw.correlation_id !== 'string' ||
+    !raw.correlation_id.trim() ||
+    typeof raw.mode !== 'string' ||
+    !OSINT_MODES_SET.has(raw.mode) ||
+    typeof raw.health !== 'string' ||
+    !OSINT_HEALTH_SET.has(raw.health) ||
+    typeof raw.is_synthetic !== 'boolean' ||
+    typeof raw.storageMode !== 'string' ||
+    !OSINT_STORAGE_MODES_SET.has(raw.storageMode) ||
+    typeof raw.query_hash !== 'string' ||
+    !raw.query_hash.trim() ||
+    typeof raw.limit !== 'number' ||
+    !Number.isInteger(raw.limit) ||
+    typeof raw.timeout_ms !== 'number' ||
+    !Number.isFinite(raw.timeout_ms) ||
+    typeof raw.checkedAt !== 'string' ||
+    !isValidUtcIso(raw.checkedAt)
+  ) {
+    throw new ApiError('Envelope OSINT preview incompleto ou inválido.', 502, {
+      code: 'INVALID_ENVELOPE',
+    });
+  }
+
+  const provenance = validateOsintProvenance(raw.provenance);
+  if (
+    raw.health === 'LIGADO' &&
+    (raw.mode !== 'live' || raw.is_synthetic || !provenance.live_probe_verified)
+  ) {
+    throw new ApiError('Consulta OSINT LIGADO sem evidência de sonda verificada.', 502, {
+      code: 'INVALID_ENVELOPE',
+    });
+  }
+
+  let payload: OsintPreviewQueryResponse['payload'] = null;
+  if (raw.payload !== null && raw.payload !== undefined) {
+    if (isPlainRecord(raw.payload)) {
+      payload = raw.payload;
+    } else if (Array.isArray(raw.payload) && raw.payload.every(isPlainRecord)) {
+      payload = raw.payload;
+    } else {
+      throw new ApiError('Payload OSINT preview inválido.', 502, { code: 'INVALID_ENVELOPE' });
+    }
+  }
+
+  return {
+    contractVersion: raw.contractVersion,
+    requestId: raw.requestId,
+    provider_id: raw.provider_id as OsintProviderId,
+    source_id: raw.source_id.trim(),
+    correlation_id: raw.correlation_id.trim(),
+    mode: raw.mode as OsintProviderMode,
+    health: raw.health as OsintProviderHealth,
+    error_code: validateOsintErrorCode(raw.error_code),
+    is_synthetic: raw.is_synthetic,
+    storageMode: raw.storageMode as OsintPreviewStorageMode,
+    payload,
+    query_hash: raw.query_hash.trim(),
+    limit: raw.limit,
+    timeout_ms: raw.timeout_ms,
+    checkedAt: raw.checkedAt,
+    provenance,
+  };
+}
+
+export function validateOsintPreviewTriageResponse(raw: unknown): OsintPreviewTriageResponse {
+  if (!isPlainRecord(raw) || !Array.isArray(raw.items)) {
+    throw new ApiError('Resposta de triagem preview inválida.', 502, {
+      code: 'INVALID_ENVELOPE',
+    });
+  }
+  if (
+    typeof raw.contractVersion !== 'string' ||
+    typeof raw.requestId !== 'string' ||
+    typeof raw.storageMode !== 'string' ||
+    !OSINT_STORAGE_MODES_SET.has(raw.storageMode) ||
+    typeof raw.repositoryAvailable !== 'boolean' ||
+    typeof raw.is_synthetic !== 'boolean' ||
+    typeof raw.total !== 'number' ||
+    !Number.isInteger(raw.total) ||
+    raw.total < 0 ||
+    typeof raw.actionsEnabled !== 'boolean' ||
+    typeof raw.actionsDisabledReason !== 'string' ||
+    typeof raw.checkedAt !== 'string' ||
+    !isValidUtcIso(raw.checkedAt)
+  ) {
+    throw new ApiError('Campos obrigatórios inválidos na resposta de triagem preview.', 502, {
+      code: 'INVALID_ENVELOPE',
+    });
+  }
+
+  const items = raw.items.filter(isPlainRecord);
+  return {
+    contractVersion: raw.contractVersion,
+    requestId: raw.requestId,
+    storageMode: raw.storageMode as OsintPreviewStorageMode,
+    repositoryAvailable: raw.repositoryAvailable,
+    is_synthetic: raw.is_synthetic,
+    error_code: validateOsintErrorCode(raw.error_code),
+    items,
+    total: raw.total,
+    actionsEnabled: raw.actionsEnabled,
+    actionsDisabledReason: raw.actionsDisabledReason,
+    checkedAt: raw.checkedAt,
+  };
+}
+
+export function validateDossierPreviewListResponse(raw: unknown): DossierPreviewListResponse {
+  if (!isPlainRecord(raw) || !Array.isArray(raw.items)) {
+    throw new ApiError('Resposta de dossiers preview inválida.', 502, {
+      code: 'INVALID_ENVELOPE',
+    });
+  }
+  if (
+    typeof raw.contractVersion !== 'string' ||
+    typeof raw.requestId !== 'string' ||
+    typeof raw.storageMode !== 'string' ||
+    !OSINT_STORAGE_MODES_SET.has(raw.storageMode) ||
+    typeof raw.repositoryAvailable !== 'boolean' ||
+    typeof raw.is_synthetic !== 'boolean' ||
+    typeof raw.clearanceCeiling !== 'string' ||
+    typeof raw.actionsEnabled !== 'boolean' ||
+    typeof raw.actionsDisabledReason !== 'string' ||
+    typeof raw.total !== 'number' ||
+    !Number.isInteger(raw.total) ||
+    raw.total < 0 ||
+    typeof raw.checkedAt !== 'string' ||
+    !isValidUtcIso(raw.checkedAt)
+  ) {
+    throw new ApiError('Cabeçalho de dossiers preview inválido.', 502, {
+      code: 'INVALID_ENVELOPE',
+    });
+  }
+  if (raw.storageMode === 'in-memory-preview' && !raw.is_synthetic) {
+    throw new ApiError('Dossiers em memória sem marcação is_synthetic=true.', 502, {
+      code: 'INVALID_ENVELOPE',
+    });
+  }
+  const items = raw.items.filter(isPlainRecord) as unknown as DossierWorkspaceRecord[];
+  return {
+    contractVersion: raw.contractVersion,
+    requestId: raw.requestId,
+    storageMode: raw.storageMode as OsintPreviewStorageMode,
+    repositoryAvailable: raw.repositoryAvailable,
+    is_synthetic: raw.is_synthetic,
+    error_code: validateOsintErrorCode(raw.error_code),
+    clearanceCeiling: raw.clearanceCeiling,
+    clearanceLockedReason:
+      typeof raw.clearanceLockedReason === 'string' ? raw.clearanceLockedReason : null,
+    actionsEnabled: raw.actionsEnabled,
+    actionsDisabledReason: raw.actionsDisabledReason,
+    items,
+    total: raw.total,
+    checkedAt: raw.checkedAt,
+  };
+}
+
 async function requestJson<T>(
   path: string,
   init?: RequestInit & { timeoutMs?: number },
@@ -391,6 +782,37 @@ export const apiClient = {
       },
     );
     return validateConnectorEnvelope(raw);
+  },
+
+  getOsintPreviewStatus: async (timeoutMs = 8000): Promise<OsintPreviewStatusResponse> => {
+    const raw = await requestJson<unknown>('/api/preview/osint/status', { timeoutMs });
+    return validateOsintPreviewStatusResponse(raw);
+  },
+
+  queryOsintPreview: async (
+    providerId: OsintProviderId,
+    payload: OsintPreviewQueryRequest,
+    timeoutMs = 8000,
+  ): Promise<OsintPreviewQueryResponse> => {
+    const raw = await requestJson<unknown>(
+      `/api/preview/osint/${encodeURIComponent(providerId)}/query`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        timeoutMs,
+      },
+    );
+    return validateOsintPreviewQueryResponse(raw);
+  },
+
+  getOsintPreviewTriage: async (timeoutMs = 8000): Promise<OsintPreviewTriageResponse> => {
+    const raw = await requestJson<unknown>('/api/preview/triage', { timeoutMs });
+    return validateOsintPreviewTriageResponse(raw);
+  },
+
+  getDossiersPreview: async (timeoutMs = 8000): Promise<DossierPreviewListResponse> => {
+    const raw = await requestJson<unknown>('/api/preview/dossiers', { timeoutMs });
+    return validateDossierPreviewListResponse(raw);
   },
 };
 

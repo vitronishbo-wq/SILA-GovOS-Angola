@@ -257,3 +257,200 @@ export interface ConnectorQueryRequest {
   correlation_id?: string;
 }
 
+export type OsintProviderId =
+  | 'osm_nominatim'
+  | 'rdap_network'
+  | 'gdelt_events'
+  | 'gleif_entities';
+
+export type OsintProviderMode = 'disabled' | 'simulated' | 'live';
+
+export type OsintProviderHealth = 'INDISPONIVEL' | 'OK' | 'ERRO' | 'LIGADO';
+
+export type OsintPreviewStorageMode = 'in-memory-preview' | 'unavailable';
+
+export interface OsintPreviewProvenance {
+  provider_id: OsintProviderId;
+  source_id: string;
+  storage_mode: OsintPreviewStorageMode;
+  endpoint_url: string | null;
+  endpoint_valid: boolean;
+  endpoint_hash: string | null;
+  checked_at_utc: string;
+  last_probe_at_utc: string | null;
+  live_probe_verified: boolean;
+  is_synthetic: boolean;
+}
+
+export interface OsintProviderStatusItem {
+  provider_id: OsintProviderId;
+  label: string;
+  source_id: string;
+  mode: OsintProviderMode;
+  health: OsintProviderHealth;
+  error_code: string | null;
+  is_synthetic: boolean;
+  storage_mode: OsintPreviewStorageMode;
+  live_enabled: boolean;
+  live_probe_verified: boolean;
+  requires_user_agent: boolean;
+  user_agent_configured: boolean;
+  timeout_ms: number;
+  rate_limit_min_interval_ms: number;
+  circuit_breaker_state: string | null;
+  cache_entries: number | null;
+  last_probe_at_utc: string | null;
+  endpoint_url: string | null;
+  endpoint_valid: boolean;
+  provenance: OsintPreviewProvenance;
+}
+
+export interface OsintPreviewStatusResponse {
+  contractVersion: string;
+  requestId: string;
+  storageMode: OsintPreviewStorageMode;
+  repositoryAvailable: boolean;
+  is_synthetic: boolean;
+  liveEnabled: boolean;
+  liveProbeSupported: boolean;
+  checkedAt: string;
+  providers: OsintProviderStatusItem[];
+}
+
+export interface OsintPreviewQueryRequest {
+  query: string;
+  limit?: number;
+  correlation_id?: string;
+}
+
+export interface OsintPreviewQueryResponse {
+  contractVersion: string;
+  requestId: string;
+  provider_id: OsintProviderId;
+  source_id: string;
+  correlation_id: string;
+  mode: OsintProviderMode;
+  health: OsintProviderHealth;
+  error_code: string | null;
+  is_synthetic: boolean;
+  storageMode: OsintPreviewStorageMode;
+  payload: Record<string, unknown> | Array<Record<string, unknown>> | null;
+  query_hash: string;
+  limit: number;
+  timeout_ms: number;
+  checkedAt: string;
+  provenance: OsintPreviewProvenance;
+}
+
+export interface OsintPreviewTriageResponse {
+  contractVersion: string;
+  requestId: string;
+  storageMode: OsintPreviewStorageMode;
+  repositoryAvailable: boolean;
+  is_synthetic: boolean;
+  error_code: string | null;
+  items: Array<Record<string, unknown>>;
+  total: number;
+  actionsEnabled: boolean;
+  actionsDisabledReason: string;
+  checkedAt: string;
+}
+
+export type DossierEvidenceBucket =
+  | 'FACT_CONFIRMED'
+  | 'METADATA'
+  | 'UNVERIFIED_CONTENT'
+  | 'SOURCE_UNAVAILABLE';
+
+export type DossierValidationState = 'VERIFIED' | 'UNVERIFIED' | 'UNAVAILABLE' | 'DISPUTED';
+
+export interface DossierArtifactItem {
+  artifact_id: string;
+  source: string;
+  type: string;
+  bucket: DossierEvidenceBucket;
+  classification_level: string;
+  provenance_date: string | null;
+  validation_state: DossierValidationState;
+  correlation_id: string;
+  is_synthetic: boolean;
+  summary: string;
+}
+
+export interface DossierGraphNodeItem {
+  node_id: string;
+  label: string;
+  node_type: string;
+  source: string;
+  classification_level: string;
+  provenance_date: string | null;
+  validation_state: DossierValidationState;
+  correlation_id: string;
+  is_synthetic: boolean;
+  artifact_ids: string[];
+}
+
+export interface DossierGraphEdgeItem {
+  edge_id: string;
+  source_node_id: string;
+  target_node_id: string;
+  relation_type: string;
+  explicit_basis: string;
+  evidence_artifact_id: string;
+  source: string;
+  classification_level: string;
+  validation_state: DossierValidationState;
+  is_synthetic: boolean;
+}
+
+export interface DossierTimelineEventItem {
+  event_id: string;
+  node_id: string | null;
+  artifact_id: string;
+  occurred_at_utc: string | null;
+  label: string;
+  source: string;
+  bucket: DossierEvidenceBucket;
+  classification_level: string;
+  validation_state: DossierValidationState;
+  correlation_id: string;
+  is_synthetic: boolean;
+}
+
+export interface DossierWorkspaceRecord {
+  dossier_id: string;
+  title: string;
+  classification_level: string;
+  validation_state: DossierValidationState;
+  correlation_id: string;
+  is_synthetic: boolean;
+  clearance_ceiling: string;
+  clearance_locked_reason: string | null;
+  withheld_classified_items: number;
+  buckets: Record<DossierEvidenceBucket, DossierArtifactItem[]>;
+  artifacts: DossierArtifactItem[];
+  graph: {
+    nodes: DossierGraphNodeItem[];
+    edges: DossierGraphEdgeItem[];
+  };
+  timeline: DossierTimelineEventItem[];
+}
+
+export interface DossierPreviewListResponse {
+  contractVersion: string;
+  requestId: string;
+  storageMode: OsintPreviewStorageMode;
+  repositoryAvailable: boolean;
+  is_synthetic: boolean;
+  error_code: string | null;
+  clearanceCeiling: string;
+  clearanceLockedReason: string | null;
+  actionsEnabled: boolean;
+  actionsDisabledReason: string;
+  items: DossierWorkspaceRecord[];
+  total: number;
+  checkedAt: string;
+}
+
+
+

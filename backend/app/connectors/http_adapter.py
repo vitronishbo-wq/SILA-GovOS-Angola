@@ -41,9 +41,31 @@ class EndpointValidationResult:
 DEFAULT_PROBE_TTL_SECONDS: Final[float] = 300.0
 MIN_PROBE_TTL_SECONDS: Final[float] = 1.0
 MAX_PROBE_TTL_SECONDS: Final[float] = 3600.0
+MAX_RESPONSE_BYTES: Final[int] = 2 * 1024 * 1024
 _CONNECTIVITY_INVALIDATING_ERRORS: Final[frozenset[str]] = frozenset(
     {"TIMEOUT", "CONNECTION_ERROR", "HTTP_502", "HTTP_503", "HTTP_504"}
 )
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Fail-closed redirect blocker to prevent SSRF via HTTP 3xx Location headers."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            "Redireccionamento HTTP bloqueado por política de segurança.",
+            headers,
+            fp,
+        )
 
 
 def _is_blocked_ip(host: str) -> bool:
@@ -51,6 +73,8 @@ def _is_blocked_ip(host: str) -> bool:
         ip = ipaddress.ip_address(host)
     except ValueError:
         return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
     return (
         ip.is_private
         or ip.is_loopback
@@ -103,10 +127,14 @@ def _stdlib_get_transport(
     timeout_seconds: float,
 ) -> tuple[int, dict[str, Any] | list[dict[str, Any]] | None]:
     req = urllib.request.Request(url, headers=headers, method="GET")
+    opener = urllib.request.build_opener(_NoRedirectHandler())
     try:
-        with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+        with opener.open(req, timeout=timeout_seconds) as resp:
             status = int(resp.getcode())
-            raw_body = resp.read().decode("utf-8", errors="replace").strip()
+            raw_bytes = resp.read(MAX_RESPONSE_BYTES + 1)
+            if len(raw_bytes) > MAX_RESPONSE_BYTES:
+                raise ConnectorError("INVALID_UPSTREAM_PAYLOAD", "Resposta excede o limite de segurança.")
+            raw_body = raw_bytes.decode("utf-8", errors="replace").strip()
             if not raw_body:
                 return status, None
             parsed = json.loads(raw_body)

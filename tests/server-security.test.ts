@@ -380,6 +380,14 @@ test('Phase 3 vertical slice: fail-closed persistence, core.v1 contract, metadat
       data: unknown[];
     };
     assert.equal(activeList.data.length, 1);
+
+    // 8. Archived record cannot be mutated (immutability parity with FastAPI backend)
+    const mutateArchived = await fetch(`${baseUrl}/api/metadata/${recA.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: analystCookie },
+      body: JSON.stringify({ provenance: 'Tentativa após arquivo' }),
+    });
+    assert.equal(mutateArchived.status, 400);
   } finally {
     await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
   }

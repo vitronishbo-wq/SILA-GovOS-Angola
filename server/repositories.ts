@@ -639,6 +639,9 @@ export class MemoryCoreRepository implements CoreRepository {
   public updateMetadata(id: string, input: Partial<MetadataInput>, actor: string): MetadataRecord | null {
     const existing = this.records.get(id);
     if (!existing) return null;
+    if (existing.archived) {
+      throw new DomainValidationError('Registo arquivado é imutável.');
+    }
     const attributes = input.attributes !== undefined ? { ...input.attributes } : { ...existing.attributes };
     assertNoPiiAttributes(attributes);
     const now = new Date().toISOString();

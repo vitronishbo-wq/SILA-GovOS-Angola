@@ -291,14 +291,26 @@ class SqlAlchemyDraftClearanceProvider:
         max_rank: int | None = None
         grants: list[CompartmentGrant] = []
         valid_inactive_rows = 0
-        integrity_rejected_rows = 0
+        structural_integrity_errors = 0
+        policy_rejected_rows = 0
         now_utc = _coerce_utc(self._clock()) or datetime.now(timezone.utc)
         norm_user = str(user_uuid).strip().lower()
 
         for row in rows:
+            # Defensively isolate rows by user_id when present (e.g. direct calls or faulty joins).
+            if "user_id" in row:
+                raw_row_user = row.get("user_id")
+                try:
+                    row_user_uuid = uuid.UUID(str(raw_row_user).strip())
+                except (ValueError, TypeError):
+                    structural_integrity_errors += 1
+                    continue
+                if str(row_user_uuid).strip().lower() != norm_user:
+                    continue
+
             row_rank = parse_clearance_rank(row.get("clearance_rank"))
             if row_rank is None:
-                integrity_rejected_rows += 1
+                structural_integrity_errors += 1
                 continue
 
             granted_raw = row.get("granted_at_utc")
@@ -307,15 +319,15 @@ class SqlAlchemyDraftClearanceProvider:
 
             granted_dt = _coerce_utc(granted_raw)
             if granted_dt is None:
-                integrity_rejected_rows += 1
+                structural_integrity_errors += 1
                 continue
 
             # Fail-closed: non-null malformed/naive expiry or revocation timestamps
-            # must reject the row instead of silently becoming None (unbounded).
+            # taint the subject's clearance state and must deny authorization.
             if expires_raw is not None:
                 expires_dt = _coerce_utc(expires_raw)
                 if expires_dt is None or expires_dt <= granted_dt:
-                    integrity_rejected_rows += 1
+                    structural_integrity_errors += 1
                     continue
             else:
                 expires_dt = None
@@ -323,7 +335,7 @@ class SqlAlchemyDraftClearanceProvider:
             if revoked_raw is not None:
                 revoked_dt = _coerce_utc(revoked_raw)
                 if revoked_dt is None or revoked_dt < granted_dt:
-                    integrity_rejected_rows += 1
+                    structural_integrity_errors += 1
                     continue
             else:
                 revoked_dt = None
@@ -333,11 +345,11 @@ class SqlAlchemyDraftClearanceProvider:
             norm_comp: str | None = None
             if raw_comp is not None:
                 if not isinstance(raw_comp, str):
-                    integrity_rejected_rows += 1
+                    structural_integrity_errors += 1
                     continue
                 cleaned_comp = raw_comp.strip().upper()
                 if not COMPARTMENT_CODE_RE.match(cleaned_comp):
-                    integrity_rejected_rows += 1
+                    structural_integrity_errors += 1
                     continue
                 norm_comp = cleaned_comp
 
@@ -348,27 +360,37 @@ class SqlAlchemyDraftClearanceProvider:
                 and len(reason_raw.strip()) >= MIN_BREAK_GLASS_REASON_LEN
             )
             if not reason_ok:
-                integrity_rejected_rows += 1
+                structural_integrity_errors += 1
                 continue
 
-            # Draft 0004 CHECK: granted_by_user_id NOT NULL, distinct from user_id, and active user.
+            # Draft 0004 CHECK: granted_by_user_id NOT NULL.
             grantor_raw = row.get("granted_by_user_id")
             norm_grantor = (
                 str(grantor_raw).strip().lower()
                 if grantor_raw is not None and str(grantor_raw).strip()
                 else None
             )
-            if norm_grantor is None or norm_grantor == norm_user:
-                integrity_rejected_rows += 1
+            if norm_grantor is None:
+                structural_integrity_errors += 1
+                continue
+
+            raw_bg = row.get("is_break_glass")
+            if not isinstance(raw_bg, bool):
+                structural_integrity_errors += 1
+                continue
+            is_bg = raw_bg
+
+            # Policy-disqualified (structurally well-formed) rows never grant rank or compartment.
+            if norm_grantor == norm_user:
+                policy_rejected_rows += 1
                 continue
 
             if row.get("grantor_active") is not True:
-                integrity_rejected_rows += 1
+                policy_rejected_rows += 1
                 continue
 
-            is_bg = bool(row.get("is_break_glass"))
             if is_bg and (expires_dt is None or norm_grantor not in self._allowed_grantors):
-                integrity_rejected_rows += 1
+                policy_rejected_rows += 1
                 continue
 
             if norm_comp is not None:
@@ -396,9 +418,17 @@ class SqlAlchemyDraftClearanceProvider:
             else:
                 valid_inactive_rows += 1
 
+        # Never grant authorization by silently discarding relevant structural integrity failures.
+        if structural_integrity_errors > 0:
+            return ClearanceLoadResult(
+                status=ClearanceProviderStatus.UNAVAILABLE,
+                compartments=(),
+                reason_code="CLEARANCE_INTEGRITY_ERROR",
+            )
+
         if max_rank is None:
-            # Never mask structurally corrupt / integrity-violating rows as NOT_FOUND.
-            if valid_inactive_rows == 0 and integrity_rejected_rows > 0:
+            # Never mask policy-invalid-only rows as NOT_FOUND.
+            if valid_inactive_rows == 0 and policy_rejected_rows > 0:
                 return ClearanceLoadResult(
                     status=ClearanceProviderStatus.UNAVAILABLE,
                     compartments=tuple(grants),

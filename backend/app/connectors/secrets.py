@@ -65,7 +65,7 @@ def resolve_secret_ref(
                 value=None,
                 reason="VAULT_ERROR",
             )
-        if not isinstance(secret, str) or not secret:
+        if not isinstance(secret, str) or not secret.strip():
             return SecretResolution(
                 configured=True,
                 resolved=False,

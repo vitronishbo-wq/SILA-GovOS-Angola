@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Lock, RefreshCw, ShieldAlert } from 'lucide-react';
+import { ChevronDown, ChevronRight, Lock, RefreshCw, ShieldAlert } from 'lucide-react';
 import { apiClient, ApiError } from '../api/client';
 import {
   CONNECTOR_STATUS_DESCRIPTIONS,
@@ -8,11 +8,18 @@ import {
   sanitizeValidationMessage,
 } from '../api/connectorErrors';
 import { useAccessControl } from './AccessControl';
+import { DossiersWorkspacePanel } from './DossiersWorkspacePanel';
 import type {
   ConnectorDomain,
   ConnectorEnvelope,
   ConnectorStatus,
   ConnectorStatusItem,
+  OsintPreviewQueryResponse,
+  OsintPreviewStatusResponse,
+  OsintPreviewTriageResponse,
+  OsintProviderHealth,
+  OsintProviderId,
+  OsintProviderMode,
 } from '../types/sinse';
 
 const CONNECTOR_LABELS: Record<ConnectorDomain, string> = {
@@ -154,6 +161,42 @@ function statusTextClass(status: ConnectorStatus): string {
   }
 }
 
+const OSINT_PROVIDER_ORDER: OsintProviderId[] = [
+  'osm_nominatim',
+  'rdap_network',
+  'gdelt_events',
+  'gleif_entities',
+];
+
+const OSINT_MODE_LABELS: Record<OsintProviderMode, string> = {
+  disabled: 'DESACTIVADO',
+  simulated: 'SIMULADO',
+  live: 'LIVE',
+};
+
+function osintModeClass(mode: OsintProviderMode): string {
+  switch (mode) {
+    case 'live':
+      return 'border-emerald-800/70 text-emerald-300 bg-emerald-950/30';
+    case 'simulated':
+      return 'border-[#c9a24b]/40 text-[#e0bd6d] bg-[#c9a24b]/10';
+    case 'disabled':
+      return 'border-zinc-700 text-zinc-400 bg-zinc-900/60';
+  }
+}
+
+function osintHealthClass(health: OsintProviderHealth): string {
+  switch (health) {
+    case 'LIGADO':
+    case 'OK':
+      return 'border-emerald-800/70 text-emerald-300 bg-emerald-950/30';
+    case 'INDISPONIVEL':
+      return 'border-zinc-700 text-zinc-400 bg-zinc-900/60';
+    case 'ERRO':
+      return 'border-red-900/70 text-red-300 bg-red-950/30';
+  }
+}
+
 export function ConnectorsPanel() {
   const { authenticated, hasPermission } = useAccessControl();
   const canExecute = authenticated && hasPermission('search:execute');
@@ -165,6 +208,24 @@ export function ConnectorsPanel() {
   const [domainStates, setDomainStates] = useState<Record<ConnectorDomain, DomainQueryState>>(
     () => createInitialStateMap(),
   );
+
+  // Additive collapsible OSINT Preview & Triage state (isolated from v1 domain connectors)
+  const [osintExpanded, setOsintExpanded] = useState(false);
+  const [provenanceExpanded, setProvenanceExpanded] = useState(false);
+  const [osintStatus, setOsintStatus] = useState<OsintPreviewStatusResponse | null>(null);
+  const [osintLoading, setOsintLoading] = useState(false);
+  const [osintError, setOsintError] = useState<NormalizedConnectorError | null>(null);
+  const [selectedOsintProvider, setSelectedOsintProvider] =
+    useState<OsintProviderId>('osm_nominatim');
+  const [osintQueryInput, setOsintQueryInput] = useState('');
+  const [osintQueryLoading, setOsintQueryLoading] = useState(false);
+  const [osintQueryError, setOsintQueryError] = useState<NormalizedConnectorError | null>(null);
+  const [osintLastQuery, setOsintLastQuery] = useState<OsintPreviewQueryResponse | null>(null);
+
+  const [triageState, setTriageState] = useState<OsintPreviewTriageResponse | null>(null);
+  const [triageLoading, setTriageLoading] = useState(false);
+  const [triageUnavailable, setTriageUnavailable] = useState<NormalizedConnectorError | null>(null);
+  const [triageError, setTriageError] = useState<NormalizedConnectorError | null>(null);
 
   const loadStatus = useCallback(async () => {
     if (!canExecute) return;
@@ -183,6 +244,75 @@ export function ConnectorsPanel() {
   useEffect(() => {
     void loadStatus();
   }, [loadStatus]);
+
+  const loadOsintPreview = useCallback(async () => {
+    if (!canExecute) return;
+    setOsintLoading(true);
+    setOsintError(null);
+    setTriageLoading(true);
+    setTriageUnavailable(null);
+    setTriageError(null);
+
+    const [statusResult, triageResult] = await Promise.allSettled([
+      apiClient.getOsintPreviewStatus(),
+      apiClient.getOsintPreviewTriage(),
+    ]);
+
+    if (statusResult.status === 'fulfilled') {
+      setOsintStatus(statusResult.value);
+    } else {
+      setOsintStatus(null);
+      setOsintError(normalizeConnectorError(statusResult.reason));
+    }
+    setOsintLoading(false);
+
+    if (triageResult.status === 'fulfilled') {
+      setTriageState(triageResult.value);
+    } else {
+      setTriageState(null);
+      const normalized = normalizeConnectorError(triageResult.reason);
+      if (normalized.httpStatus === 503 || normalized.code === 'PERSISTENCE_NOT_CONFIGURED') {
+        setTriageUnavailable(normalized);
+      } else {
+        setTriageError(normalized);
+      }
+    }
+    setTriageLoading(false);
+  }, [canExecute]);
+
+  useEffect(() => {
+    if (osintExpanded && !osintStatus && !osintLoading && !osintError) {
+      void loadOsintPreview();
+    }
+  }, [osintExpanded, osintStatus, osintLoading, osintError, loadOsintPreview]);
+
+  const handleOsintQuerySubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    const trimmed = osintQueryInput.trim();
+    if (!trimmed || trimmed.length > 120) {
+      setOsintQueryError({
+        code: 'VALIDATION_ERROR',
+        message: 'Introduza um termo de consulta entre 1 e 120 caracteres.',
+      });
+      return;
+    }
+    setOsintQueryLoading(true);
+    setOsintQueryError(null);
+    setOsintLastQuery(null);
+    try {
+      const response = await apiClient.queryOsintPreview(selectedOsintProvider, {
+        query: trimmed,
+        limit: 5,
+        correlation_id: generateCorrelationId(),
+      });
+      setOsintLastQuery(response);
+      setProvenanceExpanded(true);
+    } catch (err) {
+      setOsintQueryError(normalizeConnectorError(err));
+    } finally {
+      setOsintQueryLoading(false);
+    }
+  };
 
   const updateDomainState = useCallback(
     (domain: ConnectorDomain, patch: Partial<DomainQueryState>) => {
@@ -513,6 +643,381 @@ export function ConnectorsPanel() {
             </p>
           )
         )}
+
+        {/* Collapsible OSINT Providers & Triage Preview Section */}
+        <section
+          aria-label="Provedores OSINT e Triagem (Preview)"
+          className="mt-3 border border-[#23262c] rounded bg-[#101216] overflow-hidden"
+        >
+          <div className="flex items-center justify-between px-2 py-1.5 bg-[#14161a] border-b border-[#23262c]">
+            <button
+              type="button"
+              onClick={() => setOsintExpanded((prev) => !prev)}
+              aria-expanded={osintExpanded}
+              className="flex items-center gap-1.5 text-left font-mono text-[10px] text-zinc-200 hover:text-white cursor-pointer"
+            >
+              {osintExpanded ? (
+                <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" aria-hidden="true" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" aria-hidden="true" />
+              )}
+              <span>Provedores OSINT &amp; Triagem (Preview)</span>
+              <span className="text-zinc-500">({OSINT_PROVIDER_ORDER.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (!osintExpanded) setOsintExpanded(true);
+                void loadOsintPreview();
+              }}
+              disabled={osintLoading || triageLoading}
+              className="inline-flex items-center gap-1 text-[10px] text-zinc-400 hover:text-zinc-100 disabled:opacity-50 cursor-pointer"
+              title="Actualizar estado preview OSINT e triagem"
+            >
+              <RefreshCw
+                className={`w-3 h-3 ${osintLoading || triageLoading ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              <span>Actualizar</span>
+            </button>
+          </div>
+
+          {osintExpanded && (
+            <div className="p-2 space-y-2.5 text-[10px]">
+              {/* Server-enforced runtime & storage bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-[#1c1f24] font-mono">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-zinc-500">armazenamento:</span>
+                  <span
+                    className={`px-1.5 py-0.5 border rounded ${
+                      osintStatus?.storageMode === 'in-memory-preview'
+                        ? 'border-[#c9a24b]/40 text-[#e0bd6d] bg-[#c9a24b]/10'
+                        : 'border-zinc-700 text-zinc-400 bg-zinc-900/60'
+                    }`}
+                  >
+                    {osintStatus?.storageMode ?? (osintLoading ? 'A carregar…' : 'indisponível')}
+                  </span>
+                  {osintStatus?.is_synthetic && (
+                    <span className="px-1.5 py-0.5 border border-[#c9a24b]/40 bg-[#c9a24b]/10 text-[#e0bd6d] rounded">
+                      SINTÉTICO
+                    </span>
+                  )}
+                </div>
+                <span className="text-zinc-500">
+                  OSINT_LIVE_ENABLED:{' '}
+                  <span className="text-zinc-300">
+                    {osintStatus ? (osintStatus.liveEnabled ? 'true' : 'false') : '—'}
+                  </span>
+                </span>
+              </div>
+
+              {osintLoading && (
+                <p className="text-zinc-400 font-mono">A carregar estado dos provedores OSINT…</p>
+              )}
+
+              {osintError && (
+                <div
+                  role="alert"
+                  className="p-2 border border-red-900/60 bg-[#1a1314] rounded text-red-300 flex items-center gap-1.5"
+                >
+                  <ShieldAlert className="w-3.5 h-3.5 shrink-0 text-red-400" aria-hidden="true" />
+                  <span className="font-mono shrink-0">{osintError.code}</span>
+                  <span className="truncate">{osintError.message}</span>
+                </div>
+              )}
+
+              {!osintLoading && !osintError && osintStatus && osintStatus.providers.length === 0 && (
+                <p className="text-zinc-500 font-mono">Nenhum provedor OSINT devolvido pelo servidor.</p>
+              )}
+
+              {/* Provider table with strictly separated mode / health / synthetic badges */}
+              {!osintLoading && osintStatus && osintStatus.providers.length > 0 && (
+                <div className="border border-[#1c1f24] rounded overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead className="bg-[#14161a] text-zinc-500">
+                      <tr className="border-b border-[#1c1f24]">
+                        <th className="py-1 px-2 font-medium">Provedor</th>
+                        <th className="py-1 px-2 font-medium">Modo</th>
+                        <th className="py-1 px-2 font-medium">Saúde</th>
+                        <th className="py-1 px-2 font-medium">Proveniência</th>
+                        <th className="py-1 px-2 font-medium">error_code</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {osintStatus.providers.map((provider) => {
+                        const isSelected = selectedOsintProvider === provider.provider_id;
+                        return (
+                          <tr
+                            key={provider.provider_id}
+                            onClick={() => setSelectedOsintProvider(provider.provider_id)}
+                            className={`border-b border-[#1c1f24] last:border-b-0 cursor-pointer transition-colors ${
+                              isSelected ? 'bg-zinc-800/60' : 'hover:bg-zinc-800/30'
+                            }`}
+                          >
+                            <td className="py-1.5 px-2 font-mono text-zinc-100 whitespace-nowrap">
+                              {provider.provider_id}
+                            </td>
+                            <td className="py-1.5 px-2 whitespace-nowrap">
+                              <span
+                                className={`inline-block px-1.5 py-0.5 text-[9px] font-mono border rounded ${osintModeClass(provider.mode)}`}
+                              >
+                                {OSINT_MODE_LABELS[provider.mode]}
+                              </span>
+                            </td>
+                            <td className="py-1.5 px-2 whitespace-nowrap">
+                              <span
+                                className={`inline-block px-1.5 py-0.5 text-[9px] font-mono border rounded ${osintHealthClass(provider.health)}`}
+                              >
+                                {provider.health}
+                              </span>
+                            </td>
+                            <td className="py-1.5 px-2 whitespace-nowrap">
+                              <span
+                                className={`inline-block px-1.5 py-0.5 text-[9px] font-mono border rounded ${
+                                  provider.is_synthetic
+                                    ? 'border-[#c9a24b]/40 text-[#e0bd6d] bg-[#c9a24b]/10'
+                                    : 'border-zinc-700 text-zinc-400 bg-zinc-900/60'
+                                }`}
+                              >
+                                {provider.is_synthetic ? 'SINTÉTICO' : 'NÃO SINTÉTICO'}
+                              </span>
+                            </td>
+                            <td
+                              className="py-1.5 px-2 font-mono text-zinc-400 whitespace-nowrap"
+                              title={
+                                provider.error_code
+                                  ? getConnectorErrorMessage(provider.error_code)
+                                  : undefined
+                              }
+                            >
+                              {provider.error_code ?? '—'}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {/* Read-only OSINT preview query (fail-closed) */}
+              <form
+                onSubmit={(e) => void handleOsintQuerySubmit(e)}
+                className="flex flex-wrap items-center gap-1.5"
+              >
+                <span className="font-mono text-zinc-400">{selectedOsintProvider}:</span>
+                <input
+                  type="text"
+                  value={osintQueryInput}
+                  onChange={(e) => setOsintQueryInput(e.target.value)}
+                  placeholder="Termo de consulta preview…"
+                  aria-label="Termo de consulta OSINT preview"
+                  maxLength={120}
+                  className="flex-1 min-w-[140px] h-7 px-2 bg-[#0e0f12] border border-[#2c3038] focus:border-[#c9a24b]/70 focus:outline-none rounded text-zinc-100 placeholder:text-zinc-600 font-mono"
+                />
+                <button
+                  type="submit"
+                  disabled={osintQueryLoading}
+                  className="h-7 px-2.5 font-medium bg-zinc-800 border border-[#2c3038] text-zinc-100 hover:bg-zinc-700 disabled:opacity-50 rounded cursor-pointer whitespace-nowrap"
+                >
+                  {osintQueryLoading ? 'A verificar…' : 'Verificar consulta'}
+                </button>
+              </form>
+
+              {osintQueryError && (
+                <div
+                  role="alert"
+                  className="p-2 border border-red-900/60 bg-[#1a1314] rounded text-red-300 font-mono"
+                >
+                  {osintQueryError.code} — {osintQueryError.message}
+                </div>
+              )}
+
+              {osintLastQuery && (
+                <div className="p-2 border border-[#23262c] bg-[#0e0f12] rounded space-y-1 font-mono">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-zinc-300">{osintLastQuery.provider_id}</span>
+                    <span className={`px-1.5 py-0.5 text-[9px] border rounded ${osintModeClass(osintLastQuery.mode)}`}>
+                      {OSINT_MODE_LABELS[osintLastQuery.mode]}
+                    </span>
+                    <span className={`px-1.5 py-0.5 text-[9px] border rounded ${osintHealthClass(osintLastQuery.health)}`}>
+                      {osintLastQuery.health}
+                    </span>
+                    {osintLastQuery.is_synthetic && (
+                      <span className="px-1.5 py-0.5 text-[9px] border border-[#c9a24b]/40 text-[#e0bd6d] bg-[#c9a24b]/10 rounded">
+                        SINTÉTICO
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-zinc-400">
+                    {osintLastQuery.error_code
+                      ? `${osintLastQuery.error_code} — ${getConnectorErrorMessage(osintLastQuery.error_code)}`
+                      : 'Sem erro reportado.'}
+                  </p>
+                </div>
+              )}
+
+              {/* Collapsible Provenance Inspector */}
+              {(() => {
+                const selectedItem = osintStatus?.providers.find(
+                  (p) => p.provider_id === selectedOsintProvider,
+                );
+                const prov =
+                  osintLastQuery?.provider_id === selectedOsintProvider
+                    ? osintLastQuery.provenance
+                    : selectedItem?.provenance;
+
+                return (
+                  <div className="border border-[#1c1f24] rounded bg-[#0e0f12]">
+                    <button
+                      type="button"
+                      onClick={() => setProvenanceExpanded((prev) => !prev)}
+                      aria-expanded={provenanceExpanded}
+                      className="w-full flex items-center justify-between px-2 py-1.5 font-mono text-zinc-300 hover:text-white cursor-pointer"
+                    >
+                      <span className="flex items-center gap-1">
+                        {provenanceExpanded ? (
+                          <ChevronDown className="w-3 h-3 text-zinc-500" aria-hidden="true" />
+                        ) : (
+                          <ChevronRight className="w-3 h-3 text-zinc-500" aria-hidden="true" />
+                        )}
+                        <span>Inspector de proveniência ({selectedOsintProvider})</span>
+                      </span>
+                      <span className="text-zinc-500">
+                        {prov ? (prov.live_probe_verified ? 'sonda verificada' : 'sem sonda') : '—'}
+                      </span>
+                    </button>
+
+                    {provenanceExpanded && (
+                      <div className="px-2 pb-2 pt-1 border-t border-[#1c1f24] font-mono">
+                        {!prov ? (
+                          <p className="text-zinc-500">
+                            Sem dados de proveniência carregados para este provedor.
+                          </p>
+                        ) : (
+                          <div className="grid grid-cols-[130px_1fr] gap-y-0.5 text-zinc-400">
+                            <span className="text-zinc-500">source_id</span>
+                            <span className="text-zinc-200 break-all">{prov.source_id}</span>
+                            <span className="text-zinc-500">storage_mode</span>
+                            <span className="text-zinc-300">{prov.storage_mode}</span>
+                            <span className="text-zinc-500">endpoint_url</span>
+                            <span className="text-zinc-300 break-all">
+                              {prov.endpoint_url ?? 'rejeitado / inválido'}
+                            </span>
+                            <span className="text-zinc-500">endpoint_valid</span>
+                            <span className="text-zinc-300">
+                              {prov.endpoint_valid ? 'Sim' : 'Não'}
+                            </span>
+                            <span className="text-zinc-500">endpoint_hash</span>
+                            <span className="text-zinc-300">{prov.endpoint_hash ?? '—'}</span>
+                            <span className="text-zinc-500">live_probe_verified</span>
+                            <span className="text-zinc-300">
+                              {prov.live_probe_verified ? 'Sim' : 'Não (preview)'}
+                            </span>
+                            <span className="text-zinc-500">circuit_breaker</span>
+                            <span className="text-zinc-500">
+                              {selectedItem?.circuit_breaker_state ?? 'não verificado'}
+                            </span>
+                            <span className="text-zinc-500">cache_entries</span>
+                            <span className="text-zinc-500">
+                              {selectedItem?.cache_entries ?? 'não verificado'}
+                            </span>
+                            <span className="text-zinc-500">last_probe_at_utc</span>
+                            <span className="text-zinc-500">
+                              {prov.last_probe_at_utc ?? 'nunca sondado'}
+                            </span>
+                            <span className="text-zinc-500">checked_at_utc</span>
+                            <span className="text-zinc-300 tabular-nums">
+                              {prov.checked_at_utc}
+                            </span>
+                            {osintLastQuery?.provider_id === selectedOsintProvider && (
+                              <>
+                                <span className="text-zinc-500">query_hash</span>
+                                <span className="text-zinc-300">{osintLastQuery.query_hash}</span>
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* Triage / Quarantine Status (disabled persistent actions) */}
+              <div className="p-2 border border-[#1c1f24] rounded bg-[#0e0f12] space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 font-mono">
+                  <span className="text-zinc-200">
+                    Triagem / Quarentena ({triageState?.total ?? 0})
+                  </span>
+                  <span className="text-zinc-500">
+                    {triageLoading
+                      ? 'A carregar…'
+                      : triageUnavailable
+                        ? 'unavailable'
+                        : triageState?.storageMode ?? '—'}
+                  </span>
+                </div>
+
+                {triageUnavailable && (
+                  <div
+                    role="status"
+                    className="p-1.5 border border-[#c9a24b]/30 bg-[#1a160f] rounded text-[#e0bd6d] font-mono"
+                  >
+                    {triageUnavailable.code} — {triageUnavailable.message}
+                  </div>
+                )}
+
+                {triageError && (
+                  <div
+                    role="alert"
+                    className="p-1.5 border border-red-900/60 bg-[#1a1314] rounded text-red-300 font-mono"
+                  >
+                    {triageError.code} — {triageError.message}
+                  </div>
+                )}
+
+                {!triageLoading && !triageUnavailable && !triageError && triageState && triageState.items.length === 0 && (
+                  <p className="text-zinc-500">
+                    Fila vazia (sem ingestão externa activa nem itens sintéticos fabricados).
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  <button
+                    type="button"
+                    disabled
+                    title={
+                      triageState?.actionsDisabledReason ??
+                      'Acção bloqueada: sem persistência homologada nem validação ABAC.'
+                    }
+                    className="h-6 px-2 text-[10px] font-mono border border-[#2c3038] text-zinc-500 bg-zinc-900/60 rounded cursor-not-allowed opacity-60"
+                  >
+                    Promover
+                  </button>
+                  <button
+                    type="button"
+                    disabled
+                    title={
+                      triageState?.actionsDisabledReason ??
+                      'Acção bloqueada: sem persistência homologada nem validação ABAC.'
+                    }
+                    className="h-6 px-2 text-[10px] font-mono border border-[#2c3038] text-zinc-500 bg-zinc-900/60 rounded cursor-not-allowed opacity-60"
+                  >
+                    Descartar
+                  </button>
+                  <span className="text-[10px] text-zinc-500">
+                    {triageState?.actionsDisabledReason ??
+                      'Promoção e descarte desactivados (não-persistente / não-homologado).'}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Collapsible B1 Dossiers, Graph & Timeline Preview Section */}
+        <DossiersWorkspacePanel />
       </div>
     </div>
   );

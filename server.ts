@@ -31,6 +31,8 @@ import {
   type CrossLinkQuery,
   type MetadataInput,
 } from './server/repositories.js';
+import { registerOsintPreviewRoutes } from './server/connectorsPreview.js';
+import { registerDossierPreviewRoutes } from './server/dossiersPreview.js';
 
 const isProd = process.env.NODE_ENV === 'production';
 const PORT = Number(process.env.PORT) || 3000;
@@ -689,6 +691,12 @@ export function createApp(
       res.json(envelope(job));
     },
   );
+
+  // 16. Additive OSINT preview & triage routes (isolated from v1 /api/connectors/* contracts)
+  registerOsintPreviewRoutes(app, { store, repo });
+
+  // 17. Additive B1 Dossier, Graph & Timeline preview routes (fail-closed)
+  registerDossierPreviewRoutes(app, { store, repo });
 
   // Reject unknown API endpoints with JSON 404
   app.use('/api', (_req, res) => {

@@ -357,9 +357,9 @@ class PepIntegrationTests(unittest.TestCase):
                 ):
                     discovered.add((dec.func.attr.upper(), dec.args[0].value))
 
-        # Exact 1-to-1 coverage of all 27 FastAPI route registrations.
+        # Exact 1-to-1 coverage of all 32 FastAPI route registrations.
         self.assertEqual(discovered, set(ROUTE_ACCESS_MATRIX.keys()))
-        self.assertEqual(len(discovered), 27)
+        self.assertEqual(len(discovered), 32)
 
         # Public & auth routes explicitly declared (never inferred from missing clearance).
         explicit_non_pep = {
@@ -381,7 +381,15 @@ class PepIntegrationTests(unittest.TestCase):
             self.assertEqual(meta.required_permission, policy.required_permission)
             self.assertEqual(meta.clearance_rank, policy.clearance_rank)
             self.assertEqual(meta.required_compartments, policy.required_compartments)
-            if key[0] in {"POST", "PUT", "PATCH", "DELETE"} and key != ("POST", "/api/metadata/correlate") and key != ("POST", "/api/connectors/{domain}/query"):
+            if (
+                key[0] in {"POST", "PUT", "PATCH", "DELETE"}
+                and key
+                not in {
+                    ("POST", "/api/metadata/correlate"),
+                    ("POST", "/api/connectors/{domain}/query"),
+                    ("POST", "/api/connectors/osint/{provider_id}/query"),
+                }
+            ):
                 self.assertEqual(meta.audit_mode, "pre_and_post_atomic")
 
         # Administrative routes restricted strictly to roles carrying audit:read / access:read.

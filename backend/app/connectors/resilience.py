@@ -206,7 +206,7 @@ def execute_with_resilience(
                     error_code=None,
                     latency_ms=(perf_clock() - started) * 1000.0,
                 )
-            except BaseException as exc:
+            except Exception as exc:
                 if idempotent and attempt < allowed_retries and is_retryable_exception(exc):
                     delay = compute_backoff_seconds(
                         attempt,

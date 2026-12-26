@@ -187,7 +187,9 @@ class MemoryCoreRepository(CoreRepository):
             "sourceRef": payload.get("sourceRef", existing["sourceRef"]).strip(),
             "windowStart": payload.get("windowStart", existing["windowStart"]),
             "windowEnd": payload.get("windowEnd", existing["windowEnd"]),
-            "tags": payload.get("tags", existing["tags"]),
+            "tags": [t.strip() for t in (payload["tags"] or []) if isinstance(t, str) and t.strip()]
+            if "tags" in payload
+            else existing["tags"],
             "attributes": attributes,
             "version": existing["version"] + 1,
             "updatedBy": actor,
@@ -346,7 +348,7 @@ class SqlAlchemyCoreRepository(CoreRepository):
         if not include_archived:
             stmt = stmt.where(MetadataRecordModel.archived.is_(False))
         if entity_type:
-            stmt = stmt.where(MetadataRecordModel.entity_type == entity_type.strip())
+            stmt = stmt.where(MetadataRecordModel.entity_type == entity_type.strip().lower())
         stmt = stmt.order_by(MetadataRecordModel.updated_at.desc())
         return [self._serialize_record(row) for row in self._db.scalars(stmt)]
 
@@ -461,7 +463,9 @@ class SqlAlchemyCoreRepository(CoreRepository):
         if "windowEnd" in payload:
             row.window_end = _parse_dt(payload.get("windowEnd"))
         if "tags" in payload:
-            row.tags_json = json.dumps(payload["tags"])
+            row.tags_json = json.dumps(
+                [t.strip() for t in (payload["tags"] or []) if isinstance(t, str) and t.strip()]
+            )
         row.attributes_json = json.dumps(attributes)
         row.version += 1
         row.updated_by = actor

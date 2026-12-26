@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 import uuid
 from collections.abc import Callable, Mapping
@@ -254,7 +255,10 @@ def _normalize_envelope(
       - SIMULATED: preserves valid deterministic UTC generation timestamp when provided,
         falling back to `clock()` if missing/non-UTC.
     """
-    safe_latency = max(0.0, round(float(envelope.latency_ms), 3))
+    raw_env_latency = float(envelope.latency_ms) if isinstance(envelope.latency_ms, (int, float)) and not isinstance(envelope.latency_ms, bool) else 0.0
+    safe_latency = max(0.0, round(raw_env_latency, 3)) if math.isfinite(raw_env_latency) else 0.0
+    raw_call_latency = float(latency_ms) if isinstance(latency_ms, (int, float)) and not isinstance(latency_ms, bool) else 0.0
+    safe_call_latency = max(0.0, round(raw_call_latency, 3)) if math.isfinite(raw_call_latency) else 0.0
     received_at_utc = _safe_utc_now(clock)
     fetched_at_live = received_at_utc
     fetched_at_sim = envelope.fetched_at_utc if is_valid_utc_iso(envelope.fetched_at_utc) else received_at_utc
@@ -271,7 +275,7 @@ def _normalize_envelope(
             is_synthetic=False,
             payload=None,
             error_code="INVALID_CONTRACT_VERSION",
-            latency_ms=max(0.0, round(float(latency_ms), 3)),
+            latency_ms=safe_call_latency,
         )
 
     if mode == ConnectorMode.LIVE:
@@ -289,7 +293,7 @@ def _normalize_envelope(
                 is_synthetic=False,
                 payload=None,
                 error_code="MOCK_REJECTED_IN_LIVE_MODE",
-                latency_ms=max(0.0, round(float(latency_ms), 3)),
+                latency_ms=safe_call_latency,
             )
         if envelope.status in (ConnectorStatus.INDISPONIVEL, ConnectorStatus.ERRO):
             return ConnectorEnvelope(
@@ -374,6 +378,7 @@ def execute_connector_query(
     secret_provider: SecretProvider | None = None,
     clock: Callable[[], str] = utc_now_iso,
     perf_clock: Callable[[], float] = time.perf_counter,
+    audit_on_allow: bool = True,
 ) -> ConnectorEnvelope:
     """Validate, enforce ABAC/MAC PEP, execute, normalize, and fail-closed audit a connector query."""
     norm_domain = validate_connector_domain(domain)
@@ -400,7 +405,7 @@ def execute_connector_query(
             role_matrix=role_matrix,
             now_utc=now_utc if now_utc is not None else _safe_utc_now(clock),
             correlation_id=corr_id,
-            audit_on_allow=True,
+            audit_on_allow=audit_on_allow,
         )
     except PolicyAuditError as exc:
         raise AuditPersistenceError("Falha ao registar auditoria obrigatória.") from exc
@@ -446,7 +451,7 @@ def execute_connector_query(
                     latency_ms=(perf_clock() - started) * 1000.0,
                     clock=clock,
                 )
-            except BaseException:
+            except Exception:
                 envelope = ConnectorEnvelope(
                     status=ConnectorStatus.ERRO,
                     source_id=source_id,
@@ -481,7 +486,7 @@ def execute_connector_query(
                 latency_ms=(perf_clock() - started) * 1000.0,
                 clock=clock,
             )
-        except BaseException:
+        except Exception:
             envelope = ConnectorEnvelope(
                 status=ConnectorStatus.ERRO,
                 source_id=source_id,

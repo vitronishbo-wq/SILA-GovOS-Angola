@@ -157,7 +157,7 @@ def run_api_seed(records: list[dict[str, Any]], api_url: str) -> dict[str, int]:
 
     client = DemoApiClient(api_url)
     status, data = client.request("POST", "/api/auth/identify", {"identifier": identifier})
-    if status != 200 or not data.get("exists"):
+    if status != 200 or not data.get("accepted"):
         raise RuntimeError(f"Identificação falhou (HTTP {status}).")
 
     status, _ = client.request("POST", "/api/auth/login", {"identifier": identifier, "password": password})

@@ -40,6 +40,14 @@ export const CONNECTOR_ERROR_MESSAGES: Record<string, string> = {
   FORBIDDEN: 'Permissão insuficiente (requer search:execute).',
   VALIDATION_ERROR: 'Pedido de consulta inválido.',
   SERVICE_UNAVAILABLE: 'Serviço de conectores temporariamente indisponível.',
+  OSINT_LIVE_DISABLED: 'Fontes OSINT live desactivadas (OSINT_LIVE_ENABLED=false por omissão).',
+  OSINT_USER_AGENT_REQUIRED: 'Provedor Nominatim exige OSINT_USER_AGENT configurado no servidor.',
+  PREVIEW_NO_LIVE_PROBE: 'Runtime de preview sem adaptador externo nem sonda de conectividade verificada.',
+  INVALID_OSINT_PROVIDER: 'Provedor OSINT inválido ou não suportado.',
+  TRIAGE_MUTATION_DISABLED: 'Promoção e descarte persistentes desactivados neste ambiente de preview.',
+  PERSISTENCE_NOT_CONFIGURED: 'Persistência não configurada neste ambiente (fail-closed).',
+  DOSSIER_STORAGE_NOT_CONFIGURED: 'Armazenamento persistente de dossiers não configurado/homologado.',
+  CLEARANCE_PROVIDER_UNCONFIGURED: 'Provedor de clearance não homologado — conteúdo acima de PUBLICO retido.',
   UNKNOWN_ERROR: 'Falha inesperada ao processar a resposta do conector.',
 };
 
