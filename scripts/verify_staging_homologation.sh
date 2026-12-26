@@ -673,7 +673,7 @@ code="$(curl -sS --connect-timeout 3 --max-time 10 -b "${ANALYST_COOKIES}" -o "$
   -H "Content-Type: application/json" \
   -H "X-Requested-With: SINSE-Client" \
   -X POST "${API_URL}/api/metadata" \
-  -d "{\"recordKey\":\"${RECORD_KEY}\",\"entityType\":\"entidade\",\"entityRef\":\"ENT-HOMOLOG\",\"provenance\":\"homolog-staging\",\"sourceRef\":\"probe-001\",\"tags\":[\"sintetico\"],\"attributes\":{\"origem\":\"homolog\"}}")"
+  -d "{\"recordKey\":\"${RECORD_KEY}\",\"entityType\":\"processo\",\"entityRef\":\"ENT-HOMOLOG\",\"provenance\":\"homolog-staging\",\"sourceRef\":\"probe-001\",\"tags\":[\"sintetico\"],\"attributes\":{\"canal\":\"homolog\"}}")"
 expect_status "POST /api/metadata (criação sintética)" "201" "${code}"
 
 RECORD_ID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["data"]["id"])' "${TMP_DIR}/meta_create.json")"

@@ -402,7 +402,7 @@ code="$(curl -sS --connect-timeout 3 --max-time 10 -b "${COOKIES}" -o /dev/null 
   -H "Content-Type: application/json" \
   -H "X-Requested-With: SINSE-Client" \
   -X POST "${API_URL}/api/metadata" \
-  -d "{\"recordKey\":\"${BASELINE_KEY}\",\"entityType\":\"entidade\",\"entityRef\":\"ENT-BASE\",\"provenance\":\"rb-probe\",\"sourceRef\":\"baseline-1\"}")"
+  -d "{\"recordKey\":\"${BASELINE_KEY}\",\"entityType\":\"processo\",\"entityRef\":\"ENT-BASE\",\"provenance\":\"rb-probe\",\"sourceRef\":\"baseline-1\"}")"
 if [[ "${code}" != "201" ]]; then
   echo "FAIL: Baseline POST /api/metadata falhou (esperado 201, obtido ${code})" >&2
   exit 1
@@ -423,7 +423,7 @@ code="$(curl -sS --connect-timeout 3 --max-time 10 -b "${COOKIES}" -o "${TMP_DIR
   -H "Content-Type: application/json" \
   -H "X-Requested-With: SINSE-Client" \
   -X POST "${API_URL}/api/metadata" \
-  -d "{\"recordKey\":\"${PROBE_KEY_A}\",\"entityType\":\"entidade\",\"entityRef\":\"ENT-RB-A\",\"provenance\":\"rb-probe\",\"sourceRef\":\"revoke-test\"}")"
+  -d "{\"recordKey\":\"${PROBE_KEY_A}\",\"entityType\":\"processo\",\"entityRef\":\"ENT-RB-A\",\"provenance\":\"rb-probe\",\"sourceRef\":\"revoke-test\"}")"
 if [[ "${code}" != "503" ]]; then
   echo "FAIL: Fase A REVOKE — esperado HTTP 503, obtido HTTP ${code}" >&2
   exit 1
@@ -467,7 +467,7 @@ code="$(curl -sS --connect-timeout 3 --max-time 10 -b "${COOKIES}" -o "${TMP_DIR
   -H "Content-Type: application/json" \
   -H "X-Requested-With: SINSE-Client" \
   -X POST "${API_URL}/api/metadata" \
-  -d "{\"recordKey\":\"${PROBE_KEY_B}\",\"entityType\":\"entidade\",\"entityRef\":\"ENT-RB-B\",\"provenance\":\"rb-probe\",\"sourceRef\":\"commit-test\"}")"
+  -d "{\"recordKey\":\"${PROBE_KEY_B}\",\"entityType\":\"processo\",\"entityRef\":\"ENT-RB-B\",\"provenance\":\"rb-probe\",\"sourceRef\":\"commit-test\"}")"
 if [[ "${code}" != "503" ]]; then
   echo "FAIL: Fase B (POST /api/metadata commit rollback) — esperado HTTP 503, obtido HTTP ${code}" >&2
   exit 1
