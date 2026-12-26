@@ -339,6 +339,29 @@ test('Phase 3 vertical slice: fail-closed persistence, core.v1 contract, metadat
       ['created', 'updated'],
     );
 
+    const versionsRes = await fetch(`${baseUrl}/api/metadata/${recA.id}/versions`, {
+      headers: { Cookie: analystCookie },
+    });
+    assert.equal(versionsRes.status, 200);
+    const versionsBody = (await versionsRes.json()) as {
+      data: Array<{ version: number; changeType: string }>;
+      meta: { recordId: string; total: number };
+    };
+    assert.equal(versionsBody.meta.recordId, recA.id);
+    assert.equal(versionsBody.meta.total, 2);
+    assert.deepEqual(
+      versionsBody.data.map((h) => h.changeType),
+      ['created', 'updated'],
+    );
+
+    const patchA = await fetch(`${baseUrl}/api/metadata/${recA.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: analystCookie },
+      body: JSON.stringify({ provenance: 'Relatório Técnico Patch' }),
+    });
+    assert.equal(patchA.status, 200);
+    assert.equal(((await patchA.json()) as { data: { version: number } }).data.version, 3);
+
     // 5. Deterministic cross-link correlation returns completed TaskJob with explainable reasons
     const corrRes = await fetch(`${baseUrl}/api/cross-link/query`, {
       method: 'POST',
@@ -388,6 +411,12 @@ test('Phase 3 vertical slice: fail-closed persistence, core.v1 contract, metadat
       body: JSON.stringify({ provenance: 'Tentativa após arquivo' }),
     });
     assert.equal(mutateArchived.status, 400);
+    const patchArchived = await fetch(`${baseUrl}/api/metadata/${recA.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: analystCookie },
+      body: JSON.stringify({ provenance: 'Tentativa PATCH após arquivo' }),
+    });
+    assert.equal(patchArchived.status, 400);
   } finally {
     await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
   }

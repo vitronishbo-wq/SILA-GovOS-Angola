@@ -10,6 +10,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { apiClient, ApiError } from '../api/client';
+import { fetchBackendRuntime, resolveRouteSupport } from '../api/runtime';
 import { getConnectorErrorMessage, normalizeConnectorErrorCode } from '../api/connectorErrors';
 import { useAccessControl } from './AccessControl';
 import type {
@@ -106,31 +107,46 @@ export function DossiersWorkspacePanel({ defaultExpanded = false }: { defaultExp
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
 
-  const loadDossiers = useCallback(async () => {
-    if (!canExecute) return;
-    setLoading(true);
-    setUnavailable(null);
-    setError(null);
-    try {
-      const res = await apiClient.getDossiersPreview();
-      setResponse(res);
-      setSelectedDossierId((prev) =>
-        prev && res.items.some((d) => d.dossier_id === prev)
-          ? prev
-          : (res.items[0]?.dossier_id ?? null),
-      );
-    } catch (err) {
-      setResponse(null);
-      const norm = normalizeError(err);
-      if (norm.httpStatus === 503 || norm.code === 'DOSSIER_STORAGE_NOT_CONFIGURED') {
-        setUnavailable(norm);
-      } else {
-        setError(norm);
+  const loadDossiers = useCallback(
+    async (forceRefresh = false) => {
+      if (!canExecute) return;
+      setLoading(true);
+      setUnavailable(null);
+      setError(null);
+      try {
+        const activeRuntime = await fetchBackendRuntime({ forceRefresh });
+        if (!resolveRouteSupport(activeRuntime).expressPreviewDossiers) {
+          setResponse(null);
+          setUnavailable({
+            code: 'DOSSIER_STORAGE_NOT_CONFIGURED',
+            message:
+              activeRuntime === 'fastapi-postgresql'
+                ? 'Rota /api/preview/dossiers exclusiva de node-preview. Persistência durável de dossiers pendente da especificação/migração 0005.'
+                : 'Runtime activo não confirmado via /api/system/status. Chamada exclusiva a /api/preview/dossiers retida (fail-closed).',
+          });
+          return;
+        }
+        const res = await apiClient.getDossiersPreview();
+        setResponse(res);
+        setSelectedDossierId((prev) =>
+          prev && res.items.some((d) => d.dossier_id === prev)
+            ? prev
+            : (res.items[0]?.dossier_id ?? null),
+        );
+      } catch (err) {
+        setResponse(null);
+        const norm = normalizeError(err);
+        if (norm.httpStatus === 503 || norm.code === 'DOSSIER_STORAGE_NOT_CONFIGURED') {
+          setUnavailable(norm);
+        } else {
+          setError(norm);
+        }
+      } finally {
+        setLoading(false);
       }
-    } finally {
-      setLoading(false);
-    }
-  }, [canExecute]);
+    },
+    [canExecute],
+  );
 
   useEffect(() => {
     if (expanded && !response && !loading && !unavailable && !error) {
@@ -235,7 +251,7 @@ export function DossiersWorkspacePanel({ defaultExpanded = false }: { defaultExp
           type="button"
           onClick={() => {
             if (!expanded) setExpanded(true);
-            void loadDossiers();
+            void loadDossiers(true);
           }}
           disabled={loading}
           className="inline-flex items-center gap-1 text-[10px] text-zinc-400 hover:text-zinc-100 disabled:opacity-50 cursor-pointer"

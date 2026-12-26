@@ -485,53 +485,62 @@ export function createApp(
     },
   );
 
+  const handleUpdateMetadata = (req: AuthedRequest, res: express.Response) => {
+    const actor = req.sinseSession!.identifier;
+    const ip = getClientIp(req);
+    try {
+      const patch = validateMetadataInput(req.body, true);
+      const updated = repo!.updateMetadata(req.params.id, patch, actor);
+      if (!updated) {
+        res.status(404).json({
+          contractVersion: CORE_CONTRACT.meta.contractVersion,
+          error: 'Registo de metadados não encontrado.',
+          code: 'NOT_FOUND',
+          requestId: crypto.randomUUID(),
+        });
+        return;
+      }
+      store.recordAudit({
+        event: 'METADATA_UPDATED',
+        actor,
+        outcome: 'ALLOWED',
+        ip,
+        detail: `Metadado actualizado (${updated.recordKey} v${updated.version}).`,
+      });
+      res.json(envelope(updated));
+    } catch (err) {
+      if (err instanceof DomainValidationError) {
+        store.recordAudit({
+          event: 'METADATA_REJECTED_PII',
+          actor,
+          outcome: 'DENIED',
+          ip,
+          detail: err.message,
+        });
+        res.status(400).json({
+          contractVersion: CORE_CONTRACT.meta.contractVersion,
+          error: err.message,
+          code: err.code,
+          requestId: crypto.randomUUID(),
+        });
+        return;
+      }
+      throw err;
+    }
+  };
+
   app.put(
     '/api/metadata/:id',
     requirePermission(store, 'metadata:write'),
     requireRepo,
-    (req: AuthedRequest, res) => {
-      const actor = req.sinseSession!.identifier;
-      const ip = getClientIp(req);
-      try {
-        const patch = validateMetadataInput(req.body, true);
-        const updated = repo!.updateMetadata(req.params.id, patch, actor);
-        if (!updated) {
-          res.status(404).json({
-            contractVersion: CORE_CONTRACT.meta.contractVersion,
-            error: 'Registo de metadados não encontrado.',
-            code: 'NOT_FOUND',
-            requestId: crypto.randomUUID(),
-          });
-          return;
-        }
-        store.recordAudit({
-          event: 'METADATA_UPDATED',
-          actor,
-          outcome: 'ALLOWED',
-          ip,
-          detail: `Metadado actualizado (${updated.recordKey} v${updated.version}).`,
-        });
-        res.json(envelope(updated));
-      } catch (err) {
-        if (err instanceof DomainValidationError) {
-          store.recordAudit({
-            event: 'METADATA_REJECTED_PII',
-            actor,
-            outcome: 'DENIED',
-            ip,
-            detail: err.message,
-          });
-          res.status(400).json({
-            contractVersion: CORE_CONTRACT.meta.contractVersion,
-            error: err.message,
-            code: err.code,
-            requestId: crypto.randomUUID(),
-          });
-          return;
-        }
-        throw err;
-      }
-    },
+    handleUpdateMetadata,
+  );
+
+  app.patch(
+    '/api/metadata/:id',
+    requirePermission(store, 'metadata:write'),
+    requireRepo,
+    handleUpdateMetadata,
   );
 
   app.delete(
@@ -561,23 +570,32 @@ export function createApp(
     },
   );
 
+  const handleGetMetadataHistory = (req: AuthedRequest, res: express.Response) => {
+    const history = repo!.listMetadataHistory(req.params.id);
+    if (history.length === 0) {
+      res.status(404).json({
+        contractVersion: CORE_CONTRACT.meta.contractVersion,
+        error: 'Histórico não encontrado.',
+        code: 'NOT_FOUND',
+        requestId: crypto.randomUUID(),
+      });
+      return;
+    }
+    res.json(envelope(history, { recordId: req.params.id, total: history.length }));
+  };
+
   app.get(
     '/api/metadata/:id/history',
     requirePermission(store, 'metadata:read'),
     requireRepo,
-    (req: AuthedRequest, res) => {
-      const history = repo!.listMetadataHistory(req.params.id);
-      if (history.length === 0) {
-        res.status(404).json({
-          contractVersion: CORE_CONTRACT.meta.contractVersion,
-          error: 'Histórico não encontrado.',
-          code: 'NOT_FOUND',
-          requestId: crypto.randomUUID(),
-        });
-        return;
-      }
-      res.json(envelope(history, { total: history.length }));
-    },
+    handleGetMetadataHistory,
+  );
+
+  app.get(
+    '/api/metadata/:id/versions',
+    requirePermission(store, 'metadata:read'),
+    requireRepo,
+    handleGetMetadataHistory,
   );
 
   // 14. Deterministic Cross-Link Correlation backed by TaskJob lifecycle

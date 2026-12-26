@@ -1,6 +1,6 @@
 {
-  "name": "SILA System",
-  "description": "Operating System de Estado soberano para a República de Angola, focado na Ficha Única do Cidadão (FUC) e workflows de serviços públicos.",
+  "name": "SINSE",
+  "description": "Plataforma institucional do Serviço de Informações e Segurança do Estado (República de Angola — Decreto Presidencial n.º 114/19), concebida como um ambiente operacional austero, modular e baseado em janelas.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

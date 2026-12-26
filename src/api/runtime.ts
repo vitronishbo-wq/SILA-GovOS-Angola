@@ -1,0 +1,131 @@
+import { apiClient } from './client';
+
+export type BackendRuntime = 'node-preview' | 'fastapi-postgresql' | 'unknown';
+
+export interface RouteSupport {
+  fastapiConnectors: boolean;
+  fastapiOsintAndTriage: boolean;
+  expressPreviewOsint: boolean;
+  expressPreviewDossiers: boolean;
+}
+
+export interface RouteSpec {
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  path: string;
+}
+
+/**
+ * Canonical route ownership matrix between FastAPI (backend/app/main.py)
+ * and Express Preview (server.ts + server/connectorsPreview.ts + server/dossiersPreview.ts).
+ * Path parameters are normalized to ":param" for runtime-agnostic contract checks.
+ */
+export const ROUTE_OWNERSHIP_MATRIX: {
+  readonly shared: readonly RouteSpec[];
+  readonly fastapiOnly: readonly RouteSpec[];
+  readonly expressOnly: readonly RouteSpec[];
+} = {
+  shared: [
+    { method: 'DELETE', path: '/api/metadata/:param' },
+    { method: 'GET', path: '/api/access/roles' },
+    { method: 'GET', path: '/api/audit' },
+    { method: 'GET', path: '/api/auth/session' },
+    { method: 'GET', path: '/api/commands' },
+    { method: 'GET', path: '/api/contracts/core.v1' },
+    { method: 'GET', path: '/api/health' },
+    { method: 'GET', path: '/api/jobs' },
+    { method: 'GET', path: '/api/jobs/:param' },
+    { method: 'GET', path: '/api/metadata' },
+    { method: 'GET', path: '/api/metadata/:param' },
+    { method: 'GET', path: '/api/metadata/:param/history' },
+    { method: 'GET', path: '/api/metadata/:param/versions' },
+    { method: 'GET', path: '/api/search' },
+    { method: 'GET', path: '/api/system/status' },
+    { method: 'PATCH', path: '/api/metadata/:param' },
+    { method: 'POST', path: '/api/auth/bootstrap' },
+    { method: 'POST', path: '/api/auth/identify' },
+    { method: 'POST', path: '/api/auth/login' },
+    { method: 'POST', path: '/api/auth/logout' },
+    { method: 'POST', path: '/api/cross-link/query' },
+    { method: 'POST', path: '/api/jobs/:param/cancel' },
+    { method: 'POST', path: '/api/metadata' },
+    { method: 'POST', path: '/api/metadata/correlate' },
+    { method: 'PUT', path: '/api/metadata/:param' },
+  ],
+  fastapiOnly: [
+    { method: 'GET', path: '/api/connectors/osint/status' },
+    { method: 'GET', path: '/api/connectors/status' },
+    { method: 'GET', path: '/api/triage' },
+    { method: 'POST', path: '/api/connectors/:param/query' },
+    { method: 'POST', path: '/api/connectors/osint/:param/query' },
+    { method: 'POST', path: '/api/triage/:param/discard' },
+    { method: 'POST', path: '/api/triage/:param/promote' },
+  ],
+  expressOnly: [
+    { method: 'GET', path: '/api/preview/dossiers' },
+    { method: 'GET', path: '/api/preview/osint/status' },
+    { method: 'GET', path: '/api/preview/triage' },
+    { method: 'POST', path: '/api/preview/dossiers' },
+    { method: 'POST', path: '/api/preview/osint/:param/query' },
+    { method: 'POST', path: '/api/preview/triage/:param/discard' },
+    { method: 'POST', path: '/api/preview/triage/:param/promote' },
+  ],
+};
+
+export function classifyBackendRuntime(rawRuntime: string | null | undefined): BackendRuntime {
+  if (rawRuntime === 'node-preview') return 'node-preview';
+  if (rawRuntime === 'fastapi-postgresql') return 'fastapi-postgresql';
+  return 'unknown';
+}
+
+export function resolveRouteSupport(runtime: BackendRuntime): RouteSupport {
+  return {
+    fastapiConnectors: runtime === 'fastapi-postgresql',
+    fastapiOsintAndTriage: runtime === 'fastapi-postgresql',
+    expressPreviewOsint: runtime === 'node-preview',
+    expressPreviewDossiers: runtime === 'node-preview',
+  };
+}
+
+let cachedRuntime: BackendRuntime | null = null;
+let inflightRuntime: Promise<BackendRuntime> | null = null;
+
+/**
+ * Resolves the active backend runtime via GET /api/system/status.
+ * Caches known runtimes ('node-preview' | 'fastapi-postgresql').
+ * Fails closed to 'unknown' on errors without caching the failure permanently.
+ */
+export async function fetchBackendRuntime(options?: {
+  forceRefresh?: boolean;
+}): Promise<BackendRuntime> {
+  const forceRefresh = Boolean(options?.forceRefresh);
+  if (!forceRefresh && cachedRuntime && cachedRuntime !== 'unknown') {
+    return cachedRuntime;
+  }
+  if (!forceRefresh && inflightRuntime) {
+    return inflightRuntime;
+  }
+
+  const request = apiClient
+    .getSystemStatus()
+    .then((status) => {
+      const detected = classifyBackendRuntime(status?.runtime);
+      if (detected !== 'unknown') {
+        cachedRuntime = detected;
+      }
+      return detected;
+    })
+    .catch(() => 'unknown' as BackendRuntime)
+    .finally(() => {
+      if (inflightRuntime === request) {
+        inflightRuntime = null;
+      }
+    });
+
+  inflightRuntime = request;
+  return request;
+}
+
+export function resetRuntimeCacheForTests(): void {
+  cachedRuntime = null;
+  inflightRuntime = null;
+}

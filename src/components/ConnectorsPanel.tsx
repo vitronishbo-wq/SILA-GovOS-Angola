@@ -2,6 +2,11 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { ChevronDown, ChevronRight, Lock, RefreshCw, ShieldAlert } from 'lucide-react';
 import { apiClient, ApiError } from '../api/client';
 import {
+  fetchBackendRuntime,
+  resolveRouteSupport,
+  type BackendRuntime,
+} from '../api/runtime';
+import {
   CONNECTOR_STATUS_DESCRIPTIONS,
   getConnectorErrorMessage,
   normalizeConnectorErrorCode,
@@ -201,9 +206,11 @@ export function ConnectorsPanel() {
   const { authenticated, hasPermission } = useAccessControl();
   const canExecute = authenticated && hasPermission('search:execute');
 
+  const [runtime, setRuntime] = useState<BackendRuntime | null>(null);
   const [connectors, setConnectors] = useState<ConnectorStatusItem[]>([]);
   const [statusLoading, setStatusLoading] = useState(false);
   const [statusError, setStatusError] = useState<NormalizedConnectorError | null>(null);
+  const [connectorRuntimeNotice, setConnectorRuntimeNotice] = useState<string | null>(null);
   const [selectedDomain, setSelectedDomain] = useState<ConnectorDomain>('consulta_entidade');
   const [domainStates, setDomainStates] = useState<Record<ConnectorDomain, DomainQueryState>>(
     () => createInitialStateMap(),
@@ -212,6 +219,7 @@ export function ConnectorsPanel() {
   // Additive collapsible OSINT Preview & Triage state (isolated from v1 domain connectors)
   const [osintExpanded, setOsintExpanded] = useState(false);
   const [provenanceExpanded, setProvenanceExpanded] = useState(false);
+  const [osintRuntimeNotice, setOsintRuntimeNotice] = useState<string | null>(null);
   const [osintStatus, setOsintStatus] = useState<OsintPreviewStatusResponse | null>(null);
   const [osintLoading, setOsintLoading] = useState(false);
   const [osintError, setOsintError] = useState<NormalizedConnectorError | null>(null);
@@ -227,67 +235,116 @@ export function ConnectorsPanel() {
   const [triageUnavailable, setTriageUnavailable] = useState<NormalizedConnectorError | null>(null);
   const [triageError, setTriageError] = useState<NormalizedConnectorError | null>(null);
 
-  const loadStatus = useCallback(async () => {
-    if (!canExecute) return;
-    setStatusLoading(true);
-    setStatusError(null);
-    try {
-      const res = await apiClient.getConnectorsStatus();
-      setConnectors(res.connectors);
-    } catch (err) {
-      setStatusError(normalizeConnectorError(err));
-    } finally {
-      setStatusLoading(false);
-    }
-  }, [canExecute]);
+  const loadStatus = useCallback(
+    async (forceRefresh = false) => {
+      if (!canExecute) return;
+      setStatusLoading(true);
+      setStatusError(null);
+      setConnectorRuntimeNotice(null);
+      try {
+        const activeRuntime = await fetchBackendRuntime({ forceRefresh });
+        setRuntime(activeRuntime);
+        if (!resolveRouteSupport(activeRuntime).fastapiConnectors) {
+          setConnectors([]);
+          setConnectorRuntimeNotice(
+            activeRuntime === 'node-preview'
+              ? 'RUNTIME_ROUTE_UNAVAILABLE — As rotas /api/connectors/* pertencem exclusivamente ao backend FastAPI/PostgreSQL. Nenhuma chamada foi disparada neste runtime (node-preview).'
+              : 'RUNTIME_UNKNOWN — Não foi possível confirmar o runtime activo via /api/system/status. Chamadas exclusivas a /api/connectors/* retidas (fail-closed).',
+          );
+          return;
+        }
+        const res = await apiClient.getConnectorsStatus();
+        setConnectors(res.connectors);
+      } catch (err) {
+        setStatusError(normalizeConnectorError(err));
+      } finally {
+        setStatusLoading(false);
+      }
+    },
+    [canExecute],
+  );
 
   useEffect(() => {
     void loadStatus();
   }, [loadStatus]);
 
-  const loadOsintPreview = useCallback(async () => {
-    if (!canExecute) return;
-    setOsintLoading(true);
-    setOsintError(null);
-    setTriageLoading(true);
-    setTriageUnavailable(null);
-    setTriageError(null);
+  const loadOsintPreview = useCallback(
+    async (forceRefresh = false) => {
+      if (!canExecute) return;
+      setOsintLoading(true);
+      setOsintError(null);
+      setOsintRuntimeNotice(null);
+      setTriageLoading(true);
+      setTriageUnavailable(null);
+      setTriageError(null);
 
-    const [statusResult, triageResult] = await Promise.allSettled([
-      apiClient.getOsintPreviewStatus(),
-      apiClient.getOsintPreviewTriage(),
-    ]);
-
-    if (statusResult.status === 'fulfilled') {
-      setOsintStatus(statusResult.value);
-    } else {
-      setOsintStatus(null);
-      setOsintError(normalizeConnectorError(statusResult.reason));
-    }
-    setOsintLoading(false);
-
-    if (triageResult.status === 'fulfilled') {
-      setTriageState(triageResult.value);
-    } else {
-      setTriageState(null);
-      const normalized = normalizeConnectorError(triageResult.reason);
-      if (normalized.httpStatus === 503 || normalized.code === 'PERSISTENCE_NOT_CONFIGURED') {
-        setTriageUnavailable(normalized);
-      } else {
-        setTriageError(normalized);
+      const activeRuntime = await fetchBackendRuntime({ forceRefresh });
+      setRuntime(activeRuntime);
+      if (!resolveRouteSupport(activeRuntime).expressPreviewOsint) {
+        setOsintStatus(null);
+        setTriageState(null);
+        setOsintRuntimeNotice(
+          activeRuntime === 'fastapi-postgresql'
+            ? 'RUNTIME_ROUTE_UNAVAILABLE — As rotas /api/preview/osint/* e /api/preview/triage pertencem exclusivamente ao runtime node-preview. Nenhuma chamada foi disparada neste backend (fastapi-postgresql).'
+            : 'RUNTIME_UNKNOWN — Não foi possível confirmar o runtime activo via /api/system/status. Chamadas exclusivas a /api/preview/* retidas (fail-closed).',
+        );
+        setOsintLoading(false);
+        setTriageLoading(false);
+        return;
       }
-    }
-    setTriageLoading(false);
-  }, [canExecute]);
+
+      const [statusResult, triageResult] = await Promise.allSettled([
+        apiClient.getOsintPreviewStatus(),
+        apiClient.getOsintPreviewTriage(),
+      ]);
+
+      if (statusResult.status === 'fulfilled') {
+        setOsintStatus(statusResult.value);
+      } else {
+        setOsintStatus(null);
+        setOsintError(normalizeConnectorError(statusResult.reason));
+      }
+      setOsintLoading(false);
+
+      if (triageResult.status === 'fulfilled') {
+        setTriageState(triageResult.value);
+      } else {
+        setTriageState(null);
+        const normalized = normalizeConnectorError(triageResult.reason);
+        if (normalized.httpStatus === 503 || normalized.code === 'PERSISTENCE_NOT_CONFIGURED') {
+          setTriageUnavailable(normalized);
+        } else {
+          setTriageError(normalized);
+        }
+      }
+      setTriageLoading(false);
+    },
+    [canExecute],
+  );
 
   useEffect(() => {
-    if (osintExpanded && !osintStatus && !osintLoading && !osintError) {
+    if (
+      osintExpanded &&
+      !osintStatus &&
+      !osintLoading &&
+      !osintError &&
+      !osintRuntimeNotice
+    ) {
       void loadOsintPreview();
     }
-  }, [osintExpanded, osintStatus, osintLoading, osintError, loadOsintPreview]);
+  }, [osintExpanded, osintStatus, osintLoading, osintError, osintRuntimeNotice, loadOsintPreview]);
 
   const handleOsintQuerySubmit = async (event: FormEvent) => {
     event.preventDefault();
+    const activeRuntime = await fetchBackendRuntime();
+    setRuntime(activeRuntime);
+    if (!resolveRouteSupport(activeRuntime).expressPreviewOsint) {
+      setOsintQueryError({
+        code: activeRuntime === 'fastapi-postgresql' ? 'RUNTIME_ROUTE_UNAVAILABLE' : 'RUNTIME_UNKNOWN',
+        message: 'Consulta /api/preview/osint/* indisponível neste runtime (exclusiva de node-preview).',
+      });
+      return;
+    }
     const trimmed = osintQueryInput.trim();
     if (!trimmed || trimmed.length > 120) {
       setOsintQueryError({
@@ -336,9 +393,23 @@ export function ConnectorsPanel() {
   const activeState = domainStates[selectedDomain];
   const activeMeta = connectors.find((c) => c.domain === selectedDomain);
 
+  const connectorRouteSupported = resolveRouteSupport(runtime ?? 'unknown').fastapiConnectors;
+  const previewOsintSupported = resolveRouteSupport(runtime ?? 'unknown').expressPreviewOsint;
+
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     const targetDomain = selectedDomain;
+    const activeRuntime = await fetchBackendRuntime();
+    setRuntime(activeRuntime);
+    if (!resolveRouteSupport(activeRuntime).fastapiConnectors) {
+      updateDomainState(targetDomain, {
+        error: {
+          code: activeRuntime === 'node-preview' ? 'RUNTIME_ROUTE_UNAVAILABLE' : 'RUNTIME_UNKNOWN',
+          message: 'Consulta /api/connectors/* indisponível neste runtime (exclusiva de fastapi-postgresql).',
+        },
+      });
+      return;
+    }
     const current = domainStates[targetDomain];
     const trimmedQuery = current.query.trim();
 
@@ -413,7 +484,7 @@ export function ConnectorsPanel() {
         </span>
         <button
           type="button"
-          onClick={() => void loadStatus()}
+          onClick={() => void loadStatus(true)}
           disabled={statusLoading}
           className="inline-flex items-center gap-1 text-zinc-400 hover:text-zinc-100 disabled:opacity-50 cursor-pointer"
         >
@@ -421,6 +492,16 @@ export function ConnectorsPanel() {
           <span>Actualizar</span>
         </button>
       </div>
+
+      {connectorRuntimeNotice && (
+        <div
+          role="status"
+          className="px-2.5 py-1.5 border-b border-[#23262c] bg-[#1a160f] text-[#e0bd6d] flex items-center gap-1.5 shrink-0 font-mono text-[10px]"
+        >
+          <Lock className="w-3.5 h-3.5 shrink-0 text-[#c9a24b]" aria-hidden="true" />
+          <span>{connectorRuntimeNotice}</span>
+        </div>
+      )}
 
       {statusError && (
         <div
@@ -558,8 +639,13 @@ export function ConnectorsPanel() {
           </button>
           <button
             type="submit"
-            disabled={activeState.loading}
-            className="h-7 px-2.5 font-medium bg-zinc-100 text-zinc-950 hover:bg-white disabled:opacity-50 rounded cursor-pointer whitespace-nowrap"
+            disabled={activeState.loading || !connectorRouteSupported}
+            title={
+              !connectorRouteSupported
+                ? 'Rota exclusiva do backend FastAPI/PostgreSQL (/api/connectors/*).'
+                : undefined
+            }
+            className="h-7 px-2.5 font-medium bg-zinc-100 text-zinc-950 hover:bg-white disabled:opacity-50 disabled:cursor-not-allowed rounded cursor-pointer whitespace-nowrap"
           >
             {activeState.loading ? 'A consultar…' : 'Consultar'}
           </button>
@@ -668,7 +754,7 @@ export function ConnectorsPanel() {
               type="button"
               onClick={() => {
                 if (!osintExpanded) setOsintExpanded(true);
-                void loadOsintPreview();
+                void loadOsintPreview(true);
               }}
               disabled={osintLoading || triageLoading}
               className="inline-flex items-center gap-1 text-[10px] text-zinc-400 hover:text-zinc-100 disabled:opacity-50 cursor-pointer"
@@ -713,6 +799,16 @@ export function ConnectorsPanel() {
 
               {osintLoading && (
                 <p className="text-zinc-400 font-mono">A carregar estado dos provedores OSINT…</p>
+              )}
+
+              {osintRuntimeNotice && (
+                <div
+                  role="status"
+                  className="p-2 border border-[#c9a24b]/30 bg-[#1a160f] rounded text-[#e0bd6d] font-mono flex items-start gap-1.5"
+                >
+                  <Lock className="w-3 h-3 shrink-0 mt-0.5 text-[#c9a24b]" aria-hidden="true" />
+                  <span>{osintRuntimeNotice}</span>
+                </div>
               )}
 
               {osintError && (
@@ -817,8 +913,13 @@ export function ConnectorsPanel() {
                 />
                 <button
                   type="submit"
-                  disabled={osintQueryLoading}
-                  className="h-7 px-2.5 font-medium bg-zinc-800 border border-[#2c3038] text-zinc-100 hover:bg-zinc-700 disabled:opacity-50 rounded cursor-pointer whitespace-nowrap"
+                  disabled={osintQueryLoading || !previewOsintSupported}
+                  title={
+                    !previewOsintSupported
+                      ? 'Rota exclusiva do runtime node-preview (/api/preview/osint/*).'
+                      : undefined
+                  }
+                  className="h-7 px-2.5 font-medium bg-zinc-800 border border-[#2c3038] text-zinc-100 hover:bg-zinc-700 disabled:opacity-50 disabled:cursor-not-allowed rounded cursor-pointer whitespace-nowrap"
                 >
                   {osintQueryLoading ? 'A verificar…' : 'Verificar consulta'}
                 </button>

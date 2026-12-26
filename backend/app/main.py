@@ -645,11 +645,14 @@ def list_commands(ctx=Depends(_current_session), db: Session = Depends(get_db)):
     effective_matrix = build_effective_role_matrix(user.role_id, perms)
     now_utc = datetime.now(timezone.utc)
     catalog = [
-        {"id": "open-search", "label": "Pesquisa Operacional", "category": "Operações", "shortcut": "Ctrl+K", "requiredPermission": "search:execute", "windowType": "search", "available": True, "description": "Abrir janela independente de pesquisa."},
-        {"id": "open-document", "label": "Leitura Documental", "category": "Operações", "shortcut": "Ctrl+Shift+D", "requiredPermission": "documents:read", "windowType": "document", "available": True, "description": "Abrir janela documental independente."},
-        {"id": "open-audit", "label": "Registo de Auditoria", "category": "Segurança", "shortcut": "Ctrl+Shift+A", "requiredPermission": "audit:read", "windowType": "audit", "available": True, "description": "Consultar eventos de segurança."},
-        {"id": "open-access", "label": "Controlo de Acesso", "category": "Segurança", "shortcut": "Ctrl+Shift+P", "requiredPermission": "access:read", "windowType": "access", "available": True, "description": "Verificar sessão e matriz RBAC."},
-        {"id": "open-status", "label": "Estado do Sistema", "category": "Sistema", "shortcut": "Ctrl+Shift+S", "requiredPermission": "system:read", "windowType": "status", "available": True, "description": "Estado técnico mínimo do servidor."},
+        {"id": "open-search", "label": "Pesquisa Operacional", "category": "Operações", "shortcut": "Ctrl+K", "requiredPermission": "search:execute", "windowType": "search", "available": True, "description": "Abrir janela independente de pesquisa com filtros essenciais."},
+        {"id": "open-document", "label": "Leitura Documental", "category": "Operações", "shortcut": "Ctrl+Shift+D", "requiredPermission": "documents:read", "windowType": "document", "available": True, "description": "Abrir janela documental independente para consulta e expansão."},
+        {"id": "open-audit", "label": "Registo de Auditoria", "category": "Segurança", "shortcut": "Ctrl+Shift+A", "requiredPermission": "audit:read", "windowType": "audit", "available": True, "description": "Consultar eventos de segurança e sessões registados no servidor."},
+        {"id": "open-access", "label": "Controlo de Acesso", "category": "Segurança", "shortcut": "Ctrl+Shift+P", "requiredPermission": "access:read", "windowType": "access", "available": True, "description": "Verificar sessão activa, perfil e matriz de permissões."},
+        {"id": "open-access-tearline", "label": "Controlo de Acesso — Tear-Line / ABAC", "category": "Segurança", "requiredPermission": "access:read", "windowType": "access", "available": True, "description": "Abrir separador Tear-Line & ABAC (read-only fail-closed)."},
+        {"id": "open-connectors", "label": "Conectores & Triagem OSINT", "category": "Operações", "requiredPermission": "search:execute", "windowType": "connectors", "available": True, "description": "Abrir janela isolada de conectores agnósticos, OSINT preview e triagem."},
+        {"id": "open-workspace", "label": "Dossiers, Grafo & Linha Temporal", "category": "Operações", "requiredPermission": "search:execute", "windowType": "workspace", "available": True, "description": "Abrir workspace analítico isolado de dossiers, grafo e linha temporal."},
+        {"id": "open-status", "label": "Estado do Sistema", "category": "Sistema", "shortcut": "Ctrl+Shift+S", "requiredPermission": "system:read", "windowType": "status", "available": True, "description": "Consultar estado técnico mínimo e verificável do servidor."},
     ]
     visible = []
     for cmd in catalog:

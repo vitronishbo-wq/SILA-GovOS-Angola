@@ -12,6 +12,8 @@ services:
         value: production
       - key: SINSE_ALLOW_MEMORY_REPO
         value: "false"
+      - key: OSINT_LIVE_ENABLED
+        value: "false"
       - key: API_CONTRACT_VERSION
         value: "1.0.0"
       - key: SESSION_COOKIE_NAME
