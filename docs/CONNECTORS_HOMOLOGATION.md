@@ -90,7 +90,7 @@ Tratamento HTTP / normalização no frontend:
 
 ## 6. CORS e cookies
 
-- `CORSMiddleware` no FastAPI está configurado com `allow_credentials=True`, métodos `GET, POST, PUT, PATCH, DELETE` e headers `Content-Type, X-Requested-With, X-Bootstrap-Token, Authorization`.
+- `CORSMiddleware` no FastAPI está configurado com `allow_credentials=True`, métodos `GET, POST, PUT, PATCH, DELETE, OPTIONS` e headers `Content-Type, X-Requested-With, X-Bootstrap-Token, Authorization`.
 - Em HTTPS (`APP_ENV=production` ou `X-Forwarded-Proto: https`), o FastAPI emite cookies `HttpOnly; Secure; SameSite=None`.
 - **Nota de divergência conhecida entre ambientes:** o preview Node.js (`server/core.ts`) acrescenta o atributo `Partitioned` aos cookies HTTPS (CHIPS, útil em *iframes* de preview); o FastAPI usa `response.set_cookie(...)` sem `Partitioned` por compatibilidade com versões de Starlette. Para *cross-site iframe* em produção, validar suporte a `Partitioned` no proxy reverso ou alinhar as origens sob o mesmo *site*.
 

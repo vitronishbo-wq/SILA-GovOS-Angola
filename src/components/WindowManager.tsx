@@ -21,6 +21,7 @@ import { ConnectorsPanel } from './ConnectorsPanel';
 import { DossiersWorkspacePanel } from './DossiersWorkspacePanel';
 import { SystemStatusView } from './SystemStatus';
 import type {
+  DocumentRecord,
   MetadataRecord,
   MetadataVersionEntry,
   OperationalWindow,
@@ -538,10 +539,26 @@ export function SearchWindowBody({ initialQuery = '' }: { initialQuery?: string 
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<SearchResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [selectedDoc, setSelectedDoc] = useState<DocumentRecord | null>(null);
+  const [loadingDocId, setLoadingDocId] = useState<string | null>(null);
 
   const canMetadata = hasPermission('metadata:read');
   const canCrossLink = hasPermission('crosslink:execute');
   const canConnectors = hasPermission('search:execute');
+  const canReadDocs = hasPermission('documents:read');
+
+  const openResultDocument = async (docId: string) => {
+    if (!canReadDocs) return;
+    setLoadingDocId(docId);
+    try {
+      const res = await apiClient.getDocument(docId);
+      setSelectedDoc(res.document);
+    } catch {
+      setSelectedDoc(null);
+    } finally {
+      setLoadingDocId(null);
+    }
+  };
 
   const runSearch = async (event?: FormEvent) => {
     event?.preventDefault();
@@ -663,8 +680,15 @@ export function SearchWindowBody({ initialQuery = '' }: { initialQuery?: string 
 
             {result && (
               <div className="space-y-2">
-                <div className="flex items-center justify-between text-[10px] font-mono text-zinc-500 border-b border-[#23262c] pb-1.5">
-                  <span>Âmbito: {result.scope}</span>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-zinc-500 border-b border-[#23262c] pb-1.5">
+                  <span className="flex items-center gap-2">
+                    <span>Âmbito: {result.scope}</span>
+                    {result.isSynthetic && (
+                      <span className="px-1.5 py-0.5 text-[9px] border border-[#c9a24b]/40 text-[#e0bd6d] bg-[#c9a24b]/10 rounded">
+                        {result.sourceBadge ?? 'DADOS FICTÍCIOS'}
+                      </span>
+                    )}
+                  </span>
                   <span className="tabular-nums">Resultados: {result.total}</span>
                 </div>
                 {result.items.length === 0 ? (
@@ -673,11 +697,55 @@ export function SearchWindowBody({ initialQuery = '' }: { initialQuery?: string 
                   <ul className="divide-y divide-[#1c1f24]">
                     {result.items.map((item) => (
                       <li key={item.id} className="py-2 space-y-0.5">
-                        <div className="text-xs text-zinc-100 font-medium">{item.title}</div>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            disabled={!canReadDocs || loadingDocId === item.id}
+                            onClick={() => void openResultDocument(item.id)}
+                            className="text-left text-xs text-zinc-100 font-medium hover:text-[#e0bd6d] disabled:hover:text-zinc-100 transition-colors cursor-pointer disabled:cursor-default"
+                          >
+                            {item.title}
+                          </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {item.isSynthetic && (
+                              <span className="px-1 py-0.5 text-[9px] font-mono border border-[#c9a24b]/40 text-[#e0bd6d] bg-[#c9a24b]/10 rounded">
+                                {item.sourceBadge ?? 'DADOS FICTÍCIOS'}
+                              </span>
+                            )}
+                            {item.entityType && (
+                              <span className="text-[10px] font-mono text-zinc-500">{item.entityType}</span>
+                            )}
+                          </div>
+                        </div>
                         <p className="text-[11px] text-zinc-400">{item.excerpt}</p>
+                        {item.sourceRef && (
+                          <p className="text-[10px] font-mono text-zinc-500">
+                            Ref: {item.sourceRef} · {item.updatedAt}
+                          </p>
+                        )}
                       </li>
                     ))}
                   </ul>
+                )}
+
+                {selectedDoc && (
+                  <div className="mt-3 p-2.5 border border-[#2c3038] bg-[#0e0f12] rounded space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[10px] text-zinc-200 font-medium truncate">
+                        {selectedDoc.title}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedDoc(null)}
+                        className="text-[10px] text-zinc-500 hover:text-zinc-200 cursor-pointer shrink-0"
+                      >
+                        Fechar prévia
+                      </button>
+                    </div>
+                    <pre className="whitespace-pre-wrap break-words font-sans text-[11px] leading-relaxed text-zinc-300 max-h-44 overflow-y-auto sinse-scroll">
+                      {selectedDoc.content}
+                    </pre>
+                  </div>
                 )}
               </div>
             )}
@@ -701,8 +769,60 @@ export function DocumentWindowBody({
   const [docName, setDocName] = useState<string | null>(initialName ?? null);
   const [docContent, setDocContent] = useState<string | null>(initialContent ?? null);
   const [docMeta, setDocMeta] = useState<Record<string, string>>(initialMetadata ?? {});
+  const [docIsSynthetic, setDocIsSynthetic] = useState(false);
+  const [docBadge, setDocBadge] = useState<string | null>(null);
+  const [availableDocs, setAvailableDocs] = useState<DocumentRecord[]>([]);
+  const [docsLoading, setDocsLoading] = useState(false);
+  const [docsError, setDocsError] = useState<string | null>(null);
+  const [docsIsSynthetic, setDocsIsSynthetic] = useState(false);
+  const [docsBadge, setDocsBadge] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (initialContent !== undefined) return;
+    let active = true;
+    setDocsLoading(true);
+    setDocsError(null);
+    apiClient
+      .listDocuments('', 'all')
+      .then((res) => {
+        if (!active) return;
+        setAvailableDocs(res.items);
+        setDocsIsSynthetic(Boolean(res.isSynthetic));
+        setDocsBadge(res.sourceBadge ?? null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setAvailableDocs([]);
+        setDocsError(
+          err instanceof Error
+            ? err.message
+            : 'Falha ao carregar o índice documental.',
+        );
+      })
+      .finally(() => {
+        if (active) setDocsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [initialContent]);
+
+  const openRemoteDocument = (doc: DocumentRecord) => {
+    setFileError(null);
+    setDocName(doc.title);
+    setDocContent(doc.content);
+    setDocIsSynthetic(Boolean(doc.isSynthetic));
+    setDocBadge(doc.sourceBadge ?? null);
+    setDocMeta({
+      Proveniência: doc.provenance,
+      Referência: doc.sourceRef,
+      Entidade: `${doc.entityType} (${doc.entityRef})`,
+      Classificação: doc.classification,
+      Actualizado: doc.updatedAt,
+    });
+  };
 
   const handleOpenLocalFile = (file: File | undefined) => {
     if (!file) return;
@@ -716,6 +836,8 @@ export function DocumentWindowBody({
       const content = typeof reader.result === 'string' ? reader.result : '';
       setDocName(file.name);
       setDocContent(content);
+      setDocIsSynthetic(false);
+      setDocBadge(null);
       setDocMeta({
         Origem: 'Leitura local em memória (não enviado ao servidor)',
         Tamanho: `${file.size} bytes`,
@@ -819,27 +941,101 @@ export function DocumentWindowBody({
           {fileError && <p className="text-[11px] text-red-400">{fileError}</p>}
 
           {docContent === null ? (
-            <div className="pt-6 space-y-3 max-w-md">
-              <div className="flex items-center gap-2 text-zinc-400">
-                <FileText className="w-4 h-4 text-zinc-500" aria-hidden="true" />
-                <h3 className="text-sm font-medium text-zinc-200">Leitura documental</h3>
+            <div className="pt-2 space-y-4 max-w-2xl">
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-zinc-400">
+                    <FileText className="w-4 h-4 text-zinc-500" aria-hidden="true" />
+                    <h3 className="text-sm font-medium text-zinc-200">Leitura documental</h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] text-zinc-200 bg-zinc-800/80 hover:bg-zinc-700/80 border border-[#343944] rounded transition-colors cursor-pointer"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Abrir ficheiro local</span>
+                  </button>
+                </div>
+                <p className="text-xs text-zinc-500 leading-relaxed">
+                  Seleccione um registo documental abaixo ou abra um ficheiro local apenas em memória do navegador.
+                </p>
               </div>
-              <p className="text-xs text-zinc-500 leading-relaxed">
-                Nenhum documento carregado. Pode expandir esta janela para leitura integral ou abrir
-                um ficheiro local apenas em memória do navegador.
-              </p>
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] text-zinc-200 bg-zinc-800/80 hover:bg-zinc-700/80 border border-[#343944] rounded transition-colors cursor-pointer"
-              >
-                <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Abrir ficheiro local</span>
-              </button>
+
+              {docsLoading && (
+                <p className="text-[11px] font-mono text-zinc-500">A carregar índice documental…</p>
+              )}
+
+              {!docsLoading && docsError && (
+                <div
+                  role="alert"
+                  className="p-2 border border-red-900/60 bg-[#1a1314] rounded text-[11px] font-mono text-red-300"
+                >
+                  {docsError}
+                </div>
+              )}
+
+              {!docsLoading && availableDocs.length > 0 && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-[10px] font-mono text-zinc-500 border-b border-[#23262c] pb-1">
+                    <span>Documentos disponíveis ({availableDocs.length})</span>
+                    {docsIsSynthetic && (
+                      <span className="px-1.5 py-0.5 text-[9px] border border-[#c9a24b]/40 text-[#e0bd6d] bg-[#c9a24b]/10 rounded">
+                        {docsBadge ?? 'DADOS FICTÍCIOS'}
+                      </span>
+                    )}
+                  </div>
+                  <ul className="divide-y divide-[#1c1f24]">
+                    {availableDocs.map((doc) => (
+                      <li key={doc.id} className="py-2 flex items-start justify-between gap-3">
+                        <div className="min-w-0 space-y-0.5">
+                          <button
+                            type="button"
+                            onClick={() => openRemoteDocument(doc)}
+                            className="text-left text-xs font-medium text-zinc-200 hover:text-[#e0bd6d] transition-colors cursor-pointer"
+                          >
+                            {doc.title}
+                          </button>
+                          <p className="text-[11px] text-zinc-500 truncate">{doc.excerpt}</p>
+                        </div>
+                        {doc.isSynthetic && (
+                          <span className="px-1 py-0.5 text-[9px] font-mono border border-[#c9a24b]/40 text-[#e0bd6d] bg-[#c9a24b]/10 rounded shrink-0">
+                            {doc.sourceBadge ?? 'DADOS FICTÍCIOS'}
+                          </span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
           ) : (
             <article className="space-y-4 max-w-2xl">
-              <h2 className="text-lg font-semibold text-zinc-100 break-words">{docName}</h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <h2 className="text-lg font-semibold text-zinc-100 break-words">{docName}</h2>
+                  {docIsSynthetic && (
+                    <span className="px-1.5 py-0.5 text-[9px] font-mono border border-[#c9a24b]/40 text-[#e0bd6d] bg-[#c9a24b]/10 rounded">
+                      {docBadge ?? 'DADOS FICTÍCIOS'}
+                    </span>
+                  )}
+                </div>
+                {availableDocs.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDocContent(null);
+                      setDocName(null);
+                      setDocMeta({});
+                      setDocIsSynthetic(false);
+                      setDocBadge(null);
+                    }}
+                    className="text-[11px] text-zinc-400 hover:text-zinc-100 cursor-pointer shrink-0"
+                  >
+                    Voltar à lista
+                  </button>
+                )}
+              </div>
               <pre className="whitespace-pre-wrap break-words font-sans text-[13px] leading-7 text-zinc-300">
                 {docContent}
               </pre>

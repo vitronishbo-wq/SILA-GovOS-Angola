@@ -1,3 +1,5 @@
+import { buildApiUrl } from '../api/runtime';
+
 export interface VersionManifest {
   app: 'sinse';
   buildId: string;
@@ -241,11 +243,7 @@ async function performSilentHardReload(
 }
 
 function resolveDefaultHealthUrl(): string {
-  const apiBase =
-    typeof import.meta !== 'undefined' && typeof import.meta.env?.VITE_API_URL === 'string'
-      ? import.meta.env.VITE_API_URL.trim().replace(/\/+$/, '')
-      : '';
-  return apiBase ? `${apiBase}/api/health` : '/api/health';
+  return buildApiUrl('/api/health');
 }
 
 function appendCacheBuster(url: string, nonce: number): string {

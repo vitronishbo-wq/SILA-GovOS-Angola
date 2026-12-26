@@ -14,6 +14,12 @@ import {
 } from '../api/connectorErrors';
 import { useAccessControl } from './AccessControl';
 import { DossiersWorkspacePanel } from './DossiersWorkspacePanel';
+import {
+  DEMO_DATA_BADGE,
+  DEMO_FALLBACK_TRIAGE,
+  DEMO_MODE_BANNER,
+  canRenderDemoFallback,
+} from '../api/demoFallback';
 import type {
   ConnectorDomain,
   ConnectorEnvelope,
@@ -311,7 +317,10 @@ export function ConnectorsPanel() {
       } else {
         setTriageState(null);
         const normalized = normalizeConnectorError(triageResult.reason);
-        if (normalized.httpStatus === 503 || normalized.code === 'PERSISTENCE_NOT_CONFIGURED') {
+        if (
+          canRenderDemoFallback(normalized.httpStatus, normalized.code) &&
+          (normalized.httpStatus === 503 || normalized.code === 'PERSISTENCE_NOT_CONFIGURED')
+        ) {
           setTriageUnavailable(normalized);
         } else {
           setTriageError(normalized);
@@ -1061,11 +1070,32 @@ export function ConnectorsPanel() {
                 </div>
 
                 {triageUnavailable && (
-                  <div
-                    role="status"
-                    className="p-1.5 border border-[#c9a24b]/30 bg-[#1a160f] rounded text-[#e0bd6d] font-mono"
-                  >
-                    {triageUnavailable.code} — {triageUnavailable.message}
+                  <div className="space-y-1.5">
+                    <div
+                      role="status"
+                      className="p-1.5 border border-[#c9a24b]/30 bg-[#1a160f] rounded text-[#e0bd6d] font-mono flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <span>{triageUnavailable.code} — {triageUnavailable.message}</span>
+                      <span className="px-1.5 py-0.5 text-[9px] border border-[#c9a24b]/50 bg-[#c9a24b]/10 rounded whitespace-nowrap">
+                        {DEMO_MODE_BANNER}
+                      </span>
+                    </div>
+                    <ul className="divide-y divide-[#1c1f24] border border-[#1c1f24] rounded bg-[#101216]">
+                      {DEMO_FALLBACK_TRIAGE.map((item) => (
+                        <li key={item.id} className="px-2 py-1.5 space-y-0.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-zinc-200 font-medium">{item.title}</span>
+                            <span className="px-1 py-0.5 text-[9px] font-mono border border-[#c9a24b]/40 text-[#e0bd6d] bg-[#c9a24b]/10 rounded">
+                              {item.source_badge}
+                            </span>
+                          </div>
+                          <p className="text-zinc-400">{item.summary}</p>
+                          <p className="text-[9px] font-mono text-zinc-500">
+                            {item.source_id} · {item.provenance} · {item.fetched_at_utc}
+                          </p>
+                        </li>
+                      ))}
+                    </ul>
                   </div>
                 )}
 

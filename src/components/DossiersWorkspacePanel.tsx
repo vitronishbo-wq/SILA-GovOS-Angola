@@ -16,6 +16,12 @@ import {
 } from '../api/client';
 import { fetchBackendRuntime, resolveRouteSupport } from '../api/runtime';
 import { getConnectorErrorMessage, normalizeConnectorErrorCode } from '../api/connectorErrors';
+import {
+  DEMO_DATA_BADGE,
+  DEMO_FALLBACK_DOSSIERS,
+  DEMO_MODE_BANNER,
+  canRenderDemoFallback,
+} from '../api/demoFallback';
 import { useAccessControl } from './AccessControl';
 import type {
   DossierEvidenceBucket,
@@ -198,7 +204,10 @@ export function DossiersWorkspacePanel({ defaultExpanded = false }: { defaultExp
         const norm = normalizeError(err);
         if (norm.httpStatus === 401 || norm.httpStatus === 403 || norm.httpStatus === 404) {
           setError(norm);
-        } else if (norm.httpStatus === 503 || norm.code === 'DOSSIER_STORAGE_NOT_CONFIGURED') {
+        } else if (
+          canRenderDemoFallback(norm.httpStatus, norm.code) &&
+          (norm.httpStatus === 503 || norm.code === 'DOSSIER_STORAGE_NOT_CONFIGURED')
+        ) {
           setUnavailable(norm);
         } else {
           setError(norm);
@@ -407,15 +416,46 @@ export function DossiersWorkspacePanel({ defaultExpanded = false }: { defaultExp
           )}
 
           {unavailable && (
-            <div
-              role="status"
-              className="p-2 border border-[#c9a24b]/30 bg-[#1a160f] rounded text-[#e0bd6d] font-mono space-y-0.5"
-            >
-              <div className="flex items-center justify-between">
-                <span>{unavailable.code}</span>
-                {unavailable.httpStatus !== undefined && <span>HTTP {unavailable.httpStatus}</span>}
+            <div className="space-y-2">
+              <div
+                role="status"
+                className="p-2 border border-[#c9a24b]/30 bg-[#1a160f] rounded text-[#e0bd6d] font-mono space-y-0.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>{unavailable.code}</span>
+                  <div className="flex items-center gap-1.5">
+                    {unavailable.httpStatus !== undefined && <span>HTTP {unavailable.httpStatus}</span>}
+                    <span className="px-1.5 py-0.5 text-[9px] border border-[#c9a24b]/50 bg-[#c9a24b]/10 rounded">
+                      {DEMO_MODE_BANNER}
+                    </span>
+                  </div>
+                </div>
+                <p>{unavailable.message}</p>
               </div>
-              <p>{unavailable.message}</p>
+
+              <div className="border border-[#1c1f24] rounded bg-[#0e0f12] divide-y divide-[#1c1f24]">
+                {DEMO_FALLBACK_DOSSIERS.map((dos) => (
+                  <div key={dos.dossier_id} className="p-2 space-y-1 font-mono">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-zinc-200 font-medium">{dos.title}</span>
+                      <div className="flex items-center gap-1">
+                        <span className="px-1.5 py-0.5 text-[9px] border border-[#c9a24b]/40 text-[#e0bd6d] bg-[#c9a24b]/10 rounded">
+                          {DEMO_DATA_BADGE}
+                        </span>
+                        <span className="px-1.5 py-0.5 text-[9px] border border-zinc-700 text-zinc-400 bg-zinc-900/60 rounded">
+                          {dos.classification_level}
+                        </span>
+                      </div>
+                    </div>
+                    <p className="text-zinc-400">
+                      Artefactos: {dos.buckets.METADATA.length} · Nós: {dos.graph.nodes.length} · Arestas inferidas: 0 · Eventos: {dos.timeline.length}
+                    </p>
+                    <p className="text-[9px] text-zinc-500">
+                      Pré-visualização sintética somente leitura (acções de escrita bloqueadas até DOSSIERS_STORAGE_ENABLED=true).
+                    </p>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 

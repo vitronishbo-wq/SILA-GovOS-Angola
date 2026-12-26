@@ -74,7 +74,9 @@ export interface AuditEvent {
     | 'TRIAGE_PROMOTE_BLOCKED'
     | 'TRIAGE_DISCARD_BLOCKED'
     | 'DOSSIER_PREVIEW_VIEWED'
-    | 'DOSSIER_WRITE_BLOCKED';
+    | 'DOSSIER_WRITE_BLOCKED'
+    | 'DOCUMENT_LIST_VIEWED'
+    | 'DOCUMENT_VIEWED';
   actor: string;
   outcome: 'ALLOWED' | 'DENIED' | 'INFO';
   ip: string;
@@ -281,19 +283,47 @@ export function getClientIp(req: Request): string {
   return String(raw).slice(0, 64);
 }
 
+export function isDossiersStorageEnabled(raw = process.env.DOSSIERS_STORAGE_ENABLED): boolean {
+  if (typeof raw !== 'string') return false;
+  return raw.trim().toLowerCase() === 'true';
+}
+
 export function parseAllowedOrigins(raw = process.env.ALLOWED_ORIGINS): Set<string> {
   const allowed = new Set<string>();
   if (!raw) return allowed;
   for (const part of raw.split(',')) {
-    const trimmed = part.trim();
+    const trimmed = part.trim().replace(/\/+$/, '');
     if (!trimmed) continue;
     try {
-      allowed.add(new URL(trimmed).origin);
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        allowed.add(parsed.origin);
+      }
     } catch {
       // ignore malformed origin entries
     }
   }
   return allowed;
+}
+
+export function resolveCanonicalAllowedOrigin(
+  origin: string | undefined,
+  host: string | undefined,
+  allowedOrigins = parseAllowedOrigins(),
+): string | null {
+  if (!origin) return null;
+  try {
+    const originUrl = new URL(origin.trim().replace(/\/+$/, ''));
+    if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') {
+      return null;
+    }
+    if (allowedOrigins.size > 0) {
+      return allowedOrigins.has(originUrl.origin) ? originUrl.origin : null;
+    }
+    return host && originUrl.host === host ? originUrl.origin : null;
+  } catch {
+    return null;
+  }
 }
 
 export function isRequestCsrfSafe(req: Request, allowedOrigins = parseAllowedOrigins()): boolean {
@@ -302,15 +332,7 @@ export function isRequestCsrfSafe(req: Request, allowedOrigins = parseAllowedOri
 
   // Strict Origin validation: whenever Origin is present it MUST match ALLOWED_ORIGINS or Host.
   if (origin) {
-    try {
-      const originUrl = new URL(origin);
-      if (allowedOrigins.size > 0) {
-        return allowedOrigins.has(originUrl.origin);
-      }
-      return Boolean(host) && originUrl.host === host;
-    } catch {
-      return false;
-    }
+    return resolveCanonicalAllowedOrigin(origin, host, allowedOrigins) !== null;
   }
 
   // Non-browser / same-origin callers without Origin must send the explicit custom header.

@@ -76,6 +76,7 @@ export interface SystemStatusData {
   apiContractVersion: string;
   persistenceTarget: string;
   activePersistence: string;
+  dossiersStorageEnabled?: boolean;
   identityMode: string;
   futureIdentityProvider: string;
   uptimeSeconds: number;
@@ -92,6 +93,10 @@ export interface SearchResultItem {
   scope: string;
   updatedAt: string;
   excerpt: string;
+  entityType?: string;
+  sourceRef?: string;
+  isSynthetic?: boolean;
+  sourceBadge?: string | null;
 }
 
 export interface SearchResponse {
@@ -100,8 +105,35 @@ export interface SearchResponse {
   items: SearchResultItem[];
   total: number;
   sourceConnected: boolean;
+  isSynthetic?: boolean;
+  sourceBadge?: string | null;
   message: string;
   executedAt: string;
+}
+
+export interface DocumentRecord {
+  id: string;
+  title: string;
+  scope: 'documents' | 'events';
+  entityType: string;
+  entityRef: string;
+  provenance: string;
+  sourceRef: string;
+  updatedAt: string;
+  tags: string[];
+  excerpt: string;
+  content: string;
+  isSynthetic: boolean;
+  sourceBadge: string | null;
+  classification: string;
+}
+
+export interface DocumentListResponse {
+  items: DocumentRecord[];
+  total: number;
+  sourceConnected: boolean;
+  isSynthetic: boolean;
+  sourceBadge: string | null;
 }
 
 export type WindowType =

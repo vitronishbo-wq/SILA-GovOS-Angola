@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 
 import uuid
 from .config import get_settings
+from .demo_documents import matches_document_query, resolve_documents_source
 from .connectors import (
     AuditPersistenceError,
     ConnectorRegistry,
@@ -310,35 +311,35 @@ async def unhandled_exception_handler(request: Request, _exc: Exception):
     headers: dict[str, str] = {}
     origin = request.headers.get("origin")
     if origin and _is_origin_allowed(origin, request.headers.get("x-forwarded-host") or request.headers.get("host")):
-        parsed = urlparse(origin)
-        headers["Access-Control-Allow-Origin"] = f"{parsed.scheme}://{parsed.netloc}"
+        parsed = urlparse(origin.strip().rstrip("/"))
+        headers["Access-Control-Allow-Origin"] = f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
         headers["Access-Control-Allow-Credentials"] = "true"
         headers["Vary"] = "Origin"
     return JSONResponse(status_code=500, content={"error": "Erro interno do servidor."}, headers=headers)
 
 
 origins = settings.parsed_origins()
-allowed_origin_set = {
-    f"{urlparse(o).scheme}://{urlparse(o).netloc}" for o in origins if urlparse(o).scheme and urlparse(o).netloc
-}
+allowed_origin_set = set(origins)
 if origins:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=origins,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "X-Requested-With", "X-Bootstrap-Token", "Authorization"],
     )
 
 
 def _is_origin_allowed(origin: str, host: str | None) -> bool:
-    parsed = urlparse(origin)
-    if not parsed.scheme or not parsed.netloc:
+    parsed = urlparse(origin.strip().rstrip("/"))
+    scheme = parsed.scheme.lower()
+    netloc = parsed.netloc.lower()
+    if scheme not in {"http", "https"} or not netloc or parsed.username or parsed.password:
         return False
-    canonical = f"{parsed.scheme}://{parsed.netloc}"
+    canonical = f"{scheme}://{netloc}"
     if allowed_origin_set:
         return canonical in allowed_origin_set
-    return bool(host) and parsed.netloc == host
+    return bool(host) and netloc == host.strip().lower()
 
 
 @app.middleware("http")
@@ -506,6 +507,7 @@ def system_status(request: Request):
         "apiContractVersion": settings.api_contract_version,
         "persistenceTarget": "postgresql+postgis (fastapi-alembic)",
         "activePersistence": "postgresql" if engine else "unconfigured",
+        "dossiersStorageEnabled": bool(globals().get("DOSSIERS_STORAGE_ENABLED", False)),
         "identityMode": "local-scrypt-httponly",
         "futureIdentityProvider": "keycloak",
         "uptimeSeconds": int(time.monotonic() - STARTED_AT),
@@ -785,23 +787,119 @@ def search(
     db: Session = Depends(get_db),
 ):
     _sess, user, _perms = ctx
+    metadata_records: list[dict[str, Any]] | None = None
+    try:
+        repo = _repo_for_session(db)
+        metadata_records = repo.list_metadata(include_archived=False)
+    except Exception:
+        metadata_records = None
+
+    source = resolve_documents_source(metadata_records)
+    query_clean = q.strip()
+    items = [
+        {
+            "id": doc["id"],
+            "title": doc["title"],
+            "scope": doc["scope"],
+            "updatedAt": doc["updatedAt"],
+            "excerpt": doc["excerpt"],
+            "entityType": doc["entityType"],
+            "sourceRef": doc["sourceRef"],
+            "isSynthetic": doc["isSynthetic"],
+            "sourceBadge": doc["sourceBadge"],
+        }
+        for doc in source["docs"]
+        if matches_document_query(doc, query_clean, scope)
+    ]
     _audit_protected_fail_closed(
         db,
         "SEARCH_EXECUTED",
         user.identifier,
         "ALLOWED",
         _client_ip(request),
-        f"Pesquisa executada (âmbito: {scope}).",
+        f"Pesquisa executada (âmbito: {scope}, resultados: {len(items)}, sintético: {source['isSynthetic']}).",
     )
     return {
-        "query": q.strip(),
+        "query": query_clean,
         "scope": scope,
-        "items": [],
-        "total": 0,
-        "sourceConnected": False,
-        "message": "Nenhum repositório documental ligado neste ambiente de fundação.",
+        "items": items,
+        "total": len(items),
+        "sourceConnected": source["sourceConnected"],
+        "isSynthetic": source["isSynthetic"],
+        "sourceBadge": source["sourceBadge"],
+        "message": (
+            "Fonte documental real vazia ou em preview — a apresentar registos sintéticos de Angola (DADOS FICTÍCIOS)."
+            if source["isSynthetic"]
+            else "Resultados obtidos a partir dos registos activos de metadados."
+        ),
         "executedAt": datetime.now(timezone.utc).isoformat(),
     }
+
+
+@app.get("/api/documents")
+def list_documents(
+    request: Request,
+    q: str = Query(default="", max_length=120),
+    scope: str = Query(default="all", max_length=40),
+    ctx=Depends(_require_permission("documents:read")),
+    db: Session = Depends(get_db),
+):
+    _sess, user, _perms = ctx
+    metadata_records: list[dict[str, Any]] | None = None
+    try:
+        repo = _repo_for_session(db)
+        metadata_records = repo.list_metadata(include_archived=False)
+    except Exception:
+        metadata_records = None
+
+    source = resolve_documents_source(metadata_records)
+    items = [doc for doc in source["docs"] if matches_document_query(doc, q.strip(), scope)]
+    _audit_protected_fail_closed(
+        db,
+        "DOCUMENT_LIST_VIEWED",
+        user.identifier,
+        "ALLOWED",
+        _client_ip(request),
+        f"Lista documental consultada ({len(items)} documentos, sintético: {source['isSynthetic']}).",
+    )
+    return {
+        "items": items,
+        "total": len(items),
+        "sourceConnected": source["sourceConnected"],
+        "isSynthetic": source["isSynthetic"],
+        "sourceBadge": source["sourceBadge"],
+    }
+
+
+@app.get("/api/documents/{doc_id}")
+def get_document(
+    doc_id: str,
+    request: Request,
+    ctx=Depends(_require_permission("documents:read")),
+    db: Session = Depends(get_db),
+):
+    _sess, user, _perms = ctx
+    metadata_records: list[dict[str, Any]] | None = None
+    try:
+        repo = _repo_for_session(db)
+        metadata_records = repo.list_metadata(include_archived=False)
+    except Exception:
+        metadata_records = None
+
+    source = resolve_documents_source(metadata_records)
+    found = next((doc for doc in source["docs"] if doc["id"] == doc_id.strip()), None)
+    if found is None:
+        raise HTTPException(status_code=404, detail="Documento não encontrado.")
+
+    _audit_protected_fail_closed(
+        db,
+        "DOCUMENT_VIEWED",
+        user.identifier,
+        "ALLOWED",
+        _client_ip(request),
+        f"Documento consultado ({found['sourceRef']}, sintético: {found['isSynthetic']}).",
+    )
+    return {"document": found}
 
 
 @app.get("/api/audit")

@@ -1,0 +1,239 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { MetadataRecord } from './repositories.js';
+
+export const SYNTHETIC_DATA_BADGE = 'DADOS FICTÍCIOS';
+
+export interface DocumentRecordDto {
+  id: string;
+  title: string;
+  scope: 'documents' | 'events';
+  entityType: string;
+  entityRef: string;
+  provenance: string;
+  sourceRef: string;
+  updatedAt: string;
+  tags: string[];
+  excerpt: string;
+  content: string;
+  isSynthetic: boolean;
+  sourceBadge: string | null;
+  classification: string;
+}
+
+interface RawSeedRecord {
+  recordKey: string;
+  entityType: string;
+  entityRef: string;
+  provenance: string;
+  sourceRef: string;
+  windowStart: string | null;
+  windowEnd: string | null;
+  tags?: string[];
+  attributes?: Record<string, string | number | boolean | null>;
+}
+
+const FALLBACK_SEED_RECORDS: RawSeedRecord[] = [
+  {
+    recordKey: 'DEMO-DOC-UNICO-01',
+    entityType: 'documento',
+    entityRef: 'REF-LEGAL-DEMO-01',
+    provenance: 'FONTE-DEMO-ARQUIVO',
+    sourceRef: 'DEMO-DOC-2026-001',
+    windowStart: null,
+    windowEnd: null,
+    tags: ['demo', 'sintetico', 'normativo'],
+    attributes: { tipoDocumental: 'despacho_tecnico', referenciaLegal: 'DP-114-19-DEMO-01' },
+  },
+  {
+    recordKey: 'DEMO-KEY-CORR-01',
+    entityType: 'processo',
+    entityRef: 'ENT-MIN-DEMO-01',
+    provenance: 'FONTE-DEMO-RT',
+    sourceRef: 'DEMO-RT-2026-001',
+    windowStart: '2026-12-28T08:00:00Z',
+    windowEnd: '2026-12-28T12:00:00Z',
+    tags: ['demo', 'sintetico', 'coordenacao'],
+    attributes: { canal: 'interno', prioridade: 3, estado: 'em_analise' },
+  },
+  {
+    recordKey: 'DEMO-INFRA-K01',
+    entityType: 'infraestrutura',
+    entityRef: 'NO-DEMO-REDE-01',
+    provenance: 'FONTE-DEMO-TECNICA',
+    sourceRef: 'DEMO-INF-2026-001',
+    windowStart: '2026-12-28T09:00:00Z',
+    windowEnd: '2026-12-28T13:00:00Z',
+    tags: ['demo', 'sintetico', 'energia'],
+    attributes: { setor: 'energia', criticidade: 4, estado: 'operacional' },
+  },
+  {
+    recordKey: 'DEMO-EVT-ISO-01',
+    entityType: 'evento',
+    entityRef: 'EVT-DEMO-NORTE-01',
+    provenance: 'FONTE-DEMO-REGISTO',
+    sourceRef: 'DEMO-EVT-2026-001',
+    windowStart: '2026-12-20T07:00:00Z',
+    windowEnd: '2026-12-20T08:00:00Z',
+    tags: ['demo', 'sintetico', 'isolado'],
+    attributes: { categoria: 'verificacao_rotina', severidade: 1, estado: 'encerrado' },
+  },
+];
+
+let cachedDemoDocs: DocumentRecordDto[] | null = null;
+
+function buildSyntheticTitle(rec: RawSeedRecord): string {
+  const typeLabel =
+    rec.entityType === 'documento'
+      ? 'Documento Técnico'
+      : rec.entityType === 'processo'
+        ? 'Processo Institucional'
+        : rec.entityType === 'infraestrutura'
+          ? 'Nota de Infraestrutura'
+          : 'Registo de Evento';
+  return `${typeLabel} — ${rec.sourceRef}`;
+}
+
+function buildSyntheticContent(rec: RawSeedRecord): string {
+  const attrLines = Object.entries(rec.attributes ?? {})
+    .map(([k, v]) => `- ${k}: ${String(v ?? '—')}`)
+    .join('\n');
+  const windowLine =
+    rec.windowStart || rec.windowEnd
+      ? `${rec.windowStart ?? '—'} até ${rec.windowEnd ?? '—'}`
+      : 'Sem janela temporal definida';
+  return [
+    `[${SYNTHETIC_DATA_BADGE} — REGISTO SINTÉTICO NÃO SENSÍVEL]`,
+    `Referência Legal: Decreto Presidencial n.º 114/19 (Ambiente de Demonstração Angola)`,
+    '',
+    `Chave de Registo: ${rec.recordKey}`,
+    `Referência de Origem: ${rec.sourceRef}`,
+    `Tipo de Entidade: ${rec.entityType}`,
+    `Referência de Entidade: ${rec.entityRef}`,
+    `Proveniência: ${rec.provenance}`,
+    `Janela Temporal: ${windowLine}`,
+    `Etiquetas: ${(rec.tags ?? []).join(', ') || 'nenhuma'}`,
+    '',
+    'Atributos Estruturados:',
+    attrLines || '- (sem atributos adicionais)',
+    '',
+    'Nota de Auditoria:',
+    'Este documento provém do conjunto determinístico fixtures/seed_angola_demo.json e destina-se exclusivamente a validação funcional sem dados pessoais (PII) nem informação classificada.',
+  ].join('\n');
+}
+
+export function loadSyntheticDemoDocuments(): DocumentRecordDto[] {
+  if (cachedDemoDocs) return cachedDemoDocs;
+  let records: RawSeedRecord[] = FALLBACK_SEED_RECORDS;
+  try {
+    const seedPath = path.join(process.cwd(), 'fixtures', 'seed_angola_demo.json');
+    if (fs.existsSync(seedPath)) {
+      const parsed = JSON.parse(fs.readFileSync(seedPath, 'utf8')) as { records?: RawSeedRecord[] };
+      if (Array.isArray(parsed.records) && parsed.records.length > 0) {
+        records = parsed.records;
+      }
+    }
+  } catch {
+    records = FALLBACK_SEED_RECORDS;
+  }
+
+  cachedDemoDocs = records.map((rec, idx) => {
+    const scope: 'documents' | 'events' = rec.entityType === 'evento' ? 'events' : 'documents';
+    const updatedAt = rec.windowEnd ?? rec.windowStart ?? '2026-12-28T08:00:00Z';
+    const id = `demo-doc-${rec.sourceRef.toLowerCase().replace(/[^a-z0-9-]+/g, '-')}-${idx + 1}`;
+    const tags = Array.isArray(rec.tags) ? rec.tags : [];
+    return {
+      id,
+      title: buildSyntheticTitle(rec),
+      scope,
+      entityType: rec.entityType,
+      entityRef: rec.entityRef,
+      provenance: rec.provenance,
+      sourceRef: rec.sourceRef,
+      updatedAt,
+      tags,
+      excerpt: `${rec.provenance} · ${rec.entityRef} (${rec.entityType}) · [${tags.join(', ') || 'demo'}]`,
+      content: buildSyntheticContent(rec),
+      isSynthetic: true,
+      sourceBadge: SYNTHETIC_DATA_BADGE,
+      classification: 'PUBLICO',
+    };
+  });
+
+  return cachedDemoDocs;
+}
+
+export function mapMetadataToDocument(rec: MetadataRecord): DocumentRecordDto {
+  const scope: 'documents' | 'events' = rec.entityType === 'evento' ? 'events' : 'documents';
+  const attrLines = Object.entries(rec.attributes ?? {})
+    .map(([k, v]) => `- ${k}: ${String(v ?? '—')}`)
+    .join('\n');
+  return {
+    id: rec.id,
+    title: `${rec.recordKey} — ${rec.sourceRef}`,
+    scope,
+    entityType: rec.entityType,
+    entityRef: rec.entityRef,
+    provenance: rec.provenance,
+    sourceRef: rec.sourceRef,
+    updatedAt: rec.updatedAt,
+    tags: rec.tags,
+    excerpt: `${rec.provenance} · ${rec.entityRef} (${rec.entityType}) · v${rec.version}`,
+    content: [
+      `Chave de Registo: ${rec.recordKey} (v${rec.version})`,
+      `Referência de Origem: ${rec.sourceRef}`,
+      `Tipo de Entidade: ${rec.entityType}`,
+      `Referência de Entidade: ${rec.entityRef}`,
+      `Proveniência: ${rec.provenance}`,
+      `Actualizado em: ${rec.updatedAt}`,
+      `Etiquetas: ${rec.tags.join(', ') || 'nenhuma'}`,
+      '',
+      'Atributos:',
+      attrLines || '- (sem atributos)',
+    ].join('\n'),
+    isSynthetic: false,
+    sourceBadge: null,
+    classification: 'PUBLICO',
+  };
+}
+
+export function matchesDocumentQuery(doc: DocumentRecordDto, query: string, scope: string): boolean {
+  if (scope === 'documents' && doc.scope !== 'documents') return false;
+  if (scope === 'events' && doc.scope !== 'events') return false;
+  const term = query.trim().toLowerCase();
+  if (!term) return true;
+  const haystack = [
+    doc.title,
+    doc.entityType,
+    doc.entityRef,
+    doc.provenance,
+    doc.sourceRef,
+    doc.excerpt,
+    doc.tags.join(' '),
+  ]
+    .join(' ')
+    .toLowerCase();
+  return haystack.includes(term);
+}
+
+export function resolveDocumentsSource(metadataRecords: MetadataRecord[] | null): {
+  docs: DocumentRecordDto[];
+  isSynthetic: boolean;
+  sourceConnected: boolean;
+  sourceBadge: string | null;
+} {
+  if (metadataRecords && metadataRecords.length > 0) {
+    return {
+      docs: metadataRecords.map(mapMetadataToDocument),
+      isSynthetic: false,
+      sourceConnected: true,
+      sourceBadge: null,
+    };
+  }
+  return {
+    docs: loadSyntheticDemoDocuments(),
+    isSynthetic: true,
+    sourceConnected: false,
+    sourceBadge: SYNTHETIC_DATA_BADGE,
+  };
+}

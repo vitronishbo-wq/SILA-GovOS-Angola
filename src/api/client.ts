@@ -10,6 +10,8 @@ import type {
   ConnectorStatusItem,
   ConnectorStatusResponse,
   CrossLinkQuery,
+  DocumentListResponse,
+  DocumentRecord,
   DossierPreviewListResponse,
   DossierWorkspaceRecord,
   FailClosed503Response,
@@ -39,6 +41,9 @@ import type {
   TaskJob,
 } from '../types/sinse';
 import { CONNECTOR_STATUS_VALUES } from './connectorErrors';
+import { buildApiUrl } from './runtime';
+
+export { buildApiUrl };
 
 export class ApiError extends Error {
   public readonly status: number;
@@ -68,19 +73,6 @@ export class ApiError extends Error {
     this.isTimeout = extra?.isTimeout;
     this.isNetworkError = extra?.isNetworkError;
   }
-}
-
-function resolveApiBaseUrl(): string {
-  const raw = (import.meta.env?.VITE_API_URL ?? '').trim();
-  if (!raw) return '';
-  return raw.replace(/\/+$/, '');
-}
-
-const API_BASE_URL = resolveApiBaseUrl();
-
-export function buildApiUrl(path: string): string {
-  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  return API_BASE_URL ? `${API_BASE_URL}${normalizedPath}` : normalizedPath;
 }
 
 const CONNECTOR_DOMAINS_SET = new Set<string>([
@@ -841,6 +833,14 @@ export const apiClient = {
     const params = new URLSearchParams({ q: query, scope });
     return requestJson<SearchResponse>(`/api/search?${params.toString()}`);
   },
+
+  listDocuments: (query = '', scope = 'all') => {
+    const params = new URLSearchParams({ q: query, scope });
+    return requestJson<DocumentListResponse>(`/api/documents?${params.toString()}`);
+  },
+
+  getDocument: (docId: string) =>
+    requestJson<{ document: DocumentRecord }>(`/api/documents/${encodeURIComponent(docId)}`),
 
   getAuditEvents: (limit = 100) => {
     const params = new URLSearchParams({ limit: String(limit) });

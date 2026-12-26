@@ -1,5 +1,57 @@
 import { apiClient } from './client';
 
+/**
+ * Single deterministic URL normalization rule for Local, Preview, and Production.
+ * Strips trailing slashes, rejects non-http(s) absolute URLs, and returns ''
+ * when unset or matching the current browser origin (avoiding redundant CORS).
+ */
+export function normalizeBaseUrl(raw: string | null | undefined): string {
+  const cleaned = typeof raw === 'string' ? raw.trim().replace(/\/+$/, '') : '';
+  if (!cleaned) return '';
+  if (/^https?:\/\//i.test(cleaned)) {
+    try {
+      const parsed = new URL(cleaned);
+      const pathname = parsed.pathname.replace(/\/+$/, '');
+      return `${parsed.origin}${pathname === '/' ? '' : pathname}`;
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+export function resolveApiBaseUrl(options?: {
+  envApiUrl?: string | null;
+  currentOrigin?: string | null;
+}): string {
+  const rawEnv =
+    options?.envApiUrl !== undefined
+      ? options.envApiUrl
+      : typeof import.meta !== 'undefined' && typeof import.meta.env?.VITE_API_URL === 'string'
+        ? import.meta.env.VITE_API_URL
+        : '';
+  const normalized = normalizeBaseUrl(rawEnv);
+  if (!normalized) return '';
+
+  const pageOrigin =
+    options?.currentOrigin !== undefined
+      ? normalizeBaseUrl(options.currentOrigin)
+      : typeof window !== 'undefined' && window.location?.origin
+        ? normalizeBaseUrl(window.location.origin)
+        : '';
+
+  if (pageOrigin && normalized === pageOrigin) {
+    return '';
+  }
+  return normalized;
+}
+
+export function buildApiUrl(path: string, baseUrl?: string): string {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const resolvedBase = baseUrl !== undefined ? normalizeBaseUrl(baseUrl) : resolveApiBaseUrl();
+  return resolvedBase ? `${resolvedBase}${normalizedPath}` : normalizedPath;
+}
+
 export type BackendRuntime = 'node-preview' | 'fastapi-postgresql' | 'unknown';
 
 export interface RouteSupport {
@@ -32,6 +84,8 @@ export const ROUTE_OWNERSHIP_MATRIX: {
     { method: 'GET', path: '/api/auth/session' },
     { method: 'GET', path: '/api/commands' },
     { method: 'GET', path: '/api/contracts/core.v1' },
+    { method: 'GET', path: '/api/documents' },
+    { method: 'GET', path: '/api/documents/:param' },
     { method: 'GET', path: '/api/health' },
     { method: 'GET', path: '/api/jobs' },
     { method: 'GET', path: '/api/jobs/:param' },

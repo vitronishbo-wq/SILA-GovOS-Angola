@@ -2,7 +2,7 @@
 
 - **Sistema:** SINSE (*Serviço de Informações e Segurança do Estado*, República de Angola — Decreto Presidencial n.º 114/19)
 - **Estado:** APROVADO (Alternativa C — Implementação condicional à homologação; `CLEARANCE_PROVIDER` permanece `UnconfiguredClearanceProvider()`)
-- **Âmbito:** `backend/app/clearance_provider.py` (`SqlAlchemyDraftClearanceProvider._parse_rows`) e candidata `backend/alembic/versions_candidate/0004_abac_clearance.py`
+- **Âmbito:** `backend/app/clearance_provider.py` (`SqlAlchemyDraftClearanceProvider._parse_rows`) e migração `0004_abac_clearance` (originalmente `backend/alembic/versions_candidate/0004_abac_clearance.py`, hoje em `backend/alembic/versions/0004_abac_clearance.py` com rascunho em `schemas/migrations_draft/0004_abac_clearance.sql`; provider permanece desactivado)
 - **Data de referência:** ARCHITECTURE_DECISIONS_APPROVED / IMPLEMENTATION_CONDITIONAL / PRODUCTION_BLOCKED
 
 ---

@@ -63,8 +63,12 @@ export function SystemStatus({ onOpenDetails, openWindowCount }: SystemStatusBar
       <div className="flex items-center gap-2.5 shrink-0">
         <span className="hidden md:inline whitespace-nowrap">DP n.º 114/19</span>
         <span className="text-zinc-700 hidden md:inline" aria-hidden="true">·</span>
-        <span className="whitespace-nowrap text-zinc-500">
-          {status?.runtime ?? 'node-preview'}
+        <span className="whitespace-nowrap text-zinc-400">
+          {reachable === null
+            ? 'runtime: a verificar'
+            : reachable
+              ? status?.runtime ?? 'unknown'
+              : 'runtime: indisponível'}
         </span>
       </div>
     </footer>
@@ -130,6 +134,11 @@ export function SystemStatusView() {
 
             <span className="text-zinc-500">Persistência activa</span>
             <span className="font-mono text-zinc-300">{status.activePersistence}</span>
+
+            <span className="text-zinc-500">Dossiers / Triagem (0005)</span>
+            <span className="font-mono text-zinc-300">
+              {status.dossiersStorageEnabled ? 'activo (durável)' : 'desactivado (DOSSIERS_STORAGE_ENABLED=false)'}
+            </span>
 
             <span className="text-zinc-500">Alvo de migração</span>
             <span className="font-mono text-zinc-300">{status.persistenceTarget}</span>

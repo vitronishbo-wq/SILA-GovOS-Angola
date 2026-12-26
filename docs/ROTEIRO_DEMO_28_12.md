@@ -9,10 +9,12 @@
 
 | Dependência | Estado esperado | Observação |
 |---|---|---|
-| Backend FastAPI (`render.yaml` / Render `sinse-api`) | `GET /api/health` → `200` | Obrigatório. O preview Node/Express (`server.ts`) **não** espelha `POST /api/metadata/correlate`. |
+| Backend FastAPI (`render.yaml` / Render `sinse-api`) | `GET /api/health` → `200` | Recomendado para persistência PostgreSQL. `POST /api/metadata/correlate` também está espelhado no preview Node/Express (`server.ts`). Ver `docs/API_PARITY.md` e `docs/DEMO_RUNBOOK.md`. |
 | PostgreSQL (Neon) + migrações `0001`–`0003` | `alembic current` == `0003_metadata_ver_append_only` | Trigger `trg_metadata_versions_append_only` garante imutabilidade no banco. |
 | Frontend (Firebase Hosting `sila-govos-angola.web.app`) | `VITE_API_URL` apontando para o URL público do Render | Requer publicação via `deploy-firebase` (`push` em `main`). |
 | Contas reais de demonstração | `administrator` (ou `analyst` + `auditor`) | `crosslink:execute` para Janela 2; `audit:read` para Janela 3. |
+| Persistência Dossiers / Triagem | `DOSSIERS_STORAGE_ENABLED=false` (fail-closed) | **Sem persistência** de Dossiers/Triagem nem migração `0005` activa; rotas devolvem `503` e a UI exibe apenas pré-visualização sintética (`MODO DEMO / DADOS FICTÍCIOS — PERSISTÊNCIA INATIVA`) com escrita bloqueada. |
+| Conectores OSINT externos | `OSINT_LIVE_ENABLED=false` (fail-closed) | **Sem chamadas externas ao vivo**; apenas modo offline/preview sintético não sensível. |
 
 ### Carga Idempotente (apenas ambiente de demonstração)
 
@@ -85,5 +87,6 @@ Autenticar previamente via `Ctrl+Shift+L` / `Cmd+Shift+L` (Etapa 1: Identificado
 ## Itens Pendentes / Limitações Conhecidas
 
 - **Pendente (UI):** o botão de arquivo e o separador **Metadados** no `WindowManager.tsx` listam apenas registos ativos (`includeArchived=false`); a demonstração da tentativa de `PATCH` num registo arquivado é feita via `curl`/cliente HTTP contra a API real.
-- **Pendente (Preview Express):** `POST /api/metadata/correlate` não está espelhado em `server.ts`; a demonstração exige o backend FastAPI real (`VITE_API_URL`).
-- **Pendente (Infraestrutura externa):** execução real depende do deploy ativo no Render, das migrações `0001`–`0003` aplicadas no Neon e da publicação do build em `sila-govos-angola.web.app`.
+- **Preview Express (actualizado):** `POST /api/metadata/correlate`, `GET /api/search` e `GET /api/documents` encontram-se espelhados em `server.ts`. Consulte `docs/API_PARITY.md` para a matriz exacta de paridade.
+- **Guardrails de não-persistência e isolamento:** `DOSSIERS_STORAGE_ENABLED=false` (migração `0005` **não activa**; sem gravação de Dossiers/Triagem e com aviso explícito `MODO DEMO / DADOS FICTÍCIOS — PERSISTÊNCIA INATIVA` em fallback `503`) e `OSINT_LIVE_ENABLED=false` (zero chamadas externas OSINT ao vivo).
+- **Pendente (Infraestrutura externa):** execução de metadados com banco durável depende do deploy ativo no Render, das migrações `0001`–`0003` e da publicação do build em `sila-govos-angola.web.app`.

@@ -10,11 +10,14 @@ import {
   attachSession,
   clearSessionCookie,
   getClientIp,
+  isDossiersStorageEnabled,
   isRequestCsrfSafe,
   normalizeIdentifier,
+  parseAllowedOrigins,
   parseCookies,
   requireAuth,
   requirePermission,
+  resolveCanonicalAllowedOrigin,
   setSessionCookie,
   validateNewPassword,
   type AuthedRequest,
@@ -33,6 +36,7 @@ import {
 } from './server/repositories.js';
 import { registerOsintPreviewRoutes } from './server/connectorsPreview.js';
 import { registerDossierPreviewRoutes } from './server/dossiersPreview.js';
+import { matchesDocumentQuery, resolveDocumentsSource } from './server/demoDocuments.js';
 
 const isProd = process.env.NODE_ENV === 'production';
 const PORT = Number(process.env.PORT) || 3000;
@@ -91,10 +95,39 @@ export function createApp(
   app.use(express.json({ limit: '64kb' }));
   app.use(attachSession(store));
 
+  // Unified CORS + preflight handling for Local, Preview, and Production origins
+  const allowedOrigins = parseAllowedOrigins();
+  app.use('/api', (req, res, next) => {
+    const origin = req.get('origin');
+    const host = req.get('x-forwarded-host') || req.get('host');
+    const canonicalOrigin = resolveCanonicalAllowedOrigin(origin, host, allowedOrigins);
+
+    if (canonicalOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', canonicalOrigin);
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, X-Requested-With, X-Bootstrap-Token, Authorization',
+      );
+      res.setHeader('Vary', 'Origin');
+    }
+
+    if (req.method === 'OPTIONS') {
+      if (origin && !canonicalOrigin) {
+        res.status(403).json({ error: 'Origem não autorizada.' });
+        return;
+      }
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   // CSRF check for all state-changing API routes
   app.use('/api', (req, res, next) => {
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
-      if (!isRequestCsrfSafe(req)) {
+      if (!isRequestCsrfSafe(req, allowedOrigins)) {
         res.status(403).json({ error: 'Origem ou cabeçalho de segurança inválido.' });
         return;
       }
@@ -291,6 +324,7 @@ export function createApp(
       apiContractVersion: store.apiContractVersion,
       persistenceTarget: 'postgresql+postgis (fastapi-alembic)',
       activePersistence: 'in-memory-preview',
+      dossiersStorageEnabled: isDossiersStorageEnabled(),
       identityMode: 'local-scrypt-httponly',
       futureIdentityProvider: 'keycloak',
       uptimeSeconds,
@@ -316,28 +350,96 @@ export function createApp(
     res.json({ commands });
   });
 
-  // 9. Search endpoint (real server call; zero mock data)
+  // 9. Search endpoint (queries real metadata_records first; falls back to tagged DADOS FICTÍCIOS docs)
   app.get('/api/search', requirePermission(store, 'search:execute'), (req: AuthedRequest, res) => {
     const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : '';
     const scope = typeof req.query.scope === 'string' ? req.query.scope.trim().slice(0, 40) : 'all';
+
+    const repoRecords = repo ? repo.listMetadata(undefined, false) : null;
+    const source = resolveDocumentsSource(repoRecords);
+    const items = source.docs
+      .filter((doc) => matchesDocumentQuery(doc, query, scope))
+      .map((doc) => ({
+        id: doc.id,
+        title: doc.title,
+        scope: doc.scope,
+        updatedAt: doc.updatedAt,
+        excerpt: doc.excerpt,
+        entityType: doc.entityType,
+        sourceRef: doc.sourceRef,
+        isSynthetic: doc.isSynthetic,
+        sourceBadge: doc.sourceBadge,
+      }));
 
     store.recordAudit({
       event: 'SEARCH_EXECUTED',
       actor: req.sinseSession!.identifier,
       outcome: 'ALLOWED',
       ip: getClientIp(req),
-      detail: `Pesquisa executada (âmbito: ${scope}, termos: ${query.length > 0 ? query.length + ' car.' : 'vazio'}).`,
+      detail: `Pesquisa executada (âmbito: ${scope}, resultados: ${items.length}, sintético: ${source.isSynthetic}).`,
     });
 
     res.json({
       query,
       scope,
-      items: [],
-      total: 0,
-      sourceConnected: false,
-      message: 'Nenhum repositório documental ligado neste ambiente de fundação.',
+      items,
+      total: items.length,
+      sourceConnected: source.sourceConnected,
+      isSynthetic: source.isSynthetic,
+      sourceBadge: source.sourceBadge,
+      message: source.isSynthetic
+        ? 'Fonte documental real vazia ou em preview — a apresentar registos sintéticos de Angola (DADOS FICTÍCIOS).'
+        : 'Resultados obtidos a partir dos registos activos de metadados.',
       executedAt: new Date().toISOString(),
     });
+  });
+
+  // 9b. Document source listing & reader (real metadata records or explicit DADOS FICTÍCIOS fallback)
+  app.get('/api/documents', requirePermission(store, 'documents:read'), (req: AuthedRequest, res) => {
+    const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : '';
+    const scope = typeof req.query.scope === 'string' ? req.query.scope.trim().slice(0, 40) : 'all';
+
+    const repoRecords = repo ? repo.listMetadata(undefined, false) : null;
+    const source = resolveDocumentsSource(repoRecords);
+    const items = source.docs.filter((doc) => matchesDocumentQuery(doc, query, scope));
+
+    store.recordAudit({
+      event: 'DOCUMENT_LIST_VIEWED',
+      actor: req.sinseSession!.identifier,
+      outcome: 'ALLOWED',
+      ip: getClientIp(req),
+      detail: `Lista documental consultada (${items.length} documentos, sintético: ${source.isSynthetic}).`,
+    });
+
+    res.json({
+      items,
+      total: items.length,
+      sourceConnected: source.sourceConnected,
+      isSynthetic: source.isSynthetic,
+      sourceBadge: source.sourceBadge,
+    });
+  });
+
+  app.get('/api/documents/:docId', requirePermission(store, 'documents:read'), (req: AuthedRequest, res) => {
+    const docId = String(req.params.docId ?? '').trim();
+    const repoRecords = repo ? repo.listMetadata(undefined, false) : null;
+    const source = resolveDocumentsSource(repoRecords);
+    const found = source.docs.find((doc) => doc.id === docId);
+
+    if (!found) {
+      res.status(404).json({ error: 'Documento não encontrado.' });
+      return;
+    }
+
+    store.recordAudit({
+      event: 'DOCUMENT_VIEWED',
+      actor: req.sinseSession!.identifier,
+      outcome: 'ALLOWED',
+      ip: getClientIp(req),
+      detail: `Documento consultado (${found.sourceRef}, sintético: ${found.isSynthetic}).`,
+    });
+
+    res.json({ document: found });
   });
 
   // 10. Audit events endpoint (restricted by RBAC)

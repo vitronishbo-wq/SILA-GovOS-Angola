@@ -104,6 +104,8 @@ def _public_resource(resource_id: str, required_permission: str) -> ResourceAttr
 # Any route calling _require_permission without an entry here fails closed.
 PROTECTED_RESOURCE_POLICIES: Final[dict[tuple[str, str], ResourceAttributes]] = {
     ("GET", "/api/search"): _public_resource("api:search", "search:execute"),
+    ("GET", "/api/documents"): _public_resource("api:documents:list", "documents:read"),
+    ("GET", "/api/documents/{doc_id}"): _public_resource("api:documents:read", "documents:read"),
     ("GET", "/api/audit"): _public_resource("api:audit", "audit:read"),
     ("GET", "/api/access/roles"): _public_resource("api:access:roles", "access:read"),
     ("GET", "/api/metadata"): _public_resource("api:metadata:list", "metadata:read"),
@@ -160,7 +162,7 @@ class RouteAccessPolicy:
     audit_mode: str
 
 
-# Explicit, exhaustive access matrix for all 36 FastAPI route registrations.
+# Explicit, exhaustive access matrix for all 38 FastAPI route registrations.
 # Public routes are declared explicitly — never inferred from missing clearance.
 # Categories:
 #   - public_unauthenticated: health/status/contract endpoints (no session, no clearance)
@@ -179,6 +181,8 @@ ROUTE_ACCESS_MATRIX: Final[dict[tuple[str, str], RouteAccessPolicy]] = {
     ("POST", "/api/auth/logout"): RouteAccessPolicy("auth_lifecycle", None, None, (), "auth_audit"),
     ("GET", "/api/commands"): RouteAccessPolicy("session_filtered", None, CLEARANCE_PUBLICO, (), "none"),
     ("GET", "/api/search"): RouteAccessPolicy("protected_public", "search:execute", CLEARANCE_PUBLICO, (), "pre_and_post_mandatory"),
+    ("GET", "/api/documents"): RouteAccessPolicy("protected_public", "documents:read", CLEARANCE_PUBLICO, (), "pre_and_post_mandatory"),
+    ("GET", "/api/documents/{doc_id}"): RouteAccessPolicy("protected_public", "documents:read", CLEARANCE_PUBLICO, (), "pre_and_post_mandatory"),
     ("GET", "/api/audit"): RouteAccessPolicy("protected_admin", "audit:read", CLEARANCE_PUBLICO, (), "pre_and_post_mandatory"),
     ("GET", "/api/access/roles"): RouteAccessPolicy("protected_admin", "access:read", CLEARANCE_PUBLICO, (), "pre_op_mandatory"),
     ("GET", "/api/metadata"): RouteAccessPolicy("protected_public", "metadata:read", CLEARANCE_PUBLICO, (), "pre_op_mandatory"),

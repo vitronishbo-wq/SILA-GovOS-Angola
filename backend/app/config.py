@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from urllib.parse import urlparse
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -24,6 +25,7 @@ class Settings(BaseSettings):
     sinse_enable_bootstrap: bool = False
     sinse_bootstrap_token: str = ""
     sinse_allow_memory_repo: bool = False
+    dossiers_storage_enabled: bool = False
 
     @field_validator("api_contract_version")
     @classmethod
@@ -35,8 +37,40 @@ class Settings(BaseSettings):
             )
         return cleaned
 
+    @field_validator("dossiers_storage_enabled", mode="before")
+    @classmethod
+    def validate_dossiers_storage_enabled(cls, value: object) -> bool:
+        if value is None:
+            return False
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            norm = value.strip().lower()
+            if norm in ("", "false"):
+                return False
+            if norm == "true":
+                return True
+        raise ValueError(
+            "DOSSIERS_STORAGE_ENABLED inválido: permitidos 'true', 'false' ou ausente."
+        )
+
     def parsed_origins(self) -> list[str]:
-        return [o.strip() for o in self.allowed_origins.split(",") if o.strip()]
+        result: list[str] = []
+        seen: set[str] = set()
+        for raw_part in self.allowed_origins.split(","):
+            cleaned = raw_part.strip().rstrip("/")
+            if not cleaned or cleaned == "*":
+                continue
+            parsed = urlparse(cleaned)
+            scheme = parsed.scheme.lower()
+            netloc = parsed.netloc.lower()
+            if scheme not in {"http", "https"} or not netloc or parsed.username or parsed.password:
+                continue
+            canonical = f"{scheme}://{netloc}"
+            if canonical not in seen:
+                seen.add(canonical)
+                result.append(canonical)
+        return result
 
 
 @lru_cache

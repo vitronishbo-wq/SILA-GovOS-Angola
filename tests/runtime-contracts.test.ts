@@ -4,9 +4,12 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   ROUTE_OWNERSHIP_MATRIX,
+  buildApiUrl,
   classifyBackendRuntime,
   fetchBackendRuntime,
+  normalizeBaseUrl,
   resetRuntimeCacheForTests,
+  resolveApiBaseUrl,
   resolveRouteSupport,
 } from '../src/api/runtime';
 import {
@@ -58,7 +61,7 @@ function extractExpressRoutes(): Set<string> {
   return routes;
 }
 
-test('route ownership matrix matches actual FastAPI and Express routes (25 shared, 11 FastAPI-only, 7 Express-only)', () => {
+test('route ownership matrix matches actual FastAPI and Express routes (27 shared, 11 FastAPI-only, 7 Express-only)', () => {
   const fastapiRoutes = extractFastApiRoutes();
   const expressRoutes = extractExpressRoutes();
 
@@ -70,7 +73,7 @@ test('route ownership matrix matches actual FastAPI and Express routes (25 share
   const expectedFastApiOnly = ROUTE_OWNERSHIP_MATRIX.fastapiOnly.map((r) => formatKey(r.method, r.path)).sort();
   const expectedExpressOnly = ROUTE_OWNERSHIP_MATRIX.expressOnly.map((r) => formatKey(r.method, r.path)).sort();
 
-  assert.equal(actualShared.length, 25);
+  assert.equal(actualShared.length, 27);
   assert.equal(actualFastApiOnly.length, 11);
   assert.equal(actualExpressOnly.length, 7);
 
@@ -223,4 +226,20 @@ test('apiClient enforces pagination 25/100 and does not mask HTTP 401/403/404/50
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test('runtime URL resolution normalizes trailing slashes and avoids same-origin CORS drift', () => {
+  assert.equal(normalizeBaseUrl('https://sinse-api.onrender.com///'), 'https://sinse-api.onrender.com');
+  assert.equal(normalizeBaseUrl('ftp://invalid.example'), '');
+  assert.equal(resolveApiBaseUrl({ envApiUrl: '', currentOrigin: 'http://localhost:3000' }), '');
+  assert.equal(
+    resolveApiBaseUrl({ envApiUrl: 'http://localhost:3000/', currentOrigin: 'http://localhost:3000' }),
+    '',
+  );
+  assert.equal(
+    resolveApiBaseUrl({ envApiUrl: 'https://sinse-api.onrender.com/', currentOrigin: 'https://sila-govos-angola.web.app' }),
+    'https://sinse-api.onrender.com',
+  );
+  assert.equal(buildApiUrl('api/health', 'https://sinse-api.onrender.com/'), 'https://sinse-api.onrender.com/api/health');
+  assert.equal(buildApiUrl('/api/health', ''), '/api/health');
 });
