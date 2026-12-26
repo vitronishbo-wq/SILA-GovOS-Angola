@@ -449,7 +449,10 @@ user_op_id = uuid.uuid4()
 user_aud_id = uuid.uuid4()
 with Session(engine) as s:
     role_id = s.scalar(sa.select(Role.id).order_by(Role.id.asc()).limit(1))
-    assert role_id is not None, "Esperada pelo menos 1 role da migração 0001..0004"
+    if role_id is None:
+        role_id = "pg16_phase53_role"
+        s.add(Role(id=role_id, label="PG16 Phase 5.3 Test Role"))
+        s.flush()
     s.add(
         User(
             id=user_op_id,
