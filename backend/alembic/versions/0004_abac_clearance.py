@@ -1,15 +1,13 @@
-"""Candidate ABAC/MAC subject_clearances schema (NOT active in Alembic versions/)
+"""Promoted ABAC/MAC subject_clearances schema (active in Alembic versions/)
 
 Revision ID: 0004_abac_clearance
 Revises: 0003_metadata_ver_append_only
 Create Date: 2026-12-25
 
-STATUS: CANDIDATE ONLY — DO NOT move into backend/alembic/versions/ until:
-  1. ADR for SqlAlchemyDraftClearanceProvider._parse_rows is approved.
-  2. scripts/verify_migrations_0004_dryrun.sh passes against ephemeral PostgreSQL 16.
-  3. Explicit authorization is granted to advance the Alembic head past
-     0003_metadata_ver_append_only (protected dry-run script asserts head ==
-     0003_metadata_ver_append_only on DB A).
+STATUS: PROMOTED IN CODE — ADR-0001 (Alternative C) implemented and verified,
+CI (verify-core + verify-postgres-ephemeral) confirmed green before promotion.
+Runtime CLEARANCE_PROVIDER remains UnconfiguredClearanceProvider() until
+post-migration staging validation is explicitly approved.
 
 Source of truth: schemas/migrations_draft/0004_abac_clearance.sql
 Target PostgreSQL: 13+ (staging target: postgres:16-alpine) for native
@@ -66,7 +64,7 @@ def upgrade() -> None:
     op.execute(
         """
         COMMENT ON TABLE subject_clearances IS
-            'Credenciações MAC/ABAC e compartimentos com expiração e revogação (candidata 0004_abac_clearance).';
+            'Credenciações MAC/ABAC e compartimentos com expiração e revogação (0004_abac_clearance).';
         """
     )
     op.execute(

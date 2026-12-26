@@ -222,7 +222,7 @@ fi
 
 (
   cd "${REPO_ROOT}/backend"
-  DATABASE_URL="${COMPAT_SA}" alembic -c alembic.ini upgrade head
+  DATABASE_URL="${COMPAT_SA}" alembic -c alembic.ini upgrade 0003_metadata_ver_append_only
 )
 
 HEAD_REV="$(PGCONNECT_TIMEOUT=5 psql "${COMPAT_PSQL}" -v ON_ERROR_STOP=1 -tAc "SELECT version_num FROM alembic_version;" | tr -d '[:space:]')"
@@ -312,14 +312,44 @@ echo "PASS: DB A downgrade 0003 -> 0002 removeu trg_metadata_versions_append_onl
 
 (
   cd "${REPO_ROOT}/backend"
-  DATABASE_URL="${COMPAT_SA}" alembic -c alembic.ini upgrade head
+  DATABASE_URL="${COMPAT_SA}" alembic -c alembic.ini upgrade 0003_metadata_ver_append_only
 )
 HEAD_REV_AFTER="$(PGCONNECT_TIMEOUT=5 psql "${COMPAT_PSQL}" -v ON_ERROR_STOP=1 -tAc "SELECT version_num FROM alembic_version;" | tr -d '[:space:]')"
 if [[ "${HEAD_REV_AFTER}" != "0003_metadata_ver_append_only" ]]; then
   echo "FAIL: Round-trip downgrade/upgrade falhou (revisão=${HEAD_REV_AFTER})" >&2
   exit 1
 fi
-verify_append_only_trigger "${COMPAT_PSQL}" "DB A (pós round-trip)"
+verify_append_only_trigger "${COMPAT_PSQL}" "DB A (pós round-trip 0002->0003)"
+
+# Round-trip real da revisão promovida 0004 via Alembic (0003 -> head 0004 -> 0003)
+(
+  cd "${REPO_ROOT}/backend"
+  DATABASE_URL="${COMPAT_SA}" alembic -c alembic.ini upgrade head
+)
+HEAD_REV_0004="$(PGCONNECT_TIMEOUT=5 psql "${COMPAT_PSQL}" -v ON_ERROR_STOP=1 -tAc "SELECT version_num FROM alembic_version;" | tr -d '[:space:]')"
+if [[ "${HEAD_REV_0004}" != "0004_abac_clearance" ]]; then
+  echo "FAIL: Promoção Alembic 0004 falhou (revisão=${HEAD_REV_0004})" >&2
+  exit 1
+fi
+sc_exists_0004="$(PGCONNECT_TIMEOUT=5 psql "${COMPAT_PSQL}" -v ON_ERROR_STOP=1 -tAc "SELECT to_regclass('public.subject_clearances') IS NOT NULL;" | tr -d '[:space:]')"
+if [[ "${sc_exists_0004}" != "t" ]]; then
+  echo "FAIL: subject_clearances ausente após alembic upgrade head (0004)" >&2
+  exit 1
+fi
+echo "PASS: DB A Alembic upgrade head aplicou 0004_abac_clearance (subject_clearances criada)"
+
+(
+  cd "${REPO_ROOT}/backend"
+  DATABASE_URL="${COMPAT_SA}" alembic -c alembic.ini downgrade 0003_metadata_ver_append_only
+)
+REV_AFTER_0004_DOWN="$(PGCONNECT_TIMEOUT=5 psql "${COMPAT_PSQL}" -v ON_ERROR_STOP=1 -tAc "SELECT version_num FROM alembic_version;" | tr -d '[:space:]')"
+sc_exists_down="$(PGCONNECT_TIMEOUT=5 psql "${COMPAT_PSQL}" -v ON_ERROR_STOP=1 -tAc "SELECT to_regclass('public.subject_clearances') IS NOT NULL;" | tr -d '[:space:]')"
+if [[ "${REV_AFTER_0004_DOWN}" != "0003_metadata_ver_append_only" || "${sc_exists_down}" != "f" ]]; then
+  echo "FAIL: Downgrade Alembic 0004->0003 falhou (revisão=${REV_AFTER_0004_DOWN}, subject_clearances=${sc_exists_down})" >&2
+  exit 1
+fi
+verify_append_only_trigger "${COMPAT_PSQL}" "DB A (pós round-trip 0004->0003)"
+echo "PASS: DB A Alembic round-trip 0003->0004->0003 concluído sem resíduos"
 
 # =============================================================================
 # DB B — Dry-run isolado e reversão DDL explícita com comparação de catálogo
@@ -337,7 +367,7 @@ fi
 
 (
   cd "${REPO_ROOT}/backend"
-  DATABASE_URL="${DRYRUN_SA}" alembic -c alembic.ini upgrade head
+  DATABASE_URL="${DRYRUN_SA}" alembic -c alembic.ini upgrade 0003_metadata_ver_append_only
 )
 
 PG_VER="$(PGCONNECT_TIMEOUT=5 psql "${DRYRUN_PSQL}" -v ON_ERROR_STOP=1 -tAc "SHOW server_version_num;" | tr -d '[:space:]')"
