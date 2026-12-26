@@ -12,6 +12,10 @@ import type {
   CrossLinkQuery,
   DossierPreviewListResponse,
   DossierWorkspaceRecord,
+  FailClosed503Response,
+  FastApiOsintStatusResponse,
+  FastApiTriageResponse,
+  HealthResponse,
   IdentifyResponse,
   MetadataPayload,
   MetadataRecord,
@@ -601,6 +605,68 @@ export function validateDossierPreviewListResponse(raw: unknown): DossierPreview
   };
 }
 
+export function validateHealthResponse(raw: unknown): HealthResponse {
+  if (
+    !isPlainRecord(raw) ||
+    typeof raw.status !== 'string' ||
+    typeof raw.service !== 'string' ||
+    typeof raw.legalDesignation !== 'string' ||
+    typeof raw.apiContractVersion !== 'string' ||
+    typeof raw.timestamp !== 'string'
+  ) {
+    throw new ApiError('Resposta de saúde inválida.', 502, { code: 'INVALID_ENVELOPE' });
+  }
+  return {
+    status: raw.status,
+    service: raw.service,
+    legalDesignation: raw.legalDesignation,
+    apiContractVersion: raw.apiContractVersion,
+    timestamp: raw.timestamp,
+  };
+}
+
+export function validateFastApiOsintStatusResponse(raw: unknown): FastApiOsintStatusResponse {
+  if (!isPlainRecord(raw) || !Array.isArray(raw.providers) || typeof raw.live_enabled !== 'boolean') {
+    throw new ApiError('Resposta de estado OSINT fora do contrato.', 502, {
+      code: 'INVALID_ENVELOPE',
+    });
+  }
+  return {
+    providers: raw.providers.filter(isPlainRecord),
+    live_enabled: raw.live_enabled,
+  };
+}
+
+export function validateFastApiTriageResponse(raw: unknown): FastApiTriageResponse {
+  if (
+    !isPlainRecord(raw) ||
+    !Array.isArray(raw.items) ||
+    typeof raw.total !== 'number' ||
+    typeof raw.actionsEnabled !== 'boolean' ||
+    typeof raw.actionsDisabledReason !== 'string'
+  ) {
+    throw new ApiError('Resposta de triagem fora do contrato.', 502, {
+      code: 'INVALID_ENVELOPE',
+    });
+  }
+  return {
+    code: typeof raw.code === 'string' ? raw.code : undefined,
+    error: typeof raw.error === 'string' ? raw.error : undefined,
+    mode: typeof raw.mode === 'string' ? raw.mode : undefined,
+    health: typeof raw.health === 'string' ? raw.health : undefined,
+    error_code: validateOsintErrorCode(raw.error_code),
+    storage_mode: typeof raw.storage_mode === 'string' ? raw.storage_mode : undefined,
+    repository_available:
+      typeof raw.repository_available === 'boolean' ? raw.repository_available : undefined,
+    is_synthetic: typeof raw.is_synthetic === 'boolean' ? raw.is_synthetic : undefined,
+    items: raw.items.filter(isPlainRecord),
+    total: raw.total,
+    actionsEnabled: raw.actionsEnabled,
+    actionsDisabledReason: raw.actionsDisabledReason,
+    provenance: isPlainRecord(raw.provenance) ? raw.provenance : undefined,
+  };
+}
+
 async function requestJson<T>(
   path: string,
   init?: RequestInit & { timeoutMs?: number },
@@ -668,6 +734,11 @@ async function requestJson<T>(
 }
 
 export const apiClient = {
+  getHealth: async (timeoutMs = 5000): Promise<HealthResponse> => {
+    const raw = await requestJson<unknown>('/api/health', { timeoutMs });
+    return validateHealthResponse(raw);
+  },
+
   getSession: () => requestJson<SessionResponse>('/api/auth/session'),
 
   identify: (identifier: string) =>
@@ -720,6 +791,9 @@ export const apiClient = {
     return requestJson<ApiEnvelope<MetadataRecord[]>>(`/api/metadata${qs ? `?${qs}` : ''}`);
   },
 
+  getMetadata: (id: string) =>
+    requestJson<ApiEnvelope<MetadataRecord>>(`/api/metadata/${encodeURIComponent(id)}`),
+
   createMetadata: (payload: MetadataPayload) =>
     requestJson<ApiEnvelope<MetadataRecord>>('/api/metadata', {
       method: 'POST',
@@ -732,6 +806,12 @@ export const apiClient = {
       body: JSON.stringify(payload),
     }),
 
+  patchMetadata: (id: string, payload: Partial<MetadataPayload>) =>
+    requestJson<ApiEnvelope<MetadataRecord>>(`/api/metadata/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
   archiveMetadata: (id: string) =>
     requestJson<ApiEnvelope<MetadataRecord>>(`/api/metadata/${encodeURIComponent(id)}`, {
       method: 'DELETE',
@@ -739,6 +819,9 @@ export const apiClient = {
 
   getMetadataHistory: (id: string) =>
     requestJson<ApiEnvelope<MetadataVersionEntry[]>>(`/api/metadata/${encodeURIComponent(id)}/history`),
+
+  getMetadataVersions: (id: string) =>
+    requestJson<ApiEnvelope<MetadataVersionEntry[]>>(`/api/metadata/${encodeURIComponent(id)}/versions`),
 
   executeCrossLink: (query: CrossLinkQuery) =>
     requestJson<ApiEnvelope<TaskJob>>('/api/cross-link/query', {
@@ -784,6 +867,50 @@ export const apiClient = {
     return validateConnectorEnvelope(raw);
   },
 
+  getOsintStatus: async (timeoutMs = 8000): Promise<FastApiOsintStatusResponse> => {
+    const raw = await requestJson<unknown>('/api/connectors/osint/status', { timeoutMs });
+    return validateFastApiOsintStatusResponse(raw);
+  },
+
+  queryOsint: async (
+    providerId: OsintProviderId,
+    payload: OsintPreviewQueryRequest,
+    timeoutMs = 10000,
+  ): Promise<ConnectorEnvelope> => {
+    const raw = await requestJson<unknown>(
+      `/api/connectors/osint/${encodeURIComponent(providerId)}/query`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        timeoutMs,
+      },
+    );
+    return validateConnectorEnvelope(raw);
+  },
+
+  getTriage: async (timeoutMs = 8000): Promise<FastApiTriageResponse> => {
+    const raw = await requestJson<unknown>('/api/triage', { timeoutMs });
+    return validateFastApiTriageResponse(raw);
+  },
+
+  promoteTriageItem: (itemId: string, timeoutMs = 8000) =>
+    requestJson<FailClosed503Response>(
+      `/api/triage/${encodeURIComponent(itemId)}/promote`,
+      {
+        method: 'POST',
+        timeoutMs,
+      },
+    ),
+
+  discardTriageItem: (itemId: string, timeoutMs = 8000) =>
+    requestJson<FailClosed503Response>(
+      `/api/triage/${encodeURIComponent(itemId)}/discard`,
+      {
+        method: 'POST',
+        timeoutMs,
+      },
+    ),
+
   getOsintPreviewStatus: async (timeoutMs = 8000): Promise<OsintPreviewStatusResponse> => {
     const raw = await requestJson<unknown>('/api/preview/osint/status', { timeoutMs });
     return validateOsintPreviewStatusResponse(raw);
@@ -810,10 +937,35 @@ export const apiClient = {
     return validateOsintPreviewTriageResponse(raw);
   },
 
+  promoteOsintPreviewTriageItem: (itemId: string, timeoutMs = 8000) =>
+    requestJson<FailClosed503Response>(
+      `/api/preview/triage/${encodeURIComponent(itemId)}/promote`,
+      {
+        method: 'POST',
+        timeoutMs,
+      },
+    ),
+
+  discardOsintPreviewTriageItem: (itemId: string, timeoutMs = 8000) =>
+    requestJson<FailClosed503Response>(
+      `/api/preview/triage/${encodeURIComponent(itemId)}/discard`,
+      {
+        method: 'POST',
+        timeoutMs,
+      },
+    ),
+
   getDossiersPreview: async (timeoutMs = 8000): Promise<DossierPreviewListResponse> => {
     const raw = await requestJson<unknown>('/api/preview/dossiers', { timeoutMs });
     return validateDossierPreviewListResponse(raw);
   },
+
+  createDossierPreview: (payload: Record<string, unknown>, timeoutMs = 8000) =>
+    requestJson<FailClosed503Response>('/api/preview/dossiers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      timeoutMs,
+    }),
 };
 
 export interface CorrelationCriteria {

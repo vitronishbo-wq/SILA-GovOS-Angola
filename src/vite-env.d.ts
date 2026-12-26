@@ -8,6 +8,8 @@ interface ImportMeta {
   readonly env: ImportMetaEnv;
 }
 
+declare const __SINSE_BUILD_ID__: string;
+
 declare module '*.jpg' {
   const content: string;
   export default content;

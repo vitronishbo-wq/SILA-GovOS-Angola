@@ -87,7 +87,7 @@ export interface CommandDefinition {
   category: 'Navegação' | 'Operações' | 'Segurança' | 'Sistema';
   shortcut?: string;
   requiredPermission: Permission;
-  windowType: 'search' | 'document' | 'audit' | 'access' | 'status';
+  windowType: 'search' | 'document' | 'audit' | 'access' | 'status' | 'connectors' | 'workspace';
   available: boolean;
   description: string;
 }
@@ -179,6 +179,33 @@ export const COMMAND_CATALOG: CommandDefinition[] = [
     windowType: 'access',
     available: true,
     description: 'Verificar sessão activa, perfil e matriz de permissões.',
+  },
+  {
+    id: 'open-access-tearline',
+    label: 'Controlo de Acesso — Tear-Line / ABAC',
+    category: 'Segurança',
+    requiredPermission: 'access:read',
+    windowType: 'access',
+    available: true,
+    description: 'Abrir separador Tear-Line & ABAC (read-only fail-closed).',
+  },
+  {
+    id: 'open-connectors',
+    label: 'Conectores & Triagem OSINT',
+    category: 'Operações',
+    requiredPermission: 'search:execute',
+    windowType: 'connectors',
+    available: true,
+    description: 'Abrir janela isolada de conectores agnósticos, OSINT preview e triagem.',
+  },
+  {
+    id: 'open-workspace',
+    label: 'Dossiers, Grafo & Linha Temporal',
+    category: 'Operações',
+    requiredPermission: 'search:execute',
+    windowType: 'workspace',
+    available: true,
+    description: 'Abrir workspace analítico isolado de dossiers, grafo e linha temporal.',
   },
   {
     id: 'open-status',

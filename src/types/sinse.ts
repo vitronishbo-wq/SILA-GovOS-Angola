@@ -104,7 +104,14 @@ export interface SearchResponse {
   executedAt: string;
 }
 
-export type WindowType = 'search' | 'document' | 'audit' | 'access' | 'status';
+export type WindowType =
+  | 'search'
+  | 'document'
+  | 'audit'
+  | 'access'
+  | 'status'
+  | 'connectors'
+  | 'workspace';
 
 export interface OperationalWindow {
   id: string;
@@ -119,6 +126,7 @@ export interface OperationalWindow {
   maximized: boolean;
   payload?: {
     initialQuery?: string;
+    initialTab?: 'session' | 'tear-line';
     documentName?: string;
     documentContent?: string;
     documentMetadata?: Record<string, string>;
@@ -452,5 +460,42 @@ export interface DossierPreviewListResponse {
   checkedAt: string;
 }
 
+export interface HealthResponse {
+  status: string;
+  service: string;
+  legalDesignation: string;
+  apiContractVersion: string;
+  timestamp: string;
+}
 
+export interface FastApiOsintStatusResponse {
+  providers: Array<Record<string, unknown>>;
+  live_enabled: boolean;
+}
 
+export interface FastApiTriageResponse {
+  code?: string;
+  error?: string;
+  mode?: string;
+  health?: string;
+  error_code?: string | null;
+  storage_mode?: string;
+  repository_available?: boolean;
+  is_synthetic?: boolean;
+  items: Array<Record<string, unknown>>;
+  total: number;
+  actionsEnabled: boolean;
+  actionsDisabledReason: string;
+  provenance?: Record<string, unknown>;
+}
+
+export interface FailClosed503Response {
+  contractVersion?: string;
+  requestId?: string;
+  code: string;
+  error: string;
+  storageMode?: string;
+  storage_mode?: string;
+  is_synthetic?: boolean;
+  actionsEnabled: boolean;
+}

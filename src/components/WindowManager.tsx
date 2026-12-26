@@ -18,6 +18,7 @@ import { apiClient, ApiError, type CorrelationResponse } from '../api/client';
 import { AccessControlView, useAccessControl } from './AccessControl';
 import { AuditServiceView } from './AuditService';
 import { ConnectorsPanel } from './ConnectorsPanel';
+import { DossiersWorkspacePanel } from './DossiersWorkspacePanel';
 import { SystemStatusView } from './SystemStatus';
 import type {
   MetadataRecord,
@@ -1024,8 +1025,20 @@ export function WindowManager({
                 />
               )}
               {win.type === 'audit' && <AuditServiceView />}
-              {win.type === 'access' && <AccessControlView />}
+              {win.type === 'access' && (
+                <AccessControlView initialTab={win.payload?.initialTab} />
+              )}
               {win.type === 'status' && <SystemStatusView />}
+              {win.type === 'connectors' && (
+                <div className="h-full flex flex-col overflow-hidden" data-window="ConnectorsTriageWindow">
+                  <ConnectorsPanel />
+                </div>
+              )}
+              {win.type === 'workspace' && (
+                <div className="h-full flex flex-col overflow-auto sinse-scroll p-2.5" data-window="GothamWorkspaceWindow">
+                  <DossiersWorkspacePanel defaultExpanded />
+                </div>
+              )}
             </div>
 
             {/* Resize handle */}

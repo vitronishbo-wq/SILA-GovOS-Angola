@@ -45,9 +45,12 @@ export const CONNECTOR_ERROR_MESSAGES: Record<string, string> = {
   PREVIEW_NO_LIVE_PROBE: 'Runtime de preview sem adaptador externo nem sonda de conectividade verificada.',
   INVALID_OSINT_PROVIDER: 'Provedor OSINT inválido ou não suportado.',
   TRIAGE_MUTATION_DISABLED: 'Promoção e descarte persistentes desactivados neste ambiente de preview.',
+  TRIAGE_STORAGE_NOT_CONFIGURED: 'Armazenamento persistente de triagem não configurado (HTTP 503 fail-closed).',
   PERSISTENCE_NOT_CONFIGURED: 'Persistência não configurada neste ambiente (fail-closed).',
   DOSSIER_STORAGE_NOT_CONFIGURED: 'Armazenamento persistente de dossiers não configurado/homologado.',
   CLEARANCE_PROVIDER_UNCONFIGURED: 'Provedor de clearance não homologado — conteúdo acima de PUBLICO retido.',
+  CLEARANCE_POLICY_CONFLICT_DENIED: 'Conflito de credenciação detectado — acesso negado (fail-closed).',
+  DISCLOSURE_ABOVE_PUBLICO_BLOCKED: 'Divulgação acima de PUBLICO bloqueada até homologação de credenciação.',
   UNKNOWN_ERROR: 'Falha inesperada ao processar a resposta do conector.',
 };
 

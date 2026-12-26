@@ -17,8 +17,10 @@ const WINDOW_DEFAULTS: Record<
   search: { title: 'Pesquisa Operacional', width: 520, height: 380, permission: 'search:execute' },
   document: { title: 'Leitura Documental', width: 640, height: 480, permission: 'documents:read' },
   audit: { title: 'Registo de Auditoria', width: 760, height: 420, permission: 'audit:read', singleton: true },
-  access: { title: 'Controlo de Acesso', width: 580, height: 420, permission: 'access:read', singleton: true },
+  access: { title: 'Controlo de Acesso', width: 620, height: 460, permission: 'access:read', singleton: true },
   status: { title: 'Estado do Sistema', width: 480, height: 400, singleton: true },
+  connectors: { title: 'Conectores & Triagem', width: 780, height: 560, permission: 'search:execute' },
+  workspace: { title: 'Dossiers, Grafo & Linha Temporal', width: 900, height: 580, permission: 'search:execute' },
 };
 
 function AppShellInner() {

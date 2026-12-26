@@ -98,11 +98,20 @@ export function useAccessControl(): AccessControlContextValue {
   return ctx;
 }
 
-export function AccessControlView() {
+export function AccessControlView({
+  initialTab = 'session',
+}: {
+  initialTab?: 'session' | 'tear-line';
+} = {}) {
   const { authenticated, user, session, hasPermission, refreshSession } = useAccessControl();
+  const [activeTab, setActiveTab] = useState<'session' | 'tear-line'>(initialTab);
   const [roles, setRoles] = useState<RoleDefinition[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
 
   const loadRoles = useCallback(async () => {
     if (!authenticated || !hasPermission('access:read')) return;
@@ -132,11 +141,32 @@ export function AccessControlView() {
   }
 
   return (
-    <div className="h-full flex flex-col text-xs text-zinc-200 sinse-scroll overflow-y-auto">
-      <div className="flex items-center justify-between px-4 py-2.5 border-b border-[#23262c]">
-        <div className="flex items-center gap-2 text-zinc-300">
-          <ShieldCheck className="w-3.5 h-3.5 text-[#c9a24b]" aria-hidden="true" />
-          <span className="font-medium">Sessão e Permissões</span>
+    <div className="h-full flex flex-col text-xs text-zinc-200 overflow-hidden">
+      <div className="flex items-center justify-between px-4 py-2 border-b border-[#23262c] shrink-0 bg-[#121418]">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <ShieldCheck className="w-3.5 h-3.5 text-[#c9a24b] shrink-0" aria-hidden="true" />
+          <button
+            type="button"
+            onClick={() => setActiveTab('session')}
+            className={`px-2 py-0.5 text-[11px] rounded transition-colors cursor-pointer whitespace-nowrap ${
+              activeTab === 'session'
+                ? 'bg-zinc-800 text-zinc-100'
+                : 'text-zinc-500 hover:text-zinc-300'
+            }`}
+          >
+            Sessão &amp; Perfis
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('tear-line')}
+            className={`px-2 py-0.5 text-[11px] rounded transition-colors cursor-pointer whitespace-nowrap ${
+              activeTab === 'tear-line'
+                ? 'bg-zinc-800 text-zinc-100'
+                : 'text-zinc-500 hover:text-zinc-300'
+            }`}
+          >
+            Tear-Line &amp; ABAC
+          </button>
         </div>
         <button
           type="button"
@@ -144,67 +174,119 @@ export function AccessControlView() {
             void refreshSession();
             void loadRoles();
           }}
-          className="inline-flex items-center gap-1.5 px-2 py-1 text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70 rounded transition-colors cursor-pointer"
+          className="inline-flex items-center gap-1.5 px-2 py-1 text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70 rounded transition-colors cursor-pointer shrink-0"
         >
           <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
           <span>Actualizar</span>
         </button>
       </div>
 
-      <div className="p-4 space-y-4">
-        <section className="space-y-1.5 border-b border-[#23262c] pb-4">
-          <div className="grid grid-cols-[120px_1fr] gap-y-1.5 text-[11px]">
-            <span className="text-zinc-500">Identificador</span>
-            <span className="font-mono text-zinc-100">{user.identifier}</span>
-            <span className="text-zinc-500">Perfil</span>
-            <span className="text-zinc-200">{user.roleLabel}</span>
-            <span className="text-zinc-500">ID Sessão</span>
-            <span className="font-mono text-zinc-400 truncate">{session.id}</span>
-            <span className="text-zinc-500">Expira em</span>
-            <span className="font-mono text-zinc-400 tabular-nums">
-              {new Date(session.expiresAt).toLocaleString('pt-AO', { hour12: false })}
-            </span>
-          </div>
-        </section>
+      <div className="flex-1 min-h-0 overflow-y-auto sinse-scroll p-4 space-y-4">
+        {activeTab === 'session' ? (
+          <>
+            <section className="space-y-1.5 border-b border-[#23262c] pb-4">
+              <div className="grid grid-cols-[120px_1fr] gap-y-1.5 text-[11px]">
+                <span className="text-zinc-500">Identificador</span>
+                <span className="font-mono text-zinc-100">{user.identifier}</span>
+                <span className="text-zinc-500">Perfil</span>
+                <span className="text-zinc-200">{user.roleLabel}</span>
+                <span className="text-zinc-500">ID Sessão</span>
+                <span className="font-mono text-zinc-400 truncate">{session.id}</span>
+                <span className="text-zinc-500">Expira em</span>
+                <span className="font-mono text-zinc-400 tabular-nums">
+                  {new Date(session.expiresAt).toLocaleString('pt-AO', { hour12: false })}
+                </span>
+              </div>
+            </section>
 
-        <section className="space-y-2">
-          <h3 className="text-[11px] font-medium text-zinc-400">Permissões activas</h3>
-          <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[11px] text-zinc-200">
-            {user.permissions.map((perm, idx) => (
-              <span key={perm} className="inline-flex items-center gap-2">
-                {idx > 0 && <span className="text-zinc-700" aria-hidden="true">·</span>}
-                <span>{perm}</span>
-              </span>
-            ))}
-          </div>
-        </section>
+            <section className="space-y-2">
+              <h3 className="text-[11px] font-medium text-zinc-400">Permissões activas</h3>
+              <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[11px] text-zinc-200">
+                {user.permissions.map((perm, idx) => (
+                  <span key={perm} className="inline-flex items-center gap-2">
+                    {idx > 0 && <span className="text-zinc-700" aria-hidden="true">·</span>}
+                    <span>{perm}</span>
+                  </span>
+                ))}
+              </div>
+            </section>
 
-        {error && <p className="text-[11px] text-red-400">{error}</p>}
+            {error && <p className="text-[11px] text-red-400">{error}</p>}
 
-        {roles.length > 0 && (
-          <section className="space-y-2 pt-2 border-t border-[#23262c]">
-            <h3 className="text-[11px] font-medium text-zinc-400">Matriz de perfis (servidor)</h3>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-[11px]">
-                <thead>
-                  <tr className="border-b border-[#23262c] text-zinc-500">
-                    <th className="py-1.5 pr-3 font-medium">Perfil</th>
-                    <th className="py-1.5 font-medium">Permissões</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {roles.map((role) => (
-                    <tr key={role.id} className="border-b border-[#1c1f24] last:border-b-0">
-                      <td className="py-1.5 pr-3 font-mono text-zinc-200 whitespace-nowrap align-top">
-                        {role.id}
-                      </td>
-                      <td className="py-1.5 font-mono text-zinc-400">
-                        {role.permissions.join(', ')}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            {roles.length > 0 && (
+              <section className="space-y-2 pt-2 border-t border-[#23262c]">
+                <h3 className="text-[11px] font-medium text-zinc-400">Matriz de perfis (servidor)</h3>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-[11px]">
+                    <thead>
+                      <tr className="border-b border-[#23262c] text-zinc-500">
+                        <th className="py-1.5 pr-3 font-medium">Perfil</th>
+                        <th className="py-1.5 font-medium">Permissões</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {roles.map((role) => (
+                        <tr key={role.id} className="border-b border-[#1c1f24] last:border-b-0">
+                          <td className="py-1.5 pr-3 font-mono text-zinc-200 whitespace-nowrap align-top">
+                            {role.id}
+                          </td>
+                          <td className="py-1.5 font-mono text-zinc-400">
+                            {role.permissions.join(', ')}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
+          </>
+        ) : (
+          <section
+            aria-label="Estado Tear-Line e ABAC/MAC"
+            className="space-y-3 text-[11px]"
+          >
+            <div className="p-2.5 border border-[#c9a24b]/35 bg-[#1a160f] rounded text-[#e0bd6d] font-mono flex items-start gap-2">
+              <Lock className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="space-y-1">
+                <p className="font-medium">CLEARANCE_PROVIDER_UNCONFIGURED (fail-closed)</p>
+                <p className="text-[10px] text-[#e0bd6d]/90">
+                  O provedor activo permanece UnconfiguredClearanceProvider(). Toda divulgação acima
+                  de PUBLICO e qualquer persistência Tear-Line permanecem bloqueadas (HTTP 503).
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-[150px_1fr] gap-y-1.5 font-mono text-[10px] border-b border-[#23262c] pb-3">
+              <span className="text-zinc-500">Tecto efectivo</span>
+              <span className="text-zinc-100">PUBLICO</span>
+              <span className="text-zinc-500">Provedor</span>
+              <span className="text-zinc-300">UnconfiguredClearanceProvider()</span>
+              <span className="text-zinc-500">Revisão _parse_rows</span>
+              <span className="text-zinc-400">ADR pendente (inalterado, fail-closed)</span>
+              <span className="text-zinc-500">Escritas persistentes</span>
+              <span className="text-zinc-300">HTTP 503 (DOSSIER_STORAGE_NOT_CONFIGURED)</span>
+              <span className="text-zinc-500">Divulgação &gt; PUBLICO</span>
+              <span className="text-zinc-300">DISCLOSURE_ABOVE_PUBLICO_BLOCKED</span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled
+                title="Bloqueado até homologação da migração 0004 e decisão ADR de _parse_rows."
+                className="h-7 px-2.5 text-[10px] font-mono border border-[#2c3038] text-zinc-500 bg-zinc-900/60 rounded cursor-not-allowed opacity-60"
+              >
+                Solicitar divulgação Tear-Line (503)
+              </button>
+              <button
+                type="button"
+                disabled
+                title="Bloqueado: CLEARANCE_PROVIDER não homologado."
+                className="h-7 px-2.5 text-[10px] font-mono border border-[#2c3038] text-zinc-500 bg-zinc-900/60 rounded cursor-not-allowed opacity-60"
+              >
+                Activar credenciação 0004 (ADR)
+              </button>
             </div>
           </section>
         )}

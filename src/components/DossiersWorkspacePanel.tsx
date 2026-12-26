@@ -90,11 +90,11 @@ function normalizeError(err: unknown): NormalizedPanelError {
   };
 }
 
-export function DossiersWorkspacePanel() {
+export function DossiersWorkspacePanel({ defaultExpanded = false }: { defaultExpanded?: boolean } = {}) {
   const { authenticated, hasPermission } = useAccessControl();
   const canExecute = authenticated && hasPermission('search:execute');
 
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const [loading, setLoading] = useState(false);
   const [response, setResponse] = useState<DossierPreviewListResponse | null>(null);
   const [unavailable, setUnavailable] = useState<NormalizedPanelError | null>(null);

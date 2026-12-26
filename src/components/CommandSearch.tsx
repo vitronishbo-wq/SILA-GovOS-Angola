@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   FileText,
+  GitBranch,
   KeyRound,
+  Plug,
   ScrollText,
   Search,
   ShieldCheck,
@@ -14,7 +16,10 @@ import type { CommandItem, WindowType } from '../types/sinse';
 interface CommandSearchProps {
   open: boolean;
   onClose: () => void;
-  onOpenWindow: (type: WindowType, payload?: { initialQuery?: string }) => void;
+  onOpenWindow: (
+    type: WindowType,
+    payload?: { initialQuery?: string; initialTab?: 'session' | 'tear-line' },
+  ) => void;
   onOpenAuth: () => void;
 }
 
@@ -39,6 +44,10 @@ function getWindowIcon(type: WindowType) {
       return ShieldCheck;
     case 'status':
       return Activity;
+    case 'connectors':
+      return Plug;
+    case 'workspace':
+      return GitBranch;
   }
 }
 
@@ -80,7 +89,11 @@ export function CommandSearch({
       shortcut: cmd.shortcut,
       icon: getWindowIcon(cmd.windowType),
       run: () => {
-        onOpenWindow(cmd.windowType);
+        if (cmd.id === 'open-access-tearline') {
+          onOpenWindow(cmd.windowType, { initialTab: 'tear-line' });
+        } else {
+          onOpenWindow(cmd.windowType);
+        }
         onClose();
       },
     }));
