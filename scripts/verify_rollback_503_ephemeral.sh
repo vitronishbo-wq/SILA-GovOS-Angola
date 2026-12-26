@@ -401,7 +401,7 @@ assert body.get("code") == "AUDIT_LOG_FAILED", f"Código inesperado: {body}"
 print("PASS: Fase A (REVOKE INSERT) devolveu HTTP 503 AUDIT_LOG_FAILED")
 PY
 
-row_a="$(PGCONNECT_TIMEOUT=5 psql "${EPHEMERAL_ADMIN_PSQL}" -v ON_ERROR_STOP=1 -v key="${PROBE_KEY_A}" -v key_like="%${PROBE_KEY_A}%" -tAc \
+row_a="$(PGCONNECT_TIMEOUT=5 psql "${EPHEMERAL_ADMIN_PSQL}" -v ON_ERROR_STOP=1 -v key="${PROBE_KEY_A}" -v key_like="%${PROBE_KEY_A}%" -tA <<< \
   "SELECT (SELECT count(*) FROM metadata_records), (SELECT count(*) FROM metadata_versions), (SELECT count(*) FROM metadata_records WHERE record_key = :'key'), (SELECT count(*) FROM metadata_versions WHERE snapshot_json LIKE :'key_like'), (SELECT count(*) FROM audit_events WHERE detail LIKE :'key_like');")"
 IFS='|' read -r rec_tot_a ver_tot_a rec_a ver_a aud_a <<< "${row_a// /}"
 if [[ "${rec_tot_a}" != "${REC_BASE}" || "${ver_tot_a}" != "${VER_BASE}" || "${rec_a}" != "0" || "${ver_a}" != "0" || "${aud_a}" != "0" ]]; then
@@ -445,7 +445,7 @@ assert body.get("code") == "AUDIT_LOG_FAILED", f"Código inesperado: {body}"
 print("PASS: Fase B (mid-transaction POST /api/metadata) devolveu HTTP 503 AUDIT_LOG_FAILED")
 PY
 
-row_b="$(PGCONNECT_TIMEOUT=5 psql "${EPHEMERAL_ADMIN_PSQL}" -v ON_ERROR_STOP=1 -v key="${PROBE_KEY_B}" -v key_like="%${PROBE_KEY_B}%" -tAc \
+row_b="$(PGCONNECT_TIMEOUT=5 psql "${EPHEMERAL_ADMIN_PSQL}" -v ON_ERROR_STOP=1 -v key="${PROBE_KEY_B}" -v key_like="%${PROBE_KEY_B}%" -tA <<< \
   "SELECT (SELECT count(*) FROM metadata_records), (SELECT count(*) FROM metadata_versions), (SELECT count(*) FROM metadata_records WHERE record_key = :'key'), (SELECT count(*) FROM metadata_versions WHERE snapshot_json LIKE :'key_like'), (SELECT count(*) FROM audit_events WHERE event = 'METADATA_CREATED' AND detail LIKE :'key_like');")"
 IFS='|' read -r rec_tot_b ver_tot_b rec_b ver_b aud_b <<< "${row_b// /}"
 if [[ "${rec_tot_b}" != "${REC_BASE}" || "${ver_tot_b}" != "${VER_BASE}" || "${rec_b}" != "0" || "${ver_b}" != "0" || "${aud_b}" != "0" ]]; then

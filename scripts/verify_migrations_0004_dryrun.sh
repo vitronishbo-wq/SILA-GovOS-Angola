@@ -234,7 +234,7 @@ echo "PASS: DB A alembic_version = ${HEAD_REV}"
 
 # Verifica exactamente as 8 tabelas oficiais e ausência de subject_clearances
 for tbl in roles role_permissions users sessions audit_events metadata_records metadata_versions task_jobs; do
-  exists="$(PGCONNECT_TIMEOUT=5 psql "${COMPAT_PSQL}" -v ON_ERROR_STOP=1 -v t="public.${tbl}" -tAc "SELECT to_regclass(:'t') IS NOT NULL;" | tr -d '[:space:]')"
+  exists="$(PGCONNECT_TIMEOUT=5 psql "${COMPAT_PSQL}" -v ON_ERROR_STOP=1 -v t="public.${tbl}" -tA <<< "SELECT to_regclass(:'t') IS NOT NULL;" | tr -d '[:space:]')"
   if [[ "${exists}" != "t" ]]; then
     echo "FAIL: Tabela obrigatória ausente em DB A: ${tbl}" >&2
     exit 1
@@ -455,7 +455,7 @@ DROP TABLE IF EXISTS subject_clearances;
 SQL
 
 for obj in subject_clearances ix_subject_clearances_active_user ix_subject_clearances_granted_by; do
-  obj_exists="$(PGCONNECT_TIMEOUT=5 psql "${DRYRUN_PSQL}" -v ON_ERROR_STOP=1 -v o="public.${obj}" -tAc "SELECT to_regclass(:'o') IS NOT NULL;" | tr -d '[:space:]')"
+  obj_exists="$(PGCONNECT_TIMEOUT=5 psql "${DRYRUN_PSQL}" -v ON_ERROR_STOP=1 -v o="public.${obj}" -tA <<< "SELECT to_regclass(:'o') IS NOT NULL;" | tr -d '[:space:]')"
   if [[ "${obj_exists}" != "f" ]]; then
     echo "FAIL: Reversão DDL incompleta — objecto ainda existe: ${obj}" >&2
     exit 1

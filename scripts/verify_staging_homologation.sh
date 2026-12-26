@@ -273,7 +273,7 @@ psql_scalar() {
   local sql="$1"
   shift
   local result
-  result="$(PGCONNECT_TIMEOUT=5 psql "${PSQL_URL}" -v ON_ERROR_STOP=1 "$@" -tAc "${sql}")"
+  result="$(PGCONNECT_TIMEOUT=5 psql "${PSQL_URL}" -v ON_ERROR_STOP=1 "$@" -tA <<< "${sql}")"
   printf '%s' "${result}" | tr -d '[:space:]'
 }
 

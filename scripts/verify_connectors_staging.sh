@@ -173,7 +173,7 @@ PY
 # 6. Verificação opcional de persistência em audit_events (PostgreSQL)
 if [[ -n "${DATABASE_URL:-}" ]] && command -v psql >/dev/null 2>&1; then
   PSQL_URL="${DATABASE_URL/postgresql+psycopg:\/\//postgresql:\/\/}"
-  count="$(PGCONNECT_TIMEOUT=5 psql "${PSQL_URL}" -v ON_ERROR_STOP=1 -v corr_pattern="%${CORR_ID}%" -tAc "SELECT count(*) FROM audit_events WHERE event = 'CONNECTOR_QUERY' AND detail LIKE :'corr_pattern';")"
+  count="$(PGCONNECT_TIMEOUT=5 psql "${PSQL_URL}" -v ON_ERROR_STOP=1 -v corr_pattern="%${CORR_ID}%" -tA <<< "SELECT count(*) FROM audit_events WHERE event = 'CONNECTOR_QUERY' AND detail LIKE :'corr_pattern';")"
   count="${count//[[:space:]]/}"
   if [[ "${count}" -lt 1 ]]; then
     echo "FAIL: Evento CONNECTOR_QUERY não encontrado em audit_events para ${CORR_ID}" >&2
