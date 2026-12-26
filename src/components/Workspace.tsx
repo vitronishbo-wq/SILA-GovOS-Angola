@@ -47,7 +47,21 @@ export function Workspace({
       aria-label="Área operacional"
       className="relative flex-1 min-w-0 min-h-0 overflow-hidden sinse-dot-canvas"
     >
-      {/* Intentionally empty by default: no cards, charts, maps, or demo panels */}
+      {/* Decorative visual identity overlay: original asset preserved, non-interactive, strictly below windows */}
+      <div
+        id="workspace-identity-overlay"
+        aria-hidden="true"
+        className="absolute inset-0 z-0 flex items-center justify-center pointer-events-none select-none overflow-hidden"
+      >
+        <img
+          src="/assets/aistudio/image_129e36ff.png"
+          alt=""
+          draggable={false}
+          aria-hidden="true"
+          className="block w-auto h-auto max-w-full max-h-full object-contain [mask-image:radial-gradient(ellipse_48%_50%_at_50%_50%,#000_86%,transparent_100%)] [-webkit-mask-image:radial-gradient(ellipse_48%_50%_at_50%_50%,#000_86%,transparent_100%)]"
+        />
+      </div>
+
       <WindowManager
         windows={windows}
         activeWindowId={activeWindowId}

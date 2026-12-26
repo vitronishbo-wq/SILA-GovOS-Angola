@@ -4,9 +4,34 @@ import { AuthOverlay } from './AuthOverlay';
 import { CollapsibleSidebar } from './CollapsibleSidebar';
 import { CommandSearch } from './CommandSearch';
 import { InstitutionalHeader } from './InstitutionalHeader';
+import { MobileShell } from './MobileShell';
 import { SystemStatus } from './SystemStatus';
 import { Workspace } from './Workspace';
 import type { OperationalWindow, Permission, WindowType } from '../types/sinse';
+
+const MOBILE_MEDIA_QUERY = '(max-width: 767px)';
+
+function useIsMobile(): boolean {
+  const [isMobile, setIsMobile] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return false;
+    }
+    return window.matchMedia(MOBILE_MEDIA_QUERY).matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const mq = window.matchMedia(MOBILE_MEDIA_QUERY);
+    const onChange = (event: MediaQueryListEvent) => setIsMobile(event.matches);
+    setIsMobile(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  return isMobile;
+}
 
 const SIDEBAR_STORAGE_KEY = 'sinse.ui.sidebarCollapsed';
 
@@ -25,6 +50,7 @@ const WINDOW_DEFAULTS: Record<
 
 function AppShellInner() {
   const { authenticated, hasPermission } = useAccessControl();
+  const isMobile = useIsMobile();
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
@@ -162,40 +188,77 @@ function AppShellInner() {
     [],
   );
 
-  return (
-    <div id="app-shell" className="h-screen w-screen flex flex-col overflow-hidden bg-[#0c0d0f]">
-      {/* Zone A — InstitutionalHeader */}
-      <InstitutionalHeader
-        sidebarCollapsed={sidebarCollapsed}
-        onToggleSidebar={() => setSidebarCollapsed((prev) => !prev)}
-        onOpenAuth={() => setAuthOpen(true)}
-      />
+  const selectMobileWindow = useCallback(
+    (type: WindowType) => {
+      const def = WINDOW_DEFAULTS[type];
+      if (def.permission && !hasPermission(def.permission)) {
+        if (!authenticated) {
+          setAuthOpen(true);
+        }
+        return;
+      }
+      const existing = windows.find((w) => w.type === type);
+      if (existing) {
+        bringToFront(existing.id);
+        return;
+      }
+      openWindow(type);
+    },
+    [authenticated, hasPermission, windows, bringToFront, openWindow],
+  );
 
-      {/* Zones B & C — CollapsibleSidebar + Empty-by-default Workspace */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
-        <CollapsibleSidebar
-          collapsed={sidebarCollapsed}
-          onOpenWindow={(type) => openWindow(type)}
-          onOpenCommandSearch={() => setCommandOpen(true)}
-          onRequireAuth={() => setAuthOpen(true)}
-        />
-        <Workspace
+  const showMobileHome = useCallback(() => {
+    setActiveWindowId(null);
+  }, []);
+
+  return (
+    <>
+      {isMobile ? (
+        <MobileShell
           windows={windows}
           activeWindowId={activeWindowId}
-          onFocus={bringToFront}
-          onClose={closeWindow}
-          onMinimize={minimizeWindow}
-          onRestore={bringToFront}
-          onToggleMaximize={toggleMaximize}
-          onUpdateGeometry={updateGeometry}
+          onSelectWindow={selectMobileWindow}
+          onShowHome={showMobileHome}
+          onCloseWindow={closeWindow}
+          onOpenCommandSearch={() => setCommandOpen(true)}
+          onOpenAuth={() => setAuthOpen(true)}
         />
-      </div>
+      ) : (
+        <div id="app-shell" className="h-screen w-screen flex flex-col overflow-hidden bg-[#0c0d0f]">
+          {/* Zone A — InstitutionalHeader */}
+          <InstitutionalHeader
+            sidebarCollapsed={sidebarCollapsed}
+            onToggleSidebar={() => setSidebarCollapsed((prev) => !prev)}
+            onOpenAuth={() => setAuthOpen(true)}
+          />
 
-      {/* Zone D — SystemStatus */}
-      <SystemStatus
-        onOpenDetails={() => openWindow('status')}
-        openWindowCount={windows.length}
-      />
+          {/* Zones B & C — CollapsibleSidebar + Empty-by-default Workspace */}
+          <div className="flex-1 min-h-0 flex overflow-hidden">
+            <CollapsibleSidebar
+              collapsed={sidebarCollapsed}
+              onOpenWindow={(type) => openWindow(type)}
+              onOpenCommandSearch={() => setCommandOpen(true)}
+              onRequireAuth={() => setAuthOpen(true)}
+            />
+            <Workspace
+              windows={windows}
+              activeWindowId={activeWindowId}
+              onFocus={bringToFront}
+              onClose={closeWindow}
+              onMinimize={minimizeWindow}
+              onRestore={bringToFront}
+              onToggleMaximize={toggleMaximize}
+              onUpdateGeometry={updateGeometry}
+            />
+          </div>
+
+          {/* Zone D — SystemStatus */}
+          <SystemStatus
+            onOpenDetails={() => openWindow('status')}
+            openWindowCount={windows.length}
+          />
+        </div>
+      )}
 
       {/* Overlays triggered strictly by explicit intent */}
       <CommandSearch
@@ -205,7 +268,7 @@ function AppShellInner() {
         onOpenAuth={() => setAuthOpen(true)}
       />
       <AuthOverlay open={authOpen} onClose={() => setAuthOpen(false)} />
-    </div>
+    </>
   );
 }
 

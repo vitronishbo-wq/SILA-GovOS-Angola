@@ -530,7 +530,7 @@ function CorrelationPanel() {
   );
 }
 
-function SearchWindowBody({ initialQuery = '' }: { initialQuery?: string }) {
+export function SearchWindowBody({ initialQuery = '' }: { initialQuery?: string }) {
   const { hasPermission } = useAccessControl();
   const [tab, setTab] = useState<SearchWindowTab>('search');
   const [query, setQuery] = useState(initialQuery);
@@ -688,7 +688,7 @@ function SearchWindowBody({ initialQuery = '' }: { initialQuery?: string }) {
   );
 }
 
-function DocumentWindowBody({
+export function DocumentWindowBody({
   initialName,
   initialContent,
   initialMetadata,
