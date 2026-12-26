@@ -761,17 +761,17 @@ BEGIN
   v_caught := FALSE;
   BEGIN DELETE FROM dossier_artifacts WHERE artifact_id = 'ART-OP-1';
   EXCEPTION WHEN foreign_key_violation THEN v_caught := TRUE; END;
-  IF NOT v_caught THEN RAISE EXCEPTION 'FAIL: DELETE artifact referenciado deveria falhar'; END;
+  IF NOT v_caught THEN RAISE EXCEPTION 'FAIL: DELETE artifact referenciado deveria falhar'; END IF;
 
   v_caught := FALSE;
   BEGIN DELETE FROM dossier_nodes WHERE node_id = 'NOD-OP-1A';
   EXCEPTION WHEN foreign_key_violation THEN v_caught := TRUE; END;
-  IF NOT v_caught THEN RAISE EXCEPTION 'FAIL: DELETE node referenciado deveria falhar'; END;
+  IF NOT v_caught THEN RAISE EXCEPTION 'FAIL: DELETE node referenciado deveria falhar'; END IF;
 
   v_caught := FALSE;
   BEGIN DELETE FROM triage_items WHERE item_id = 'TRI-P-OP';
   EXCEPTION WHEN foreign_key_violation THEN v_caught := TRUE; END;
-  IF NOT v_caught THEN RAISE EXCEPTION 'FAIL: DELETE triage_item referenciado deveria falhar'; END;
+  IF NOT v_caught THEN RAISE EXCEPTION 'FAIL: DELETE triage_item referenciado deveria falhar'; END IF;
   RAISE NOTICE 'PASS: ON DELETE RESTRICT activo em user/dossier/artifact/node/triage_item';
 END $$;
 SQL
