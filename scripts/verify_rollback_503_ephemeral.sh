@@ -245,6 +245,31 @@ fi
 )
 echo "PASS: Migrações 0001..0003 aplicadas em ${EPHEMERAL_DB}"
 
+# 2b. Semear roles e permissões oficiais a partir de ROLE_MATRIX (0001 cria tabelas vazias)
+PYTHONPATH="${REPO_ROOT}" DATABASE_URL="${EPHEMERAL_ADMIN_SA}" python3 - <<'PY'
+import os
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from backend.app.models import Role, RolePermission
+from backend.app.security import ROLE_MATRIX
+
+engine = create_engine(os.environ["DATABASE_URL"], pool_pre_ping=True)
+Session = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+with Session() as db:
+    for role_id, (label, perms) in ROLE_MATRIX.items():
+        if db.get(Role, role_id) is None:
+            db.add(Role(id=role_id, label=label))
+            db.flush()
+        existing_perms = set(
+            db.scalars(select(RolePermission.permission).where(RolePermission.role_id == role_id))
+        )
+        for perm in perms:
+            if perm not in existing_perms:
+                db.add(RolePermission(role_id=role_id, permission=perm))
+    db.commit()
+engine.dispose()
+PY
+
 # 3. Privilégios mínimos à role efémera (sem ownership — permite testar REVOKE INSERT)
 psql_admin_exec "${EPHEMERAL_ADMIN_PSQL}" -v role_name="${EPHEMERAL_ROLE}" <<'SQL' >/dev/null
 SELECT format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), :'role_name') \gexec
@@ -259,6 +284,7 @@ EPHEMERAL_APP_SA="$(build_db_url "${ADMIN_PSQL_URL}" "${EPHEMERAL_DB}" "${EPHEME
 cat > "${TMP_DIR}/probe_app.py" <<'PY'
 import os
 import re
+import uuid
 from urllib.parse import urlparse
 
 _env = os.environ.get("APP_ENV", "").strip().lower()
@@ -297,7 +323,11 @@ class _EphemeralProbeClearanceProvider:
     def load_with_session(self, db, user_id: str, role_id: str):
         if db is None:
             return self.load(user_id, role_id)
-        user = db.get(User, user_id)
+        try:
+            user_pk = uuid.UUID(str(user_id))
+        except (ValueError, TypeError):
+            return self.load(user_id, role_id)
+        user = db.get(User, user_pk)
         if not user or user.identifier.strip().lower() != _ALLOWED_IDENTIFIER:
             return ClearanceLoadResult(
                 status=ClearanceProviderStatus.UNCONFIGURED,
@@ -360,6 +390,10 @@ PY
 )"
 if [[ "${code}" != "201" ]]; then
   echo "FAIL: Bootstrap efémero falhou (HTTP ${code})" >&2
+  if [[ -f "${UVICORN_LOG}" ]]; then
+    echo "--- uvicorn log (últimas 25 linhas) ---" >&2
+    tail -n 25 "${UVICORN_LOG}" >&2 || true
+  fi
   exit 1
 fi
 
