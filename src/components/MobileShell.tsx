@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
@@ -18,12 +18,6 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import { apiClient, ApiError } from '../api/client';
-import {
-  classifyBackendRuntime,
-  resolveRouteSupport,
-  type BackendRuntime,
-} from '../api/runtime';
 import { AccessControlView, useAccessControl } from './AccessControl';
 import { AuditServiceView } from './AuditService';
 import { ConnectorsPanel } from './ConnectorsPanel';
@@ -42,13 +36,6 @@ interface MobileShellProps {
   onOpenAuth: () => void;
 }
 
-interface MetricCardState {
-  loading: boolean;
-  value: number | null;
-  label: string;
-  isSynthetic: boolean;
-}
-
 interface MoreMenuItem {
   id: string;
   label: string;
@@ -58,13 +45,6 @@ interface MoreMenuItem {
   action: 'window' | 'command';
   windowType?: WindowType;
 }
-
-const INITIAL_METRIC: MetricCardState = {
-  loading: false,
-  value: null,
-  label: '—',
-  isSynthetic: false,
-};
 
 const MORE_ITEMS: MoreMenuItem[] = [
   {
@@ -127,21 +107,6 @@ function getGreetingByHour(): string {
   return 'Boa noite';
 }
 
-function formatMetricCount(value: number): string {
-  return value >= 0 && value < 10 ? String(value).padStart(2, '0') : String(value);
-}
-
-function describeMetricError(err: unknown): string {
-  if (err instanceof ApiError) {
-    if (err.status === 401) return '401 Sessão';
-    if (err.status === 403) return '403 Sem acesso';
-    if (err.status === 404) return '404 Indisponível';
-    if (err.status === 503) return '503 Inactivo';
-    return `Erro ${err.status}`;
-  }
-  return 'Indisponível';
-}
-
 export function MobileShell({
   windows,
   activeWindowId,
@@ -153,10 +118,6 @@ export function MobileShell({
 }: MobileShellProps) {
   const { authenticated, user, hasPermission, logout } = useAccessControl();
   const [moreOpen, setMoreOpen] = useState(false);
-  const [reachable, setReachable] = useState<boolean | null>(null);
-  const [runtime, setRuntime] = useState<BackendRuntime>('unknown');
-  const [dossiersMetric, setDossiersMetric] = useState<MetricCardState>(INITIAL_METRIC);
-  const [triageMetric, setTriageMetric] = useState<MetricCardState>(INITIAL_METRIC);
 
   const activeWindow =
     activeWindowId !== null
@@ -164,122 +125,6 @@ export function MobileShell({
       : null;
 
   const canSearch = hasPermission('search:execute');
-
-  // Single status check that also resolves backend runtime (no duplicate fetch).
-  const loadSystemStatus = useCallback(async () => {
-    try {
-      const data = await apiClient.getSystemStatus();
-      setReachable(true);
-      setRuntime(classifyBackendRuntime(data.runtime));
-    } catch {
-      setReachable(false);
-      setRuntime('unknown');
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadSystemStatus();
-  }, [loadSystemStatus, authenticated]);
-
-  // Real, fail-closed metrics — never fabricate placeholder counts.
-  useEffect(() => {
-    let cancelled = false;
-
-    if (!authenticated) {
-      setDossiersMetric({ loading: false, value: null, label: 'Autenticar', isSynthetic: false });
-      setTriageMetric({ loading: false, value: null, label: 'Autenticar', isSynthetic: false });
-      return;
-    }
-
-    if (!canSearch) {
-      setDossiersMetric({ loading: false, value: null, label: 'Sem permissão', isSynthetic: false });
-      setTriageMetric({ loading: false, value: null, label: 'Sem permissão', isSynthetic: false });
-      return;
-    }
-
-    if (reachable === null) {
-      setDossiersMetric({ loading: true, value: null, label: 'A verificar…', isSynthetic: false });
-      setTriageMetric({ loading: true, value: null, label: 'A verificar…', isSynthetic: false });
-      return;
-    }
-
-    const support = resolveRouteSupport(runtime);
-
-    const loadDossiers = async () => {
-      if (!support.fastapiDossiers && !support.expressPreviewDossiers) {
-        if (!cancelled) {
-          setDossiersMetric({ loading: false, value: null, label: 'Indisponível', isSynthetic: false });
-        }
-        return;
-      }
-      if (!cancelled) {
-        setDossiersMetric({ loading: true, value: null, label: 'A carregar…', isSynthetic: false });
-      }
-      try {
-        const res = support.fastapiDossiers
-          ? await apiClient.listDossiers({ limit: 25, offset: 0 })
-          : await apiClient.getDossiersPreview();
-        if (!cancelled) {
-          setDossiersMetric({
-            loading: false,
-            value: res.total,
-            label: res.is_synthetic ? 'Dossiers (sintético)' : 'Dossiers',
-            isSynthetic: res.is_synthetic,
-          });
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setDossiersMetric({
-            loading: false,
-            value: null,
-            label: describeMetricError(err),
-            isSynthetic: false,
-          });
-        }
-      }
-    };
-
-    const loadTriage = async () => {
-      if (!support.fastapiOsintAndTriage && !support.expressPreviewOsint) {
-        if (!cancelled) {
-          setTriageMetric({ loading: false, value: null, label: 'Indisponível', isSynthetic: false });
-        }
-        return;
-      }
-      if (!cancelled) {
-        setTriageMetric({ loading: true, value: null, label: 'A carregar…', isSynthetic: false });
-      }
-      try {
-        const res = support.fastapiOsintAndTriage
-          ? await apiClient.getTriage({ limit: 25, offset: 0 })
-          : await apiClient.getOsintPreviewTriage();
-        if (!cancelled) {
-          setTriageMetric({
-            loading: false,
-            value: res.total,
-            label: res.is_synthetic ? 'Triagens (sintético)' : 'Triagens',
-            isSynthetic: Boolean(res.is_synthetic),
-          });
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setTriageMetric({
-            loading: false,
-            value: null,
-            label: describeMetricError(err),
-            isSynthetic: false,
-          });
-        }
-      }
-    };
-
-    void loadDossiers();
-    void loadTriage();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [authenticated, canSearch, reachable, runtime]);
 
   useEffect(() => {
     if (!moreOpen) return;
@@ -312,23 +157,6 @@ export function MobileShell({
   const isHomeActive = activeWindow === null && !moreOpen;
   const isSearchActive = activeWindow?.type === 'search' && !moreOpen;
   const isDossiersActive = activeWindow?.type === 'workspace' && !moreOpen;
-
-  const statusTextClass =
-    reachable === true
-      ? 'text-emerald-400'
-      : reachable === false
-        ? 'text-red-400'
-        : 'text-zinc-400';
-
-  const statusDotClass =
-    reachable === true
-      ? 'bg-emerald-400'
-      : reachable === false
-        ? 'bg-red-400'
-        : 'bg-zinc-500';
-
-  const statusBadgeText =
-    reachable === true ? 'Ligado' : reachable === false ? 'Indisponível' : 'A verificar';
 
   return (
     <div
@@ -383,21 +211,11 @@ export function MobileShell({
                 <div className="font-mono text-xs font-semibold tracking-[0.22em] text-zinc-100 leading-tight truncate">
                   SINSE
                 </div>
-                <div className="text-[11px] text-zinc-500 leading-tight truncate">
+                <div className="text-[11px] text-zinc-400 leading-tight truncate">
                   Centro operacional
                 </div>
               </div>
             </div>
-
-            <button
-              type="button"
-              onClick={() => handleOpenModule('status')}
-              className={`min-h-[44px] inline-flex items-center gap-1.5 px-1 font-mono text-[11px] whitespace-nowrap shrink-0 cursor-pointer ${statusTextClass}`}
-              aria-label={`Estado da API: ${statusBadgeText}`}
-            >
-              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDotClass}`} aria-hidden="true" />
-              <span>{statusBadgeText}</span>
-            </button>
           </div>
         )}
       </header>
@@ -442,10 +260,26 @@ export function MobileShell({
         <main
           id="mobile-home-surface"
           aria-label="Início"
-          className="flex-1 min-h-0 overflow-y-auto overscroll-contain sinse-scroll px-5 pt-7 pb-6 space-y-8"
+          className="relative flex-1 min-h-0 flex flex-col overflow-hidden sinse-dot-canvas"
         >
+          {/* Visual identity background — strictly non-interactive, masked into dark canvas */}
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 z-0 pointer-events-none select-none overflow-hidden flex items-center justify-center"
+          >
+            <img
+              src="/assets/aistudio/image_129e36ff.png"
+              alt=""
+              draggable={false}
+              aria-hidden="true"
+              className="w-[170%] max-w-none h-auto object-contain opacity-45 translate-y-[88px] [mask-image:radial-gradient(ellipse_78%_76%_at_50%_50%,#000_50%,transparent_100%)] [-webkit-mask-image:radial-gradient(ellipse_78%_76%_at_50%_50%,#000_50%,transparent_100%)]"
+            />
+            <div className="absolute inset-0 bg-gradient-to-b from-[#0c0d0f]/80 via-[#0c0d0f]/15 to-[#0c0d0f]/50" />
+          </div>
+
+          <div className="relative z-10 flex-1 min-h-0 overflow-y-auto overscroll-contain sinse-scroll flex flex-col px-5 pt-7 pb-6">
           {/* Editorial greeting — SINSE typographic hierarchy, zero cards */}
-          <section className="space-y-1.5">
+          <section className="space-y-1.5 shrink-0">
             <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#c9a24b]/90">
               Ambiente operacional
             </p>
@@ -469,128 +303,83 @@ export function MobileShell({
             )}
           </section>
 
-          {/* Plain text real indicators — clean ledger, zero cards */}
-          <section aria-label="Indicadores operacionais" className="divide-y divide-[#1c1f24] border-y border-[#1f232b]">
-            <button
-              type="button"
-              onClick={() => handleOpenModule('workspace')}
-              className="w-full min-h-[48px] py-2.5 flex items-center justify-between gap-4 text-left active:bg-zinc-900/60 transition-colors cursor-pointer"
+          {/* Smoked-glass navigation ledger — single translucent plane, zero cards */}
+          <section className="mt-auto -mx-5">
+            <nav
+              aria-label="Navegação operacional"
+              className="relative bg-[#0c0d0f]/68 backdrop-blur-md backdrop-saturate-150 border-y border-white/[0.12] divide-y divide-white/[0.08] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.06)]"
             >
-              <span className="text-sm text-zinc-400">Dossiers</span>
-              <span className="font-mono tabular-nums truncate">
-                {dossiersMetric.value !== null ? (
-                  <span className="inline-flex items-baseline gap-2">
-                    <span className="text-base font-medium text-zinc-100">
-                      {formatMetricCount(dossiersMetric.value)}
-                    </span>
-                    {dossiersMetric.isSynthetic && (
-                      <span className="text-[10px] text-[#c9a24b]">sintético</span>
-                    )}
-                  </span>
-                ) : (
-                  <span className="text-xs text-zinc-500">— · {dossiersMetric.label}</span>
-                )}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleOpenModule('connectors')}
-              className="w-full min-h-[48px] py-2.5 flex items-center justify-between gap-4 text-left active:bg-zinc-900/60 transition-colors cursor-pointer"
-            >
-              <span className="text-sm text-zinc-400">Triagens</span>
-              <span className="font-mono tabular-nums truncate">
-                {triageMetric.value !== null ? (
-                  <span className="inline-flex items-baseline gap-2">
-                    <span className="text-base font-medium text-zinc-100">
-                      {formatMetricCount(triageMetric.value)}
-                    </span>
-                    {triageMetric.isSynthetic && (
-                      <span className="text-[10px] text-[#c9a24b]">sintético</span>
-                    )}
-                  </span>
-                ) : (
-                  <span className="text-xs text-zinc-500">— · {triageMetric.label}</span>
-                )}
-              </span>
-            </button>
-          </section>
-
-          {/* Simple navigation list by text and icons — clear hierarchy, zero cards */}
-          <section className="space-y-2">
-            <h2 className="font-mono text-[10px] uppercase tracking-[0.16em] text-zinc-500">
-              Operações
-            </h2>
-            <nav aria-label="Navegação operacional" className="divide-y divide-[#1c1f24] border-y border-[#1f232b]">
               <button
                 type="button"
                 onClick={() => handleOpenModule('search')}
-                className="w-full min-h-[56px] py-3 flex items-center justify-between gap-3 text-left text-zinc-100 active:bg-zinc-900/60 transition-colors cursor-pointer"
+                className="w-full min-h-[60px] px-5 py-3 flex items-center justify-between gap-3 text-left text-zinc-100 hover:bg-white/[0.03] active:bg-white/[0.07] transition-colors cursor-pointer"
               >
                 <span className="flex items-center gap-3.5 min-w-0">
-                  <Search className="w-[18px] h-[18px] text-zinc-400 shrink-0" strokeWidth={1.6} aria-hidden="true" />
+                  <Search className="w-[18px] h-[18px] text-zinc-300 shrink-0" strokeWidth={1.6} aria-hidden="true" />
                   <span className="min-w-0">
-                    <span className="block text-[15px] font-medium text-zinc-100 leading-tight truncate">
+                    <span className="block text-[15px] font-medium text-zinc-50 leading-tight truncate">
                       Pesquisa
                     </span>
-                    <span className="block text-xs text-zinc-500 leading-tight truncate">
+                    <span className="block text-xs text-zinc-400 leading-tight truncate">
                       Consulta autorizada
                     </span>
                   </span>
                 </span>
                 {canSearch ? (
-                  <ChevronRight className="w-4 h-4 text-zinc-600 shrink-0" aria-hidden="true" />
+                  <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" aria-hidden="true" />
                 ) : (
-                  <Lock className="w-4 h-4 text-zinc-600 shrink-0" aria-hidden="true" />
+                  <Lock className="w-4 h-4 text-zinc-500 shrink-0" aria-hidden="true" />
                 )}
               </button>
 
               <button
                 type="button"
                 onClick={() => handleOpenModule('workspace')}
-                className="w-full min-h-[56px] py-3 flex items-center justify-between gap-3 text-left text-zinc-100 active:bg-zinc-900/60 transition-colors cursor-pointer"
+                className="w-full min-h-[60px] px-5 py-3 flex items-center justify-between gap-3 text-left text-zinc-100 hover:bg-white/[0.03] active:bg-white/[0.07] transition-colors cursor-pointer"
               >
                 <span className="flex items-center gap-3.5 min-w-0">
-                  <Folder className="w-[18px] h-[18px] text-zinc-400 shrink-0" strokeWidth={1.6} aria-hidden="true" />
+                  <Folder className="w-[18px] h-[18px] text-zinc-300 shrink-0" strokeWidth={1.6} aria-hidden="true" />
                   <span className="min-w-0">
-                    <span className="block text-[15px] font-medium text-zinc-100 leading-tight truncate">
+                    <span className="block text-[15px] font-medium text-zinc-50 leading-tight truncate">
                       Dossiers
                     </span>
-                    <span className="block text-xs text-zinc-500 leading-tight truncate">
+                    <span className="block text-xs text-zinc-400 leading-tight truncate">
                       Grafo e linha temporal
                     </span>
                   </span>
                 </span>
                 {canSearch ? (
-                  <ChevronRight className="w-4 h-4 text-zinc-600 shrink-0" aria-hidden="true" />
+                  <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" aria-hidden="true" />
                 ) : (
-                  <Lock className="w-4 h-4 text-zinc-600 shrink-0" aria-hidden="true" />
+                  <Lock className="w-4 h-4 text-zinc-500 shrink-0" aria-hidden="true" />
                 )}
               </button>
 
               <button
                 type="button"
                 onClick={() => handleOpenModule('connectors')}
-                className="w-full min-h-[56px] py-3 flex items-center justify-between gap-3 text-left text-zinc-100 active:bg-zinc-900/60 transition-colors cursor-pointer"
+                className="w-full min-h-[60px] px-5 py-3 flex items-center justify-between gap-3 text-left text-zinc-100 hover:bg-white/[0.03] active:bg-white/[0.07] transition-colors cursor-pointer"
               >
                 <span className="flex items-center gap-3.5 min-w-0">
-                  <ClipboardList className="w-[18px] h-[18px] text-zinc-400 shrink-0" strokeWidth={1.6} aria-hidden="true" />
+                  <ClipboardList className="w-[18px] h-[18px] text-zinc-300 shrink-0" strokeWidth={1.6} aria-hidden="true" />
                   <span className="min-w-0">
-                    <span className="block text-[15px] font-medium text-zinc-100 leading-tight truncate">
+                    <span className="block text-[15px] font-medium text-zinc-50 leading-tight truncate">
                       Triagem
                     </span>
-                    <span className="block text-xs text-zinc-500 leading-tight truncate">
+                    <span className="block text-xs text-zinc-400 leading-tight truncate">
                       Conectores e itens pendentes
                     </span>
                   </span>
                 </span>
                 {canSearch ? (
-                  <ChevronRight className="w-4 h-4 text-zinc-600 shrink-0" aria-hidden="true" />
+                  <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" aria-hidden="true" />
                 ) : (
-                  <Lock className="w-4 h-4 text-zinc-600 shrink-0" aria-hidden="true" />
+                  <Lock className="w-4 h-4 text-zinc-500 shrink-0" aria-hidden="true" />
                 )}
               </button>
             </nav>
           </section>
+          </div>
         </main>
       )}
 
@@ -714,7 +503,7 @@ export function MobileShell({
                     type="button"
                     onClick={() => handleMoreItem(item)}
                     className={`w-full min-h-[54px] py-2.5 flex items-center justify-between gap-3 text-left active:bg-zinc-900/60 transition-colors cursor-pointer ${
-                      locked ? 'text-zinc-500' : 'text-zinc-100'
+                      locked ? 'text-zinc-400' : 'text-zinc-100'
                     }`}
                   >
                     <span className="flex items-center gap-3.5 min-w-0">
@@ -723,7 +512,7 @@ export function MobileShell({
                         <span className="block text-[15px] font-medium leading-tight truncate">
                           {item.label}
                         </span>
-                        <span className="block text-xs text-zinc-500 leading-tight truncate">
+                        <span className="block text-xs text-zinc-400 leading-tight truncate">
                           {locked ? 'Requer autorização' : item.description}
                         </span>
                       </span>
@@ -750,7 +539,7 @@ export function MobileShell({
                     <LogOut className="w-[18px] h-[18px] text-zinc-400 shrink-0" strokeWidth={1.6} aria-hidden="true" />
                     <span className="min-w-0">
                       <span className="block text-[15px] font-medium truncate">Terminar sessão</span>
-                      <span className="block text-xs font-mono text-zinc-500 truncate">
+                      <span className="block text-xs font-mono text-zinc-400 truncate">
                         {user.identifier}
                       </span>
                     </span>

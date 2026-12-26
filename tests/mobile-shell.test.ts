@@ -67,21 +67,8 @@ test('MobileShell reuses existing operational views with no floating windows or 
   assert.match(html, /viewport-fit=cover/);
 });
 
-test('MobileShell metrics are strictly real and fail-closed (no fake mockup counts)', () => {
+test('MobileShell keeps RBAC lock enforcement and zero fabricated KPI counts', () => {
   const mobile = read('src/components/MobileShell.tsx');
-
-  // Runtime gating & single status fetch.
-  assert.match(mobile, /classifyBackendRuntime\(data\.runtime\)/);
-  assert.match(mobile, /resolveRouteSupport\(runtime\)/);
-  assert.match(mobile, /support\.fastapiDossiers/);
-  assert.match(mobile, /support\.expressPreviewDossiers/);
-  assert.match(mobile, /support\.fastapiOsintAndTriage/);
-  assert.match(mobile, /support\.expressPreviewOsint/);
-
-  // Explicit HTTP error surfacing without masking.
-  for (const code of ['401', '403', '404', '503']) {
-    assert.match(mobile, new RegExp(`err\\.status === ${code}`), `Must surface HTTP ${code}`);
-  }
 
   // Never hardcode mockup numbers 12 / 04 as KPI values.
   assert.doesNotMatch(mobile, />\s*12\s*</);
@@ -96,16 +83,17 @@ test('MobileShell metrics are strictly real and fail-closed (no fake mockup coun
 test('MobileShell Início is minimalist with zero KPI, Quick Access, or dashboard cards', () => {
   const mobile = read('src/components/MobileShell.tsx');
 
-  // No card grids, dashboard boxes, or Quick Access card section.
+  // No card grids, dashboard boxes, Quick Access card section, or redundant indicators/heading.
   assert.doesNotMatch(mobile, /grid-cols-2/);
   assert.doesNotMatch(mobile, /rounded-2xl/);
   assert.doesNotMatch(mobile, /rounded-xl/);
   assert.doesNotMatch(mobile, /bg-\[#15181e\]/);
   assert.doesNotMatch(mobile, /bg-\[#181b21\]/);
   assert.doesNotMatch(mobile, /Acesso rápido/);
+  assert.doesNotMatch(mobile, /aria-label="Indicadores operacionais"/);
+  assert.doesNotMatch(mobile, />\s*Operações\s*<\/h2>/);
 
-  // Plain text indicators remain real and fail-closed.
-  assert.match(mobile, /aria-label="Indicadores operacionais"/);
+  // Navigation list remains clean and minimalist.
   assert.match(mobile, /aria-label="Navegação operacional"/);
   assert.match(mobile, /divide-y divide-\[#1c1f24\]/);
 });
