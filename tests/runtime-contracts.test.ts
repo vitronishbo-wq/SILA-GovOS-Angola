@@ -9,7 +9,13 @@ import {
   resetRuntimeCacheForTests,
   resolveRouteSupport,
 } from '../src/api/runtime';
-import { apiClient } from '../src/api/client';
+import {
+  ApiError,
+  apiClient,
+  DOSSIERS_TRIAGE_PAGE_DEFAULT,
+  DOSSIERS_TRIAGE_PAGE_MAX,
+  validatePageBounds,
+} from '../src/api/client';
 
 const ROOT = path.resolve(process.cwd());
 
@@ -52,7 +58,7 @@ function extractExpressRoutes(): Set<string> {
   return routes;
 }
 
-test('route ownership matrix matches actual FastAPI and Express routes (25 shared, 7 FastAPI-only, 7 Express-only)', () => {
+test('route ownership matrix matches actual FastAPI and Express routes (25 shared, 11 FastAPI-only, 7 Express-only)', () => {
   const fastapiRoutes = extractFastApiRoutes();
   const expressRoutes = extractExpressRoutes();
 
@@ -65,7 +71,7 @@ test('route ownership matrix matches actual FastAPI and Express routes (25 share
   const expectedExpressOnly = ROUTE_OWNERSHIP_MATRIX.expressOnly.map((r) => formatKey(r.method, r.path)).sort();
 
   assert.equal(actualShared.length, 25);
-  assert.equal(actualFastApiOnly.length, 7);
+  assert.equal(actualFastApiOnly.length, 11);
   assert.equal(actualExpressOnly.length, 7);
 
   assert.deepEqual(actualShared, expectedShared);
@@ -82,18 +88,21 @@ test('runtime classifier and route support gate exclusive routes cleanly', () =>
   assert.deepEqual(resolveRouteSupport('node-preview'), {
     fastapiConnectors: false,
     fastapiOsintAndTriage: false,
+    fastapiDossiers: false,
     expressPreviewOsint: true,
     expressPreviewDossiers: true,
   });
   assert.deepEqual(resolveRouteSupport('fastapi-postgresql'), {
     fastapiConnectors: true,
     fastapiOsintAndTriage: true,
+    fastapiDossiers: true,
     expressPreviewOsint: false,
     expressPreviewDossiers: false,
   });
   assert.deepEqual(resolveRouteSupport('unknown'), {
     fastapiConnectors: false,
     fastapiOsintAndTriage: false,
+    fastapiDossiers: false,
     expressPreviewOsint: false,
     expressPreviewDossiers: false,
   });
@@ -146,8 +155,9 @@ test('UI panels gate exclusive runtime routes and never mask 401/403/404/503 as 
   assert.match(connectorsSrc, /RUNTIME_ROUTE_UNAVAILABLE/);
   assert.match(connectorsSrc, /RUNTIME_UNKNOWN/);
 
-  // DossiersWorkspacePanel must gate /api/preview/dossiers to node-preview.
-  assert.match(dossiersSrc, /resolveRouteSupport\(activeRuntime\)\.expressPreviewDossiers/);
+  // DossiersWorkspacePanel must gate /api/dossiers to fastapi-postgresql and /api/preview/dossiers to node-preview.
+  assert.match(dossiersSrc, /support\.fastapiDossiers/);
+  assert.match(dossiersSrc, /support\.expressPreviewDossiers/);
   assert.match(dossiersSrc, /DOSSIER_STORAGE_NOT_CONFIGURED/);
 
   // Error statuses remain explicitly propagated as errors/unavailable, never rewritten to success.
@@ -155,6 +165,9 @@ test('UI panels gate exclusive runtime routes and never mask 401/403/404/503 as 
   assert.match(connectorsSrc, /err\.status === 403/);
   assert.match(connectorsSrc, /err\.status === 503/);
   assert.match(connectorsSrc, /httpStatus:\s*err\.status/);
+  assert.match(dossiersSrc, /norm\.httpStatus === 401/);
+  assert.match(dossiersSrc, /norm\.httpStatus === 403/);
+  assert.match(dossiersSrc, /norm\.httpStatus === 404/);
   assert.match(dossiersSrc, /norm\.httpStatus === 503/);
   assert.match(dossiersSrc, /setError\(norm\)/);
 
@@ -164,4 +177,50 @@ test('UI panels gate exclusive runtime routes and never mask 401/403/404/503 as 
   assert.equal([...fastapiRoutes].some((r) => r.includes(' /api/preview/')), false);
   assert.equal([...expressRoutes].some((r) => r.includes(' /api/connectors/')), false);
   assert.equal([...expressRoutes].some((r) => r.includes(' /api/triage')), false);
+  assert.equal([...expressRoutes].some((r) => r.includes(' /api/dossiers')), false);
+});
+
+test('apiClient enforces pagination 25/100 and does not mask HTTP 401/403/404/503', async () => {
+  assert.equal(DOSSIERS_TRIAGE_PAGE_DEFAULT, 25);
+  assert.equal(DOSSIERS_TRIAGE_PAGE_MAX, 100);
+  assert.deepEqual(validatePageBounds(), { limit: 25, offset: 0 });
+  assert.deepEqual(validatePageBounds(100, 50), { limit: 100, offset: 50 });
+
+  for (const [badLimit, badOffset] of [
+    [0, 0],
+    [101, 0],
+    [-1, 0],
+    [1.5, 0],
+    [25, -1],
+  ]) {
+    assert.throws(
+      () => validatePageBounds(badLimit, badOffset),
+      (err: unknown) => err instanceof ApiError && err.status === 400 && err.code === 'INVALID_PAGINATION',
+    );
+  }
+
+  const origFetch = globalThis.fetch;
+  try {
+    for (const status of [401, 403, 404, 503]) {
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({
+            error: `erro ${status}`,
+            code: status === 503 ? 'DOSSIER_STORAGE_NOT_CONFIGURED' : `HTTP_${status}`,
+          }),
+          { status, headers: { 'Content-Type': 'application/json' } },
+        )) as typeof fetch;
+
+      await assert.rejects(
+        () => apiClient.listDossiers({ limit: 25, offset: 0 }),
+        (err: unknown) => err instanceof ApiError && err.status === status,
+      );
+      await assert.rejects(
+        () => apiClient.getTriage({ limit: 25, offset: 0 }),
+        (err: unknown) => err instanceof ApiError && err.status === status,
+      );
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

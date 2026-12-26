@@ -484,9 +484,42 @@ export interface FastApiTriageResponse {
   is_synthetic?: boolean;
   items: Array<Record<string, unknown>>;
   total: number;
+  limit?: number;
+  offset?: number;
   actionsEnabled: boolean;
   actionsDisabledReason: string;
   provenance?: Record<string, unknown>;
+}
+
+export interface FastApiDossierSummary {
+  dossier_id: string;
+  title: string;
+  classification_rank: number;
+  classification_level: string;
+  validation_state: DossierValidationState;
+  correlation_id: string;
+  is_synthetic: boolean;
+  created_by_user_id: string;
+  created_at_utc: string | null;
+  updated_at_utc: string | null;
+  archived_at_utc: string | null;
+}
+
+export interface FastApiDossierListResponse {
+  contractVersion: string;
+  requestId: string;
+  storageMode: 'postgresql' | 'unavailable';
+  repositoryAvailable: boolean;
+  is_synthetic: boolean;
+  clearanceCeiling: string;
+  clearanceLockedReason: string | null;
+  actionsEnabled: boolean;
+  actionsDisabledReason: string;
+  items: FastApiDossierSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+  checkedAt: string;
 }
 
 export interface FailClosed503Response {

@@ -13,6 +13,8 @@ import type {
   DossierPreviewListResponse,
   DossierWorkspaceRecord,
   FailClosed503Response,
+  FastApiDossierListResponse,
+  FastApiDossierSummary,
   FastApiOsintStatusResponse,
   FastApiTriageResponse,
   HealthResponse,
@@ -637,6 +639,70 @@ export function validateFastApiOsintStatusResponse(raw: unknown): FastApiOsintSt
   };
 }
 
+export const DOSSIERS_TRIAGE_PAGE_DEFAULT = 25;
+export const DOSSIERS_TRIAGE_PAGE_MAX = 100;
+
+export function validatePageBounds(
+  limit = DOSSIERS_TRIAGE_PAGE_DEFAULT,
+  offset = 0,
+): { limit: number; offset: number } {
+  if (!Number.isInteger(limit) || limit < 1 || limit > DOSSIERS_TRIAGE_PAGE_MAX) {
+    throw new ApiError(
+      `Parâmetro limit fora do intervalo permitido (1..${DOSSIERS_TRIAGE_PAGE_MAX}).`,
+      400,
+      { code: 'INVALID_PAGINATION' },
+    );
+  }
+  if (!Number.isInteger(offset) || offset < 0) {
+    throw new ApiError('Parâmetro offset inválido (deve ser inteiro >= 0).', 400, {
+      code: 'INVALID_PAGINATION',
+    });
+  }
+  return { limit, offset };
+}
+
+export function validateFastApiDossierListResponse(raw: unknown): FastApiDossierListResponse {
+  if (
+    !isPlainRecord(raw) ||
+    !Array.isArray(raw.items) ||
+    typeof raw.total !== 'number' ||
+    !Number.isInteger(raw.total) ||
+    raw.total < 0 ||
+    typeof raw.limit !== 'number' ||
+    !Number.isInteger(raw.limit) ||
+    raw.limit < 1 ||
+    raw.limit > DOSSIERS_TRIAGE_PAGE_MAX ||
+    typeof raw.offset !== 'number' ||
+    !Number.isInteger(raw.offset) ||
+    raw.offset < 0 ||
+    typeof raw.clearanceCeiling !== 'string' ||
+    typeof raw.actionsEnabled !== 'boolean' ||
+    typeof raw.actionsDisabledReason !== 'string'
+  ) {
+    throw new ApiError('Resposta de dossiers fora do contrato paginado.', 502, {
+      code: 'INVALID_ENVELOPE',
+    });
+  }
+  const storageMode = raw.storageMode === 'postgresql' ? 'postgresql' : 'unavailable';
+  return {
+    contractVersion: typeof raw.contractVersion === 'string' ? raw.contractVersion : 'v1',
+    requestId: typeof raw.requestId === 'string' ? raw.requestId : '',
+    storageMode,
+    repositoryAvailable: Boolean(raw.repositoryAvailable),
+    is_synthetic: Boolean(raw.is_synthetic),
+    clearanceCeiling: raw.clearanceCeiling,
+    clearanceLockedReason:
+      typeof raw.clearanceLockedReason === 'string' ? raw.clearanceLockedReason : null,
+    actionsEnabled: raw.actionsEnabled,
+    actionsDisabledReason: raw.actionsDisabledReason,
+    items: raw.items.filter(isPlainRecord) as unknown as FastApiDossierSummary[],
+    total: raw.total,
+    limit: raw.limit,
+    offset: raw.offset,
+    checkedAt: typeof raw.checkedAt === 'string' ? raw.checkedAt : new Date().toISOString(),
+  };
+}
+
 export function validateFastApiTriageResponse(raw: unknown): FastApiTriageResponse {
   if (
     !isPlainRecord(raw) ||
@@ -661,6 +727,8 @@ export function validateFastApiTriageResponse(raw: unknown): FastApiTriageRespon
     is_synthetic: typeof raw.is_synthetic === 'boolean' ? raw.is_synthetic : undefined,
     items: raw.items.filter(isPlainRecord),
     total: raw.total,
+    limit: typeof raw.limit === 'number' ? raw.limit : undefined,
+    offset: typeof raw.offset === 'number' ? raw.offset : undefined,
     actionsEnabled: raw.actionsEnabled,
     actionsDisabledReason: raw.actionsDisabledReason,
     provenance: isPlainRecord(raw.provenance) ? raw.provenance : undefined,
@@ -888,25 +956,133 @@ export const apiClient = {
     return validateConnectorEnvelope(raw);
   },
 
-  getTriage: async (timeoutMs = 8000): Promise<FastApiTriageResponse> => {
-    const raw = await requestJson<unknown>('/api/triage', { timeoutMs });
+  getTriage: async (
+    optionsOrTimeout:
+      | number
+      | {
+          limit?: number;
+          offset?: number;
+          status?: string;
+          isSynthetic?: boolean;
+          correlationId?: string;
+        } = 8000,
+    timeoutMs = 8000,
+  ): Promise<FastApiTriageResponse> => {
+    const isNum = typeof optionsOrTimeout === 'number';
+    const effectiveTimeout = isNum ? optionsOrTimeout : timeoutMs;
+    const opts = isNum ? {} : optionsOrTimeout;
+    const page = validatePageBounds(opts.limit, opts.offset);
+    const params = new URLSearchParams({
+      limit: String(page.limit),
+      offset: String(page.offset),
+    });
+    if (opts.status) params.set('status', opts.status);
+    if (opts.isSynthetic !== undefined) params.set('is_synthetic', String(opts.isSynthetic));
+    if (opts.correlationId) params.set('correlation_id', opts.correlationId);
+    const raw = await requestJson<unknown>(`/api/triage?${params.toString()}`, {
+      timeoutMs: effectiveTimeout,
+    });
     return validateFastApiTriageResponse(raw);
   },
 
-  promoteTriageItem: (itemId: string, timeoutMs = 8000) =>
-    requestJson<FailClosed503Response>(
+  promoteTriageItem: (
+    itemId: string,
+    bodyOrTimeout?: number | { promoted_dossier_id: string; decision_reason?: string },
+    timeoutMs = 8000,
+  ) => {
+    const isNum = typeof bodyOrTimeout === 'number';
+    const effectiveTimeout = isNum ? bodyOrTimeout : timeoutMs;
+    const body = !isNum && bodyOrTimeout ? JSON.stringify(bodyOrTimeout) : undefined;
+    return requestJson<ApiEnvelope<Record<string, unknown>> | FailClosed503Response>(
       `/api/triage/${encodeURIComponent(itemId)}/promote`,
       {
         method: 'POST',
-        timeoutMs,
+        body,
+        timeoutMs: effectiveTimeout,
       },
-    ),
+    );
+  },
 
-  discardTriageItem: (itemId: string, timeoutMs = 8000) =>
-    requestJson<FailClosed503Response>(
+  discardTriageItem: (
+    itemId: string,
+    bodyOrTimeout?: number | { decision_reason?: string },
+    timeoutMs = 8000,
+  ) => {
+    const isNum = typeof bodyOrTimeout === 'number';
+    const effectiveTimeout = isNum ? bodyOrTimeout : timeoutMs;
+    const body = !isNum && bodyOrTimeout ? JSON.stringify(bodyOrTimeout) : undefined;
+    return requestJson<ApiEnvelope<Record<string, unknown>> | FailClosed503Response>(
       `/api/triage/${encodeURIComponent(itemId)}/discard`,
       {
         method: 'POST',
+        body,
+        timeoutMs: effectiveTimeout,
+      },
+    );
+  },
+
+  listDossiers: async (
+    options: {
+      limit?: number;
+      offset?: number;
+      isSynthetic?: boolean;
+      includeArchived?: boolean;
+      minRank?: number;
+      maxRank?: number;
+    } = {},
+    timeoutMs = 8000,
+  ): Promise<FastApiDossierListResponse> => {
+    const page = validatePageBounds(options.limit, options.offset);
+    const params = new URLSearchParams({
+      limit: String(page.limit),
+      offset: String(page.offset),
+    });
+    if (options.isSynthetic !== undefined) params.set('is_synthetic', String(options.isSynthetic));
+    if (options.includeArchived) params.set('include_archived', 'true');
+    if (options.minRank !== undefined) params.set('min_rank', String(options.minRank));
+    if (options.maxRank !== undefined) params.set('max_rank', String(options.maxRank));
+    const raw = await requestJson<unknown>(`/api/dossiers?${params.toString()}`, { timeoutMs });
+    return validateFastApiDossierListResponse(raw);
+  },
+
+  getDossierDetail: (dossierId: string, timeoutMs = 8000) =>
+    requestJson<ApiEnvelope<DossierWorkspaceRecord>>(
+      `/api/dossiers/${encodeURIComponent(dossierId)}`,
+      { timeoutMs },
+    ),
+
+  createDossier: (
+    payload: {
+      dossier_id: string;
+      title: string;
+      classification_rank?: number;
+      validation_state?: string;
+      correlation_id: string;
+    },
+    timeoutMs = 8000,
+  ) =>
+    requestJson<ApiEnvelope<FastApiDossierSummary>>('/api/dossiers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      timeoutMs,
+    }),
+
+  updateDossier: (
+    dossierId: string,
+    payload: {
+      title?: string;
+      classification_rank?: number;
+      validation_state?: string;
+      archived_at_utc?: string | null;
+      set_archived?: boolean;
+    },
+    timeoutMs = 8000,
+  ) =>
+    requestJson<ApiEnvelope<FastApiDossierSummary>>(
+      `/api/dossiers/${encodeURIComponent(dossierId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
         timeoutMs,
       },
     ),

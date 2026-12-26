@@ -5,6 +5,7 @@ import secrets
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from typing import Any
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -44,7 +45,7 @@ from .domain import (
     correlate_metadata,
     validate_envelope,
 )
-from .authz_abac import CLEARANCE_PUBLICO, ResourceAttributes, evaluate_access
+from .authz_abac import CLEARANCE_PUBLICO, ResourceAttributes, clearance_label, evaluate_access
 from .clearance_provider import (
     ClearanceAuditError,
     UnconfiguredClearanceProvider,
@@ -52,6 +53,25 @@ from .clearance_provider import (
     parse_clearance_provider_enabled_flag,
     resolve_runtime_clearance_provider,
 )
+from .dossiers import EvidenceBucket, ValidationState
+from .dossiers_storage_gating import (
+    DossiersStorageDisabledError,
+    parse_dossiers_storage_enabled_flag,
+    resolve_dossiers_storage_enabled,
+)
+from .dossiers_triage_ports import (
+    DOSSIER_TRIAGE_PAGE_DEFAULT,
+    DOSSIER_TRIAGE_PAGE_MAX,
+    DossierCreateInput,
+    DossierTriageAuditError,
+    DossierTriageDomainError,
+    DossierUpdateInput,
+    TriageDiscardInput,
+    TriagePromoteInput,
+    TriageStatus,
+    validate_triage_status,
+)
+from .dossiers_triage_repository import SqlAlchemyDossierTriageRepository
 from .models import AuditEvent, Role, RolePermission, User, UserSession
 from .pep import (
     ClearanceProvider,
@@ -95,6 +115,7 @@ CONNECTOR_REGISTRY: ConnectorRegistry = build_default_registry()
 OSINT_REGISTRY: OsintProviderRegistry = build_osint_registry()
 POLICY_CONFIG: TrustedPolicyConfig = TrustedPolicyConfig.from_env()
 CLEARANCE_PROVIDER: ClearanceProvider = UnconfiguredClearanceProvider()
+DOSSIERS_STORAGE_ENABLED: bool = False
 
 
 def _write_clearance_audit_fail_closed(
@@ -211,7 +232,7 @@ class CredentialRequest(BaseModel):
 
 @asynccontextmanager
 async def _app_lifespan(_app: FastAPI):
-    global CLEARANCE_PROVIDER
+    global CLEARANCE_PROVIDER, DOSSIERS_STORAGE_ENABLED
     raw_flag = os.environ.get("CLEARANCE_PROVIDER_ENABLED")
     if parse_clearance_provider_enabled_flag(raw_flag):
         CLEARANCE_PROVIDER = resolve_runtime_clearance_provider(
@@ -223,6 +244,16 @@ async def _app_lifespan(_app: FastAPI):
         )
     elif isinstance(CLEARANCE_PROVIDER, UnconfiguredClearanceProvider):
         CLEARANCE_PROVIDER = UnconfiguredClearanceProvider()
+
+    raw_dossiers_flag = os.environ.get("DOSSIERS_STORAGE_ENABLED")
+    if parse_dossiers_storage_enabled_flag(raw_dossiers_flag):
+        DOSSIERS_STORAGE_ENABLED = resolve_dossiers_storage_enabled(
+            raw_flag=raw_dossiers_flag,
+            use_env=False,
+            session_factory=SessionLocal,
+        )
+    else:
+        DOSSIERS_STORAGE_ENABLED = False
     yield
 
 
@@ -252,6 +283,18 @@ async def policy_audit_exception_handler(_request: Request, _exc: PolicyAuditErr
 
 @app.exception_handler(ClearanceAuditError)
 async def clearance_audit_exception_handler(_request: Request, exc: ClearanceAuditError):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "contractVersion": settings.api_contract_version,
+            "error": str(exc),
+            "code": exc.code,
+        },
+    )
+
+
+@app.exception_handler(DossierTriageDomainError)
+async def dossier_triage_domain_exception_handler(_request: Request, exc: DossierTriageDomainError):
     return JSONResponse(
         status_code=exc.status_code,
         content={
@@ -1420,31 +1463,172 @@ def query_osint_provider(
     return result
 
 
+class DossierCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    dossier_id: str = Field(min_length=1, max_length=128)
+    title: str = Field(min_length=1, max_length=280)
+    classification_rank: int = Field(default=CLEARANCE_PUBLICO, ge=1, le=4)
+    validation_state: str = Field(default=ValidationState.UNVERIFIED.value, min_length=1, max_length=24)
+    correlation_id: str = Field(min_length=1, max_length=128)
+
+
+class DossierUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str | None = Field(default=None, min_length=1, max_length=280)
+    classification_rank: int | None = Field(default=None, ge=1, le=4)
+    validation_state: str | None = Field(default=None, min_length=1, max_length=24)
+    archived_at_utc: str | None = Field(default=None, min_length=1, max_length=64)
+    set_archived: bool = False
+
+
+class TriagePromoteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    promoted_dossier_id: str = Field(min_length=1, max_length=128)
+    decision_reason: str | None = Field(default=None, min_length=1, max_length=280)
+
+
+class TriageDiscardRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision_reason: str | None = Field(default=None, min_length=1, max_length=280)
+
+
+def _get_dossiers_triage_repo(db: Session, *, domain: str) -> SqlAlchemyDossierTriageRepository:
+    if not DOSSIERS_STORAGE_ENABLED:
+        raise DossiersStorageDisabledError(domain=domain)
+    return SqlAlchemyDossierTriageRepository(db)
+
+
+def _serialize_dossier_detail_for_clearance(detail: Any, *, max_rank: int) -> dict[str, Any]:
+    """Project DossierDetailDTO enforcing server-derived clearance ceiling."""
+    withheld = 0
+    visible_artifacts = []
+    buckets: dict[str, list[dict[str, Any]]] = {b.value: [] for b in EvidenceBucket}
+    for art in detail.artifacts:
+        if art.classification_rank > max_rank:
+            withheld += 1
+            continue
+        item = art.to_dict()
+        item["type"] = item.get("artifact_type", "")
+        item["provenance_date"] = item.get("provenance_date_utc")
+        visible_artifacts.append(item)
+        buckets.setdefault(art.bucket.value, []).append(item)
+
+    visible_nodes = []
+    for node in detail.nodes:
+        if node.classification_rank > max_rank:
+            withheld += 1
+            continue
+        nd = node.to_dict()
+        nd["provenance_date"] = nd.get("provenance_date_utc")
+        visible_nodes.append(nd)
+
+    visible_edges = []
+    for edge in detail.edges:
+        if edge.classification_rank > max_rank:
+            withheld += 1
+            continue
+        visible_edges.append(edge.to_dict())
+
+    visible_events = []
+    for ev in detail.temporal_events:
+        if ev.classification_rank > max_rank:
+            withheld += 1
+            continue
+        visible_events.append(ev.to_dict())
+
+    locked_reason = (
+        "CLEARANCE_PROVIDER_UNCONFIGURED"
+        if isinstance(CLEARANCE_PROVIDER, UnconfiguredClearanceProvider)
+        else None
+    )
+    ceiling_label = clearance_label(max_rank)
+    dossier_dict = detail.dossier.to_dict()
+    return {
+        **dossier_dict,
+        "clearance_ceiling": ceiling_label,
+        "clearance_locked_reason": locked_reason,
+        "withheld_classified_items": withheld,
+        "buckets": buckets,
+        "artifacts": visible_artifacts,
+        "graph": {
+            "nodes": visible_nodes,
+            "edges": visible_edges,
+        },
+        "timeline": visible_events,
+        "required_compartments": [c.to_dict() for c in detail.required_compartments],
+    }
+
+
 @app.get("/api/triage")
 def list_triage_items(
     request: Request,
+    limit: int = Query(default=DOSSIER_TRIAGE_PAGE_DEFAULT, ge=1, le=DOSSIER_TRIAGE_PAGE_MAX),
+    offset: int = Query(default=0, ge=0),
+    status: str | None = Query(default=None),
+    is_synthetic: bool | None = Query(default=None),
+    correlation_id: str | None = Query(default=None, min_length=1, max_length=128),
     ctx=Depends(_require_permission("search:execute")),
     db: Session = Depends(get_db),
 ):
     _sess, user, _perms = ctx
+    if not DOSSIERS_STORAGE_ENABLED:
+        try:
+            return get_triage_queue_status(
+                triage_repo=None,
+                actor=user.identifier,
+                ip=_client_ip(request),
+                audit_writer=lambda ev, act, out, addr, det: _audit_protected_fail_closed(
+                    db, ev, act, out, addr, det
+                ),
+            )
+        except TriageStorageNotConfiguredError as exc:
+            return JSONResponse(status_code=503, content=exc.to_response_payload())
+        except (AuditPersistenceError, PolicyAuditError):
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": "Falha ao registar auditoria obrigatória.",
+                    "code": "AUDIT_LOG_FAILED",
+                },
+            )
     try:
-        return get_triage_queue_status(
-            triage_repo=None,
-            actor=user.identifier,
-            ip=_client_ip(request),
-            audit_writer=lambda ev, act, out, addr, det: _audit_protected_fail_closed(
-                db, ev, act, out, addr, det
-            ),
+        status_enum: TriageStatus | None = (
+            validate_triage_status(status) if status is not None else None
         )
-    except TriageStorageNotConfiguredError as exc:
-        return JSONResponse(status_code=503, content=exc.to_response_payload())
-    except (AuditPersistenceError, PolicyAuditError):
+        repo = _get_dossiers_triage_repo(db, domain="triage")
+        page = repo.list_triage_items(
+            limit=limit,
+            offset=offset,
+            status=status_enum,
+            is_synthetic=is_synthetic,
+            correlation_id=correlation_id,
+        )
+        return {
+            "contractVersion": settings.api_contract_version,
+            "requestId": str(uuid.uuid4()),
+            "storage_mode": "postgresql",
+            "repository_available": True,
+            "is_synthetic": False,
+            "items": [item.to_dict() for item in page.items],
+            "total": page.total,
+            "limit": page.limit,
+            "offset": page.offset,
+            "actionsEnabled": True,
+            "actionsDisabledReason": "",
+        }
+    except DossiersStorageDisabledError as exc:
         return JSONResponse(
             status_code=503,
-            content={
-                "error": "Falha ao registar auditoria obrigatória.",
-                "code": "AUDIT_LOG_FAILED",
-            },
+            content=exc.to_response_payload(contract_version=settings.api_contract_version),
+        )
+    except DossierTriageAuditError as exc:
+        return JSONResponse(
+            status_code=503,
+            content={"error": str(exc), "code": exc.code},
         )
 
 
@@ -1452,63 +1636,275 @@ def list_triage_items(
 def promote_triage_item(
     item_id: str,
     request: Request,
+    payload: TriagePromoteRequest | None = None,
     ctx=Depends(_require_permission("metadata:write")),
     db: Session = Depends(get_db),
 ):
     _sess, user, _perms = ctx
-    try:
-        execute_triage_mutation_blocked(
-            action="promote",
+    if not DOSSIERS_STORAGE_ENABLED:
+        try:
+            execute_triage_mutation_blocked(
+                action="promote",
+                item_id=item_id,
+                triage_repo=None,
+                actor=user.identifier,
+                ip=_client_ip(request),
+                audit_writer=lambda ev, act, out, addr, det: _audit_protected_fail_closed(
+                    db, ev, act, out, addr, det
+                ),
+            )
+        except ConnectorValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except TriageStorageNotConfiguredError as exc:
+            return JSONResponse(status_code=503, content=exc.to_response_payload())
+        except (AuditPersistenceError, PolicyAuditError):
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": "Falha ao registar auditoria obrigatória.",
+                    "code": "AUDIT_LOG_FAILED",
+                },
+            )
+    if payload is None:
+        raise HTTPException(status_code=400, detail="promoted_dossier_id é obrigatório.")
+    repo = _get_dossiers_triage_repo(db, domain="triage")
+    item = repo.promote_triage_item(
+        TriagePromoteInput(
             item_id=item_id,
-            triage_repo=None,
-            actor=user.identifier,
-            ip=_client_ip(request),
-            audit_writer=lambda ev, act, out, addr, det: _audit_protected_fail_closed(
-                db, ev, act, out, addr, det
-            ),
-        )
-    except ConnectorValidationError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except TriageStorageNotConfiguredError as exc:
-        return JSONResponse(status_code=503, content=exc.to_response_payload())
-    except (AuditPersistenceError, PolicyAuditError):
-        return JSONResponse(
-            status_code=503,
-            content={
-                "error": "Falha ao registar auditoria obrigatória.",
-                "code": "AUDIT_LOG_FAILED",
-            },
-        )
+            promoted_dossier_id=payload.promoted_dossier_id,
+            decision_by_user_id=str(user.id),
+            decision_reason=payload.decision_reason,
+        ),
+        actor=user.identifier,
+        ip_address=_client_ip(request),
+    )
+    return _envelope(item.to_dict())
 
 
 @app.post("/api/triage/{item_id}/discard")
 def discard_triage_item(
     item_id: str,
     request: Request,
+    payload: TriageDiscardRequest | None = None,
     ctx=Depends(_require_permission("metadata:write")),
     db: Session = Depends(get_db),
 ):
     _sess, user, _perms = ctx
-    try:
-        execute_triage_mutation_blocked(
-            action="discard",
+    if not DOSSIERS_STORAGE_ENABLED:
+        try:
+            execute_triage_mutation_blocked(
+                action="discard",
+                item_id=item_id,
+                triage_repo=None,
+                actor=user.identifier,
+                ip=_client_ip(request),
+                audit_writer=lambda ev, act, out, addr, det: _audit_protected_fail_closed(
+                    db, ev, act, out, addr, det
+                ),
+            )
+        except ConnectorValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except TriageStorageNotConfiguredError as exc:
+            return JSONResponse(status_code=503, content=exc.to_response_payload())
+        except (AuditPersistenceError, PolicyAuditError):
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": "Falha ao registar auditoria obrigatória.",
+                    "code": "AUDIT_LOG_FAILED",
+                },
+            )
+    repo = _get_dossiers_triage_repo(db, domain="triage")
+    item = repo.discard_triage_item(
+        TriageDiscardInput(
             item_id=item_id,
-            triage_repo=None,
-            actor=user.identifier,
-            ip=_client_ip(request),
-            audit_writer=lambda ev, act, out, addr, det: _audit_protected_fail_closed(
-                db, ev, act, out, addr, det
-            ),
-        )
-    except ConnectorValidationError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except TriageStorageNotConfiguredError as exc:
-        return JSONResponse(status_code=503, content=exc.to_response_payload())
-    except (AuditPersistenceError, PolicyAuditError):
+            decision_by_user_id=str(user.id),
+            decision_reason=payload.decision_reason if payload is not None else None,
+        ),
+        actor=user.identifier,
+        ip_address=_client_ip(request),
+    )
+    return _envelope(item.to_dict())
+
+
+@app.get("/api/dossiers")
+def list_dossiers(
+    request: Request,
+    limit: int = Query(default=DOSSIER_TRIAGE_PAGE_DEFAULT, ge=1, le=DOSSIER_TRIAGE_PAGE_MAX),
+    offset: int = Query(default=0, ge=0),
+    is_synthetic: bool | None = Query(default=None),
+    include_archived: bool = Query(default=False),
+    min_rank: int | None = Query(default=None, ge=1, le=4),
+    max_rank: int | None = Query(default=None, ge=1, le=4),
+    ctx=Depends(_require_permission("search:execute")),
+    db: Session = Depends(get_db),
+):
+    sess, user, _perms = ctx
+    if not DOSSIERS_STORAGE_ENABLED:
+        err = DossiersStorageDisabledError(domain="dossier")
         return JSONResponse(
             status_code=503,
-            content={
-                "error": "Falha ao registar auditoria obrigatória.",
-                "code": "AUDIT_LOG_FAILED",
-            },
+            content=err.to_response_payload(contract_version=settings.api_contract_version),
         )
+    subject = _build_trusted_subject(sess, user, db=db)
+    ceiling_rank = int(subject.clearance_rank)
+    if min_rank is not None and min_rank > ceiling_rank:
+        raise HTTPException(
+            status_code=403,
+            detail="Credenciação insuficiente para consultar dossiers acima do tecto autorizado.",
+        )
+    effective_max_rank = min(max_rank, ceiling_rank) if max_rank is not None else ceiling_rank
+    repo = _get_dossiers_triage_repo(db, domain="dossier")
+    page = repo.list_dossiers(
+        limit=limit,
+        offset=offset,
+        is_synthetic=is_synthetic,
+        include_archived=include_archived,
+        min_rank=min_rank,
+        max_rank=effective_max_rank,
+    )
+    locked_reason = (
+        "CLEARANCE_PROVIDER_UNCONFIGURED"
+        if isinstance(CLEARANCE_PROVIDER, UnconfiguredClearanceProvider)
+        else None
+    )
+    return {
+        "contractVersion": settings.api_contract_version,
+        "requestId": str(uuid.uuid4()),
+        "storageMode": "postgresql",
+        "repositoryAvailable": True,
+        "is_synthetic": False,
+        "clearanceCeiling": clearance_label(ceiling_rank),
+        "clearanceLockedReason": locked_reason,
+        "actionsEnabled": True,
+        "actionsDisabledReason": "",
+        "items": [item.to_dict() for item in page.items],
+        "total": page.total,
+        "limit": page.limit,
+        "offset": page.offset,
+        "checkedAt": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@app.post("/api/dossiers")
+def create_dossier(
+    payload: DossierCreateRequest,
+    request: Request,
+    ctx=Depends(_require_permission("metadata:write")),
+    db: Session = Depends(get_db),
+):
+    sess, user, _perms = ctx
+    if not DOSSIERS_STORAGE_ENABLED:
+        err = DossiersStorageDisabledError(domain="dossier")
+        return JSONResponse(
+            status_code=503,
+            content=err.to_response_payload(contract_version=settings.api_contract_version),
+        )
+    subject = _build_trusted_subject(sess, user, db=db)
+    if payload.classification_rank > int(subject.clearance_rank):
+        raise HTTPException(
+            status_code=403,
+            detail="Credenciação insuficiente para criar dossier acima do tecto autorizado.",
+        )
+    try:
+        state = ValidationState(payload.validation_state.strip().upper())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="validation_state inválido.") from exc
+    repo = _get_dossiers_triage_repo(db, domain="dossier")
+    dto = repo.create_dossier(
+        DossierCreateInput(
+            dossier_id=payload.dossier_id,
+            title=payload.title,
+            classification_rank=payload.classification_rank,
+            validation_state=state,
+            correlation_id=payload.correlation_id,
+            created_by_user_id=str(user.id),
+            is_synthetic=False,
+        ),
+        actor=user.identifier,
+        ip_address=_client_ip(request),
+    )
+    return _envelope(dto.to_dict())
+
+
+@app.get("/api/dossiers/{dossier_id}")
+def get_dossier_detail(
+    dossier_id: str,
+    request: Request,
+    ctx=Depends(_require_permission("search:execute")),
+    db: Session = Depends(get_db),
+):
+    sess, user, _perms = ctx
+    if not DOSSIERS_STORAGE_ENABLED:
+        err = DossiersStorageDisabledError(domain="dossier")
+        return JSONResponse(
+            status_code=503,
+            content=err.to_response_payload(contract_version=settings.api_contract_version),
+        )
+    subject = _build_trusted_subject(sess, user, db=db)
+    ceiling_rank = int(subject.clearance_rank)
+    repo = _get_dossiers_triage_repo(db, domain="dossier")
+    detail = repo.get_dossier_detail(dossier_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Dossier não encontrado.")
+    if detail.dossier.classification_rank > ceiling_rank:
+        raise HTTPException(
+            status_code=403,
+            detail="Credenciação insuficiente para aceder ao dossier solicitado.",
+        )
+    return _envelope(_serialize_dossier_detail_for_clearance(detail, max_rank=ceiling_rank))
+
+
+@app.patch("/api/dossiers/{dossier_id}")
+def update_dossier(
+    dossier_id: str,
+    payload: DossierUpdateRequest,
+    request: Request,
+    ctx=Depends(_require_permission("metadata:write")),
+    db: Session = Depends(get_db),
+):
+    sess, user, _perms = ctx
+    if not DOSSIERS_STORAGE_ENABLED:
+        err = DossiersStorageDisabledError(domain="dossier")
+        return JSONResponse(
+            status_code=503,
+            content=err.to_response_payload(contract_version=settings.api_contract_version),
+        )
+    subject = _build_trusted_subject(sess, user, db=db)
+    ceiling_rank = int(subject.clearance_rank)
+    if payload.classification_rank is not None and payload.classification_rank > ceiling_rank:
+        raise HTTPException(
+            status_code=403,
+            detail="Credenciação insuficiente para elevar classificação do dossier.",
+        )
+    state: ValidationState | None = None
+    if payload.validation_state is not None:
+        try:
+            state = ValidationState(payload.validation_state.strip().upper())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="validation_state inválido.") from exc
+    repo = _get_dossiers_triage_repo(db, domain="dossier")
+    existing = repo.get_dossier(dossier_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Dossier não encontrado.")
+    if existing.classification_rank > ceiling_rank:
+        raise HTTPException(
+            status_code=403,
+            detail="Credenciação insuficiente para alterar o dossier solicitado.",
+        )
+    updated = repo.update_dossier(
+        dossier_id,
+        DossierUpdateInput(
+            title=payload.title,
+            classification_rank=payload.classification_rank,
+            validation_state=state,
+            archived_at_utc=payload.archived_at_utc,
+            set_archived=payload.set_archived,
+        ),
+        actor=user.identifier,
+        ip_address=_client_ip(request),
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Dossier não encontrado.")
+    return _envelope(updated.to_dict())
+

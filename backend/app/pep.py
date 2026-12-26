@@ -126,6 +126,10 @@ PROTECTED_RESOURCE_POLICIES: Final[dict[tuple[str, str], ResourceAttributes]] = 
     ("GET", "/api/triage"): _public_resource("api:triage:list", "search:execute"),
     ("POST", "/api/triage/{item_id}/promote"): _public_resource("api:triage:promote", "metadata:write"),
     ("POST", "/api/triage/{item_id}/discard"): _public_resource("api:triage:discard", "metadata:write"),
+    ("GET", "/api/dossiers"): _public_resource("api:dossiers:list", "search:execute"),
+    ("POST", "/api/dossiers"): _public_resource("api:dossiers:create", "metadata:write"),
+    ("GET", "/api/dossiers/{dossier_id}"): _public_resource("api:dossiers:read", "search:execute"),
+    ("PATCH", "/api/dossiers/{dossier_id}"): _public_resource("api:dossiers:update", "metadata:write"),
 }
 
 # Closed registry for direct connector service execution (prevents service bypass).
@@ -156,7 +160,7 @@ class RouteAccessPolicy:
     audit_mode: str
 
 
-# Explicit, exhaustive access matrix for all 32 FastAPI route registrations.
+# Explicit, exhaustive access matrix for all 36 FastAPI route registrations.
 # Public routes are declared explicitly — never inferred from missing clearance.
 # Categories:
 #   - public_unauthenticated: health/status/contract endpoints (no session, no clearance)
@@ -197,6 +201,10 @@ ROUTE_ACCESS_MATRIX: Final[dict[tuple[str, str], RouteAccessPolicy]] = {
     ("GET", "/api/triage"): RouteAccessPolicy("protected_public", "search:execute", CLEARANCE_PUBLICO, (), "pre_op_mandatory"),
     ("POST", "/api/triage/{item_id}/promote"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
     ("POST", "/api/triage/{item_id}/discard"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
+    ("GET", "/api/dossiers"): RouteAccessPolicy("protected_public", "search:execute", CLEARANCE_PUBLICO, (), "pre_op_mandatory"),
+    ("POST", "/api/dossiers"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
+    ("GET", "/api/dossiers/{dossier_id}"): RouteAccessPolicy("protected_public", "search:execute", CLEARANCE_PUBLICO, (), "pre_op_mandatory"),
+    ("PATCH", "/api/dossiers/{dossier_id}"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
 }
 
 

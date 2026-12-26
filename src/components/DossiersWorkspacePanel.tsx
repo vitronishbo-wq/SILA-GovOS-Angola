@@ -9,7 +9,11 @@ import {
   RefreshCw,
   ShieldAlert,
 } from 'lucide-react';
-import { apiClient, ApiError } from '../api/client';
+import {
+  apiClient,
+  ApiError,
+  DOSSIERS_TRIAGE_PAGE_DEFAULT,
+} from '../api/client';
 import { fetchBackendRuntime, resolveRouteSupport } from '../api/runtime';
 import { getConnectorErrorMessage, normalizeConnectorErrorCode } from '../api/connectorErrors';
 import { useAccessControl } from './AccessControl';
@@ -18,6 +22,8 @@ import type {
   DossierPreviewListResponse,
   DossierValidationState,
   DossierWorkspaceRecord,
+  FastApiDossierListResponse,
+  FastApiDossierSummary,
 } from '../types/sinse';
 
 const BUCKET_ORDER: DossierEvidenceBucket[] = [
@@ -97,7 +103,12 @@ export function DossiersWorkspacePanel({ defaultExpanded = false }: { defaultExp
 
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [loading, setLoading] = useState(false);
+  const [activeRuntimeMode, setActiveRuntimeMode] = useState<'fastapi-postgresql' | 'node-preview' | 'unknown'>('unknown');
   const [response, setResponse] = useState<DossierPreviewListResponse | null>(null);
+  const [fastApiPage, setFastApiPage] = useState<FastApiDossierListResponse | null>(null);
+  const [fastApiDetail, setFastApiDetail] = useState<DossierWorkspaceRecord | null>(null);
+  const [pageLimit, setPageLimit] = useState<number>(DOSSIERS_TRIAGE_PAGE_DEFAULT);
+  const [pageOffset, setPageOffset] = useState<number>(0);
   const [unavailable, setUnavailable] = useState<NormalizedPanelError | null>(null);
   const [error, setError] = useState<NormalizedPanelError | null>(null);
   const [selectedDossierId, setSelectedDossierId] = useState<string | null>(null);
@@ -107,36 +118,87 @@ export function DossiersWorkspacePanel({ defaultExpanded = false }: { defaultExp
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
 
+  const loadDossierDetail = useCallback(async (dossierId: string) => {
+    try {
+      const env = await apiClient.getDossierDetail(dossierId);
+      setFastApiDetail(env.data);
+      setError(null);
+    } catch (err) {
+      setFastApiDetail(null);
+      const norm = normalizeError(err);
+      if (norm.httpStatus === 503 || norm.code === 'DOSSIER_STORAGE_NOT_CONFIGURED') {
+        setUnavailable(norm);
+      } else {
+        setError(norm);
+      }
+    }
+  }, []);
+
   const loadDossiers = useCallback(
-    async (forceRefresh = false) => {
+    async (
+      forceRefresh = false,
+      overrideLimit?: number,
+      overrideOffset?: number,
+    ) => {
       if (!canExecute) return;
+      const reqLimit = overrideLimit ?? pageLimit;
+      const reqOffset = overrideOffset ?? pageOffset;
       setLoading(true);
       setUnavailable(null);
       setError(null);
       try {
         const activeRuntime = await fetchBackendRuntime({ forceRefresh });
-        if (!resolveRouteSupport(activeRuntime).expressPreviewDossiers) {
+        setActiveRuntimeMode(activeRuntime);
+        const support = resolveRouteSupport(activeRuntime);
+
+        if (support.fastapiDossiers) {
           setResponse(null);
-          setUnavailable({
-            code: 'DOSSIER_STORAGE_NOT_CONFIGURED',
-            message:
-              activeRuntime === 'fastapi-postgresql'
-                ? 'Rota /api/preview/dossiers exclusiva de node-preview. Persistência durável de dossiers pendente da especificação/migração 0005.'
-                : 'Runtime activo não confirmado via /api/system/status. Chamada exclusiva a /api/preview/dossiers retida (fail-closed).',
-          });
+          const page = await apiClient.listDossiers({ limit: reqLimit, offset: reqOffset });
+          setFastApiPage(page);
+          setPageLimit(page.limit);
+          setPageOffset(page.offset);
+          const nextId =
+            selectedDossierId && page.items.some((d) => d.dossier_id === selectedDossierId)
+              ? selectedDossierId
+              : (page.items[0]?.dossier_id ?? null);
+          setSelectedDossierId(nextId);
+          if (nextId) {
+            await loadDossierDetail(nextId);
+          } else {
+            setFastApiDetail(null);
+          }
           return;
         }
-        const res = await apiClient.getDossiersPreview();
-        setResponse(res);
-        setSelectedDossierId((prev) =>
-          prev && res.items.some((d) => d.dossier_id === prev)
-            ? prev
-            : (res.items[0]?.dossier_id ?? null),
-        );
+
+        if (support.expressPreviewDossiers) {
+          setFastApiPage(null);
+          setFastApiDetail(null);
+          const res = await apiClient.getDossiersPreview();
+          setResponse(res);
+          setSelectedDossierId((prev) =>
+            prev && res.items.some((d) => d.dossier_id === prev)
+              ? prev
+              : (res.items[0]?.dossier_id ?? null),
+          );
+          return;
+        }
+
+        setResponse(null);
+        setFastApiPage(null);
+        setFastApiDetail(null);
+        setUnavailable({
+          code: 'DOSSIER_STORAGE_NOT_CONFIGURED',
+          message:
+            'Runtime activo não confirmado via /api/system/status. Chamada exclusiva a /api/dossiers ou /api/preview/dossiers retida (fail-closed).',
+        });
       } catch (err) {
         setResponse(null);
+        setFastApiPage(null);
+        setFastApiDetail(null);
         const norm = normalizeError(err);
-        if (norm.httpStatus === 503 || norm.code === 'DOSSIER_STORAGE_NOT_CONFIGURED') {
+        if (norm.httpStatus === 401 || norm.httpStatus === 403 || norm.httpStatus === 404) {
+          setError(norm);
+        } else if (norm.httpStatus === 503 || norm.code === 'DOSSIER_STORAGE_NOT_CONFIGURED') {
           setUnavailable(norm);
         } else {
           setError(norm);
@@ -145,19 +207,44 @@ export function DossiersWorkspacePanel({ defaultExpanded = false }: { defaultExp
         setLoading(false);
       }
     },
-    [canExecute],
+    [canExecute, pageLimit, pageOffset, selectedDossierId, loadDossierDetail],
   );
 
   useEffect(() => {
-    if (expanded && !response && !loading && !unavailable && !error) {
+    if (expanded && !response && !fastApiPage && !loading && !unavailable && !error) {
       void loadDossiers();
     }
-  }, [expanded, response, loading, unavailable, error, loadDossiers]);
+  }, [expanded, response, fastApiPage, loading, unavailable, error, loadDossiers]);
 
   const activeDossier: DossierWorkspaceRecord | null = useMemo(() => {
+    if (activeRuntimeMode === 'fastapi-postgresql') {
+      return fastApiDetail;
+    }
     if (!response || response.items.length === 0) return null;
     return response.items.find((d) => d.dossier_id === selectedDossierId) ?? response.items[0];
-  }, [response, selectedDossierId]);
+  }, [activeRuntimeMode, fastApiDetail, response, selectedDossierId]);
+
+  const totalCount =
+    activeRuntimeMode === 'fastapi-postgresql' ? (fastApiPage?.total ?? 0) : (response?.total ?? 0);
+  const storageModeLabel =
+    activeRuntimeMode === 'fastapi-postgresql'
+      ? (fastApiPage?.storageMode ?? (loading ? 'A carregar…' : 'unavailable'))
+      : (response?.storageMode ?? (loading ? 'A carregar…' : 'unavailable'));
+  const clearanceCeilingLabel =
+    activeRuntimeMode === 'fastapi-postgresql'
+      ? (fastApiPage?.clearanceCeiling ?? 'PUBLICO')
+      : (response?.clearanceCeiling ?? 'PUBLICO');
+  const clearanceLockedLabel =
+    activeRuntimeMode === 'fastapi-postgresql'
+      ? (fastApiPage?.clearanceLockedReason ?? 'CLEARANCE_PROVIDER_UNCONFIGURED')
+      : (response?.clearanceLockedReason ?? 'CLEARANCE_PROVIDER_UNCONFIGURED');
+  const isSyntheticBatch =
+    activeRuntimeMode === 'fastapi-postgresql'
+      ? Boolean(fastApiPage?.is_synthetic)
+      : Boolean(response?.is_synthetic);
+  const hasLoadedBatch =
+    activeRuntimeMode === 'fastapi-postgresql' ? Boolean(fastApiPage) : Boolean(response);
+  const fastApiItems: FastApiDossierSummary[] = fastApiPage?.items ?? [];
 
   const clearSelection = useCallback(() => {
     setSelectedNodeId(null);
@@ -244,8 +331,11 @@ export function DossiersWorkspacePanel({ defaultExpanded = false }: { defaultExp
           ) : (
             <ChevronRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" aria-hidden="true" />
           )}
-          <span>Dossiers, Grafo &amp; Linha Temporal (Preview)</span>
-          <span className="text-zinc-500">({response?.total ?? 0})</span>
+          <span>
+            Dossiers, Grafo &amp; Linha Temporal
+            {activeRuntimeMode === 'fastapi-postgresql' ? '' : ' (Preview)'}
+          </span>
+          <span className="text-zinc-500">({totalCount})</span>
         </button>
         <button
           type="button"
@@ -270,17 +360,19 @@ export function DossiersWorkspacePanel({ defaultExpanded = false }: { defaultExp
               <span className="text-zinc-500">armazenamento:</span>
               <span
                 className={`px-1.5 py-0.5 border rounded ${
-                  response?.storageMode === 'in-memory-preview'
+                  storageModeLabel === 'in-memory-preview'
                     ? 'border-[#c9a24b]/40 text-[#e0bd6d] bg-[#c9a24b]/10'
-                    : 'border-zinc-700 text-zinc-400 bg-zinc-900/60'
+                    : storageModeLabel === 'postgresql'
+                      ? 'border-emerald-800/70 text-emerald-300 bg-emerald-950/30'
+                      : 'border-zinc-700 text-zinc-400 bg-zinc-900/60'
                 }`}
               >
-                {response?.storageMode ?? (loading ? 'A carregar…' : 'unavailable')}
+                {storageModeLabel}
               </span>
-              {response && provenanceBadge(response.is_synthetic)}
+              {hasLoadedBatch && provenanceBadge(isSyntheticBatch)}
               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 border border-zinc-700 bg-zinc-900/60 text-zinc-300 rounded">
                 <Lock className="w-2.5 h-2.5 text-[#c9a24b]" aria-hidden="true" />
-                <span>tecto: {response?.clearanceCeiling ?? 'PUBLICO'}</span>
+                <span>tecto: {clearanceCeilingLabel}</span>
               </span>
             </div>
 
@@ -288,7 +380,9 @@ export function DossiersWorkspacePanel({ defaultExpanded = false }: { defaultExp
               type="button"
               disabled
               title={
-                response?.actionsDisabledReason ??
+                (activeRuntimeMode === 'fastapi-postgresql'
+                  ? fastApiPage?.actionsDisabledReason
+                  : response?.actionsDisabledReason) ||
                 'Persistência de dossiers bloqueada (DOSSIER_STORAGE_NOT_CONFIGURED).'
               }
               className="h-6 px-2 text-[10px] font-mono border border-[#2c3038] text-zinc-500 bg-zinc-900/60 rounded cursor-not-allowed opacity-60"
@@ -301,8 +395,8 @@ export function DossiersWorkspacePanel({ defaultExpanded = false }: { defaultExp
           <div className="p-1.5 border border-[#c9a24b]/30 bg-[#1a160f] rounded text-[#e0bd6d] font-mono flex items-start gap-1.5">
             <Lock className="w-3 h-3 shrink-0 mt-0.5" aria-hidden="true" />
             <span>
-              {response?.clearanceLockedReason ?? 'CLEARANCE_PROVIDER_UNCONFIGURED'} — Conteúdo
-              acima de PUBLICO retido até activação homologada do provedor de credenciação.
+              {clearanceLockedLabel} — Conteúdo acima de {clearanceCeilingLabel} retido até
+              activação homologada do provedor de credenciação.
             </span>
           </div>
 
@@ -328,20 +422,87 @@ export function DossiersWorkspacePanel({ defaultExpanded = false }: { defaultExp
           {error && (
             <div
               role="alert"
-              className="p-2 border border-red-900/60 bg-[#1a1314] rounded text-red-300 flex items-center gap-1.5 font-mono"
+              className="p-2 border border-red-900/60 bg-[#1a1314] rounded text-red-300 flex items-center justify-between gap-2 font-mono"
             >
-              <ShieldAlert className="w-3.5 h-3.5 shrink-0 text-red-400" aria-hidden="true" />
-              <span className="shrink-0">{error.code}</span>
-              <span className="truncate">{error.message}</span>
+              <div className="flex items-center gap-1.5 min-w-0">
+                <ShieldAlert className="w-3.5 h-3.5 shrink-0 text-red-400" aria-hidden="true" />
+                <span className="shrink-0">{error.code}</span>
+                <span className="truncate">{error.message}</span>
+              </div>
+              {error.httpStatus !== undefined && (
+                <span className="shrink-0 text-red-400">HTTP {error.httpStatus}</span>
+              )}
             </div>
           )}
 
-          {!loading && !unavailable && !error && response && response.items.length === 0 && (
-            <div className="p-2 border border-[#1c1f24] bg-[#0e0f12] rounded text-zinc-400 font-mono">
-              Sem dossiers em memória. Registos de metadados autorizados serão projectados aqui sem
-              inferência de arestas nem fabricação de factos.
-            </div>
-          )}
+          {!loading &&
+            !unavailable &&
+            !error &&
+            activeRuntimeMode === 'fastapi-postgresql' &&
+            fastApiPage && (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 border border-[#1c1f24] bg-[#0e0f12] rounded font-mono text-zinc-400">
+                <div className="flex items-center gap-2">
+                  <span>
+                    página: {fastApiPage.offset + (fastApiItems.length > 0 ? 1 : 0)}–
+                    {fastApiPage.offset + fastApiItems.length} / {fastApiPage.total}
+                  </span>
+                  <select
+                    aria-label="Registos por página"
+                    value={pageLimit}
+                    onChange={(e) => {
+                      const nextLimit = Number(e.target.value);
+                      setPageLimit(nextLimit);
+                      setPageOffset(0);
+                      void loadDossiers(false, nextLimit, 0);
+                    }}
+                    className="bg-[#14161a] border border-[#2c3038] rounded px-1 py-0.5 text-[9px] text-zinc-200"
+                  >
+                    <option value={25}>25</option>
+                    <option value={50}>50</option>
+                    <option value={100}>100</option>
+                  </select>
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={pageOffset <= 0 || loading}
+                    onClick={() => {
+                      const nextOffset = Math.max(0, pageOffset - pageLimit);
+                      setPageOffset(nextOffset);
+                      void loadDossiers(false, pageLimit, nextOffset);
+                    }}
+                    className="px-1.5 py-0.5 border border-[#2c3038] rounded text-[9px] disabled:opacity-40 cursor-pointer"
+                  >
+                    Anterior
+                  </button>
+                  <button
+                    type="button"
+                    disabled={pageOffset + pageLimit >= fastApiPage.total || loading}
+                    onClick={() => {
+                      const nextOffset = pageOffset + pageLimit;
+                      setPageOffset(nextOffset);
+                      void loadDossiers(false, pageLimit, nextOffset);
+                    }}
+                    className="px-1.5 py-0.5 border border-[#2c3038] rounded text-[9px] disabled:opacity-40 cursor-pointer"
+                  >
+                    Seguinte
+                  </button>
+                </div>
+              </div>
+            )}
+
+          {!loading &&
+            !unavailable &&
+            !error &&
+            hasLoadedBatch &&
+            (activeRuntimeMode === 'fastapi-postgresql'
+              ? fastApiItems.length === 0
+              : (response?.items.length ?? 0) === 0) && (
+              <div className="p-2 border border-[#1c1f24] bg-[#0e0f12] rounded text-zinc-400 font-mono">
+                Sem dossiers disponíveis. Registos autorizados serão projectados aqui sem inferência
+                de arestas nem fabricação de factos.
+              </div>
+            )}
 
           {!loading && !unavailable && !error && activeDossier && (
             <div className="space-y-2.5">

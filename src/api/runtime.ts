@@ -5,6 +5,7 @@ export type BackendRuntime = 'node-preview' | 'fastapi-postgresql' | 'unknown';
 export interface RouteSupport {
   fastapiConnectors: boolean;
   fastapiOsintAndTriage: boolean;
+  fastapiDossiers: boolean;
   expressPreviewOsint: boolean;
   expressPreviewDossiers: boolean;
 }
@@ -54,9 +55,13 @@ export const ROUTE_OWNERSHIP_MATRIX: {
   fastapiOnly: [
     { method: 'GET', path: '/api/connectors/osint/status' },
     { method: 'GET', path: '/api/connectors/status' },
+    { method: 'GET', path: '/api/dossiers' },
+    { method: 'GET', path: '/api/dossiers/:param' },
     { method: 'GET', path: '/api/triage' },
+    { method: 'PATCH', path: '/api/dossiers/:param' },
     { method: 'POST', path: '/api/connectors/:param/query' },
     { method: 'POST', path: '/api/connectors/osint/:param/query' },
+    { method: 'POST', path: '/api/dossiers' },
     { method: 'POST', path: '/api/triage/:param/discard' },
     { method: 'POST', path: '/api/triage/:param/promote' },
   ],
@@ -81,6 +86,7 @@ export function resolveRouteSupport(runtime: BackendRuntime): RouteSupport {
   return {
     fastapiConnectors: runtime === 'fastapi-postgresql',
     fastapiOsintAndTriage: runtime === 'fastapi-postgresql',
+    fastapiDossiers: runtime === 'fastapi-postgresql',
     expressPreviewOsint: runtime === 'node-preview',
     expressPreviewDossiers: runtime === 'node-preview',
   };
