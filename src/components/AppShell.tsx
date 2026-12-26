@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AccessControlProvider, useAccessControl } from './AccessControl';
+import { AdminConsoleView } from './AdminConsoleView';
 import { AuthOverlay } from './AuthOverlay';
 import { CollapsibleSidebar } from './CollapsibleSidebar';
 import { CommandSearch } from './CommandSearch';
@@ -7,6 +8,7 @@ import { InstitutionalHeader } from './InstitutionalHeader';
 import { MobileShell } from './MobileShell';
 import { SystemStatus } from './SystemStatus';
 import { Workspace } from './Workspace';
+import { canAccessAdminConsole, resolveWorkspaceMode } from '../services/adminRouting';
 import type { OperationalWindow, Permission, WindowType } from '../types/sinse';
 
 const MOBILE_MEDIA_QUERY = '(max-width: 767px)';
@@ -49,7 +51,7 @@ const WINDOW_DEFAULTS: Record<
 };
 
 function AppShellInner() {
-  const { authenticated, hasPermission } = useAccessControl();
+  const { authenticated, user, hasPermission } = useAccessControl();
   const isMobile = useIsMobile();
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
@@ -62,10 +64,17 @@ function AppShellInner() {
 
   const [authOpen, setAuthOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
+  const [preferAdmin, setPreferAdmin] = useState(false);
   const [windows, setWindows] = useState<OperationalWindow[]>([]);
   const [activeWindowId, setActiveWindowId] = useState<string | null>(null);
   const zCounterRef = useRef(10);
   const spawnCounterRef = useRef(0);
+
+  const workspaceMode = resolveWorkspaceMode({
+    authenticated,
+    role: user?.role,
+    preferredAdmin: preferAdmin,
+  });
 
   useEffect(() => {
     try {
@@ -75,12 +84,15 @@ function AppShellInner() {
     }
   }, [sidebarCollapsed]);
 
-  // Clear privileged windows immediately on logout
+  // Clear privileged windows and admin mode immediately on logout or role downgrade
   useEffect(() => {
+    if (!authenticated || user?.role !== 'administrator') {
+      setPreferAdmin(false);
+    }
     if (!authenticated) {
       setWindows((prev) => prev.filter((w) => w.type === 'status'));
     }
-  }, [authenticated]);
+  }, [authenticated, user?.role]);
 
   const bringToFront = useCallback((id: string) => {
     zCounterRef.current += 1;
@@ -213,7 +225,28 @@ function AppShellInner() {
 
   return (
     <>
-      {isMobile ? (
+      {workspaceMode === 'admin' && canAccessAdminConsole(authenticated, user?.role) ? (
+        <div id="app-shell" className="h-screen w-screen flex flex-col overflow-hidden bg-[#0c0d0f]">
+          {/* Zone A — InstitutionalHeader */}
+          <InstitutionalHeader
+            sidebarCollapsed={sidebarCollapsed}
+            onToggleSidebar={() => setSidebarCollapsed((prev) => !prev)}
+            onOpenAuth={() => setAuthOpen(true)}
+          />
+
+          {/* Zones B & C — Admin Console (reusing AccessControlView, AuditServiceView, SystemStatusView) */}
+          <AdminConsoleView onExitAdmin={() => setPreferAdmin(false)} />
+
+          {/* Zone D — SystemStatus */}
+          <SystemStatus
+            onOpenDetails={() => {
+              setPreferAdmin(false);
+              openWindow('status');
+            }}
+            openWindowCount={windows.length}
+          />
+        </div>
+      ) : isMobile ? (
         <MobileShell
           windows={windows}
           activeWindowId={activeWindowId}
@@ -267,7 +300,13 @@ function AppShellInner() {
         onOpenWindow={openWindow}
         onOpenAuth={() => setAuthOpen(true)}
       />
-      <AuthOverlay open={authOpen} onClose={() => setAuthOpen(false)} />
+      <AuthOverlay
+        open={authOpen}
+        onClose={() => setAuthOpen(false)}
+        onAuthenticated={({ preferAdmin: wantAdmin, verifiedRole }) => {
+          setPreferAdmin(wantAdmin && verifiedRole === 'administrator');
+        }}
+      />
     </>
   );
 }

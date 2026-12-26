@@ -185,11 +185,17 @@ export function AccessControlView({
         {activeTab === 'session' ? (
           <>
             <section className="space-y-1.5 border-b border-[#23262c] pb-4">
-              <div className="grid grid-cols-[120px_1fr] gap-y-1.5 text-[11px]">
+              <div className="grid grid-cols-[120px_1fr] gap-y-1.5 items-center text-[11px]">
                 <span className="text-zinc-500">Identificador</span>
                 <span className="font-mono text-zinc-100">{user.identifier}</span>
                 <span className="text-zinc-500">Perfil</span>
-                <span className="text-zinc-200">{user.roleLabel}</span>
+                <span className="inline-flex flex-wrap items-center gap-2 text-zinc-200">
+                  <span>{user.roleLabel}</span>
+                  <span className="inline-flex items-center gap-1 border border-emerald-500/40 bg-emerald-950/60 text-emerald-300 px-2 py-0.5 rounded text-[10px] font-mono tracking-wide uppercase whitespace-nowrap">
+                    <ShieldCheck className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    SESSÃO VERIFICADA
+                  </span>
+                </span>
                 <span className="text-zinc-500">ID Sessão</span>
                 <span className="font-mono text-zinc-400 truncate">{session.id}</span>
                 <span className="text-zinc-500">Expira em</span>
@@ -201,11 +207,13 @@ export function AccessControlView({
 
             <section className="space-y-2">
               <h3 className="text-[11px] font-medium text-zinc-400">Permissões activas</h3>
-              <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[11px] text-zinc-200">
-                {user.permissions.map((perm, idx) => (
-                  <span key={perm} className="inline-flex items-center gap-2">
-                    {idx > 0 && <span className="text-zinc-700" aria-hidden="true">·</span>}
-                    <span>{perm}</span>
+              <div className="flex flex-wrap gap-1.5">
+                {user.permissions.map((perm) => (
+                  <span
+                    key={perm}
+                    className="border border-slate-700/70 bg-slate-900/80 px-2 py-0.5 rounded text-xs font-mono text-zinc-200"
+                  >
+                    {perm}
                   </span>
                 ))}
               </div>
@@ -217,26 +225,34 @@ export function AccessControlView({
               <section className="space-y-2 pt-2 border-t border-[#23262c]">
                 <h3 className="text-[11px] font-medium text-zinc-400">Matriz de perfis (servidor)</h3>
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-[11px]">
-                    <thead>
-                      <tr className="border-b border-[#23262c] text-zinc-500">
-                        <th className="py-1.5 pr-3 font-medium">Perfil</th>
-                        <th className="py-1.5 font-medium">Permissões</th>
-                      </tr>
-                    </thead>
-                    <tbody>
+                  <div className="min-w-[360px] text-[11px]">
+                    <div className="grid grid-cols-[140px_1fr] gap-x-3 items-center py-1.5 border-b border-[#23262c] text-zinc-500 font-medium">
+                      <span>Perfil</span>
+                      <span>Permissões</span>
+                    </div>
+                    <div>
                       {roles.map((role) => (
-                        <tr key={role.id} className="border-b border-[#1c1f24] last:border-b-0">
-                          <td className="py-1.5 pr-3 font-mono text-zinc-200 whitespace-nowrap align-top">
+                        <div
+                          key={role.id}
+                          className="grid grid-cols-[140px_1fr] gap-x-3 items-start py-2 border-b border-[#1c1f24] last:border-b-0"
+                        >
+                          <span className="font-mono text-zinc-200 whitespace-nowrap pt-0.5">
                             {role.id}
-                          </td>
-                          <td className="py-1.5 font-mono text-zinc-400">
-                            {role.permissions.join(', ')}
-                          </td>
-                        </tr>
+                          </span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {role.permissions.map((perm) => (
+                              <span
+                                key={`${role.id}-${perm}`}
+                                className="border border-slate-700/70 bg-slate-900/80 px-2 py-0.5 rounded text-xs font-mono text-zinc-300"
+                              >
+                                {perm}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
                       ))}
-                    </tbody>
-                  </table>
+                    </div>
+                  </div>
                 </div>
               </section>
             )}

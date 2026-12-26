@@ -317,10 +317,26 @@ export function resolveCanonicalAllowedOrigin(
     if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') {
       return null;
     }
+    const normalizedHost =
+      typeof host === 'string' ? host.split(',')[0].trim().toLowerCase() : '';
     if (allowedOrigins.size > 0) {
-      return allowedOrigins.has(originUrl.origin) ? originUrl.origin : null;
+      if (allowedOrigins.has(originUrl.origin)) {
+        return originUrl.origin;
+      }
+      // In non-production preview environments (e.g. Cloud Run preview URLs not listed in ALLOWED_ORIGINS),
+      // still allow strict same-origin requests whose Origin host matches the request Host header.
+      if (
+        process.env.NODE_ENV !== 'production' &&
+        normalizedHost &&
+        originUrl.host.toLowerCase() === normalizedHost
+      ) {
+        return originUrl.origin;
+      }
+      return null;
     }
-    return host && originUrl.host === host ? originUrl.origin : null;
+    return normalizedHost && originUrl.host.toLowerCase() === normalizedHost
+      ? originUrl.origin
+      : null;
   } catch {
     return null;
   }

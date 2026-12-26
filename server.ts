@@ -97,6 +97,16 @@ export function createApp(
 
   // Unified CORS + preflight handling for Local, Preview, and Production origins
   const allowedOrigins = parseAllowedOrigins();
+  if (!isProd && process.env.APP_URL) {
+    try {
+      const appOrigin = new URL(process.env.APP_URL.trim().replace(/\/+$/, ''));
+      if (appOrigin.protocol === 'http:' || appOrigin.protocol === 'https:') {
+        allowedOrigins.add(appOrigin.origin);
+      }
+    } catch {
+      // ignore malformed APP_URL
+    }
+  }
   app.use('/api', (req, res, next) => {
     const origin = req.get('origin');
     const host = req.get('x-forwarded-host') || req.get('host');

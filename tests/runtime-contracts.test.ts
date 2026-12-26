@@ -240,6 +240,20 @@ test('runtime URL resolution normalizes trailing slashes and avoids same-origin 
     resolveApiBaseUrl({ envApiUrl: 'https://sinse-api.onrender.com/', currentOrigin: 'https://sila-govos-angola.web.app' }),
     'https://sinse-api.onrender.com',
   );
+  assert.equal(
+    resolveApiBaseUrl({
+      envApiUrl: 'https://sinse-api.onrender.com/',
+      currentOrigin: 'https://ais-dev-3wj5uteaohogzxlg562aoh-973909698488.europe-west2.run.app',
+    }),
+    '',
+  );
+  assert.equal(
+    resolveApiBaseUrl({
+      envApiUrl: 'https://sinse-api.onrender.com/',
+      currentOrigin: 'https://ais-pre-3wj5uteaohogzxlg562aoh-973909698488.europe-west2.run.app',
+    }),
+    '',
+  );
   assert.equal(buildApiUrl('api/health', 'https://sinse-api.onrender.com/'), 'https://sinse-api.onrender.com/api/health');
   assert.equal(buildApiUrl('/api/health', ''), '/api/health');
 });

@@ -6,11 +6,12 @@ import { useAccessControl } from './AccessControl';
 interface AuthOverlayProps {
   open: boolean;
   onClose: () => void;
+  onAuthenticated?: (result: { preferAdmin: boolean; verifiedRole?: 'administrator' | 'analyst' | 'auditor' }) => void;
 }
 
 type AuthStep = 'identify' | 'credential';
 
-export function AuthOverlay({ open, onClose }: AuthOverlayProps) {
+export function AuthOverlay({ open, onClose, onAuthenticated }: AuthOverlayProps) {
   const { bootstrapRequired: initialBootstrap, applyAuthenticatedSession, refreshSession } =
     useAccessControl();
 
@@ -21,6 +22,7 @@ export function AuthOverlay({ open, onClose }: AuthOverlayProps) {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [bootstrapToken, setBootstrapToken] = useState('');
   const [bootstrapMode, setBootstrapMode] = useState(initialBootstrap);
+  const [openAdminConsole, setOpenAdminConsole] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -35,6 +37,7 @@ export function AuthOverlay({ open, onClose }: AuthOverlayProps) {
       setPassword('');
       setConfirmPassword('');
       setBootstrapToken('');
+      setOpenAdminConsole(false);
       setError(null);
       setBootstrapMode(initialBootstrap);
       void refreshSession();
@@ -116,7 +119,16 @@ export function AuthOverlay({ open, onClose }: AuthOverlayProps) {
           bootstrapToken.trim(),
         );
         if (res.authenticated && res.user && res.session) {
-          applyAuthenticatedSession(res.user, res.session);
+          const verified = await apiClient.getSession();
+          if (!verified.authenticated || !verified.user || !verified.session) {
+            setError('Sessão não confirmada pelo servidor.');
+            return;
+          }
+          applyAuthenticatedSession(verified.user, verified.session);
+          onAuthenticated?.({
+            preferAdmin: openAdminConsole,
+            verifiedRole: verified.user.role,
+          });
           onClose();
         }
       } catch (err) {
@@ -136,7 +148,16 @@ export function AuthOverlay({ open, onClose }: AuthOverlayProps) {
     try {
       const res = await apiClient.login(confirmedIdentifier, password);
       if (res.authenticated && res.user && res.session) {
-        applyAuthenticatedSession(res.user, res.session);
+        const verified = await apiClient.getSession();
+        if (!verified.authenticated || !verified.user || !verified.session) {
+          setError('Sessão não confirmada pelo servidor.');
+          return;
+        }
+        applyAuthenticatedSession(verified.user, verified.session);
+        onAuthenticated?.({
+          preferAdmin: openAdminConsole,
+          verifiedRole: verified.user.role,
+        });
         onClose();
       }
     } catch (err) {
@@ -325,8 +346,24 @@ export function AuthOverlay({ open, onClose }: AuthOverlayProps) {
               </p>
             )}
 
-            <div className="flex items-center justify-between pt-1">
-              <span className="font-mono text-[10px] text-zinc-500">Validação no servidor</span>
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="font-mono text-[10px] text-zinc-500 whitespace-nowrap">Validação no servidor</span>
+                <label
+                  htmlFor="sinse-admin-mode"
+                  title="Consola administrativa (requer perfil administrator confirmado pelo servidor)"
+                  className="inline-flex items-center gap-1 text-[10px] font-mono text-zinc-400 hover:text-zinc-200 cursor-pointer select-none whitespace-nowrap"
+                >
+                  <input
+                    id="sinse-admin-mode"
+                    type="checkbox"
+                    checked={openAdminConsole}
+                    onChange={(e) => setOpenAdminConsole(e.target.checked)}
+                    className="w-3 h-3 rounded-sm accent-[#c9a24b] bg-[#0e0f12] border border-[#2c3038] cursor-pointer"
+                  />
+                  <span>Admin</span>
+                </label>
+              </div>
               <button
                 type="submit"
                 disabled={submitting}

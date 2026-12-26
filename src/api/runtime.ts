@@ -20,6 +20,17 @@ export function normalizeBaseUrl(raw: string | null | undefined): string {
   return '';
 }
 
+const PREVIEW_HOST_PATTERN = /^ais-(?:dev|pre)-[a-z0-9.-]+\.run\.app$/i;
+
+function isCoLocatedPreviewOrigin(origin: string): boolean {
+  if (!origin) return false;
+  try {
+    return PREVIEW_HOST_PATTERN.test(new URL(origin).hostname);
+  } catch {
+    return false;
+  }
+}
+
 export function resolveApiBaseUrl(options?: {
   envApiUrl?: string | null;
   currentOrigin?: string | null;
@@ -41,6 +52,11 @@ export function resolveApiBaseUrl(options?: {
         : '';
 
   if (pageOrigin && normalized === pageOrigin) {
+    return '';
+  }
+  // Keep co-located AI Studio preview runtimes bound to their local Express preview server (/api/*)
+  // even when VITE_API_URL is set to the remote production API in shared environment Secrets.
+  if (isCoLocatedPreviewOrigin(pageOrigin)) {
     return '';
   }
   return normalized;
