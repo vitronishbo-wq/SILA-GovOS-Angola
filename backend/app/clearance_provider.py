@@ -13,6 +13,7 @@ Schema alignment note:
 """
 from __future__ import annotations
 
+import json
 import threading
 import uuid
 from collections.abc import Callable, Iterable, Mapping
@@ -213,8 +214,27 @@ WHERE sc.user_id = :user_id
 """
 
 
+CLEARANCE_POLICY_ROW_REJECTED_EVENT: str = "CLEARANCE_POLICY_ROW_REJECTED"
+AUDIT_LOG_FAILED_CODE: str = "AUDIT_LOG_FAILED"
+
+
 class ClearanceActivationError(ValueError):
     """Raised when explicit clearance provider activation preconditions are not met."""
+
+
+class ClearanceAuditError(RuntimeError):
+    """Raised when mandatory fail-closed clearance audit logging fails (HTTP 503 AUDIT_LOG_FAILED)."""
+
+    def __init__(
+        self,
+        message: str = "Falha ao registar auditoria obrigatória de credenciação.",
+        *,
+        status_code: int = 503,
+        code: str = AUDIT_LOG_FAILED_CODE,
+    ) -> None:
+        self.status_code = status_code
+        self.code = code
+        super().__init__(message)
 
 
 def _coerce_utc(value: Any) -> datetime | None:
@@ -269,9 +289,11 @@ class SqlAlchemyDraftClearanceProvider:
         *,
         clock: Callable[[], datetime] | None = None,
         authorized_break_glass_grantors: Iterable[str] | None = None,
+        audit_writer: Callable[[str, str, str, str, str], None] | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._audit_writer = audit_writer
         self._allowed_grantors: frozenset[str] = (
             frozenset(
                 g.strip().lower()
@@ -281,6 +303,39 @@ class SqlAlchemyDraftClearanceProvider:
             if authorized_break_glass_grantors is not None
             else frozenset()
         )
+
+    def _emit_policy_rejection_audit(
+        self,
+        *,
+        norm_user: str,
+        policy_rejected_rows: int,
+        rejection_reasons: list[str],
+    ) -> None:
+        if self._audit_writer is None:
+            return
+        detail = json.dumps(
+            {
+                "user_id": norm_user,
+                "policy_rejected_rows": policy_rejected_rows,
+                "rejection_reasons": sorted(set(rejection_reasons)),
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        try:
+            self._audit_writer(
+                CLEARANCE_POLICY_ROW_REJECTED_EVENT,
+                f"user:{norm_user}",
+                "DENIED",
+                "internal",
+                detail,
+            )
+        except Exception as exc:
+            raise ClearanceAuditError(
+                "Falha ao registar auditoria obrigatória CLEARANCE_POLICY_ROW_REJECTED.",
+                status_code=503,
+                code=AUDIT_LOG_FAILED_CODE,
+            ) from exc
 
     def _parse_rows(
         self,
@@ -293,6 +348,7 @@ class SqlAlchemyDraftClearanceProvider:
         valid_inactive_rows = 0
         structural_integrity_errors = 0
         policy_rejected_rows = 0
+        policy_rejection_reasons: list[str] = []
         now_utc = _coerce_utc(self._clock()) or datetime.now(timezone.utc)
         norm_user = str(user_uuid).strip().lower()
 
@@ -383,14 +439,21 @@ class SqlAlchemyDraftClearanceProvider:
             # Policy-disqualified (structurally well-formed) rows never grant rank or compartment.
             if norm_grantor == norm_user:
                 policy_rejected_rows += 1
+                policy_rejection_reasons.append("SELF_GRANT")
                 continue
 
             if row.get("grantor_active") is not True:
                 policy_rejected_rows += 1
+                policy_rejection_reasons.append("INACTIVE_GRANTOR")
                 continue
 
             if is_bg and (expires_dt is None or norm_grantor not in self._allowed_grantors):
                 policy_rejected_rows += 1
+                policy_rejection_reasons.append(
+                    "BREAK_GLASS_MISSING_EXPIRY"
+                    if expires_dt is None
+                    else "BREAK_GLASS_UNAUTHORIZED"
+                )
                 continue
 
             if norm_comp is not None:
@@ -424,6 +487,15 @@ class SqlAlchemyDraftClearanceProvider:
                 status=ClearanceProviderStatus.UNAVAILABLE,
                 compartments=(),
                 reason_code="CLEARANCE_INTEGRITY_ERROR",
+            )
+
+        # ADR-0001 Alternative C: emit mandatory append-only audit trail whenever
+        # policy-disqualified rows are rejected (fail-closed with 503 AUDIT_LOG_FAILED on writer error).
+        if policy_rejected_rows > 0:
+            self._emit_policy_rejection_audit(
+                norm_user=norm_user,
+                policy_rejected_rows=policy_rejected_rows,
+                rejection_reasons=policy_rejection_reasons,
             )
 
         if max_rank is None:
@@ -542,6 +614,7 @@ def build_draft_sqlalchemy_clearance_provider(
     *,
     authorized_break_glass_grantors: Iterable[str] | None = None,
     clock: Callable[[], datetime] | None = None,
+    audit_writer: Callable[[str, str, str, str, str], None] | None = None,
 ) -> SqlAlchemyDraftClearanceProvider:
     """Create a draft 0004 provider bound to the existing SessionLocal factory.
 
@@ -551,6 +624,7 @@ def build_draft_sqlalchemy_clearance_provider(
         session_factory,
         clock=clock,
         authorized_break_glass_grantors=authorized_break_glass_grantors,
+        audit_writer=audit_writer,
     )
 
 
@@ -562,6 +636,7 @@ def activate_clearance_provider(
     schema_0004_approved: bool = False,
     allow_in_memory: bool = False,
     clock: Callable[[], datetime] | None = None,
+    audit_writer: Callable[[str, str, str, str, str], None] | None = None,
 ) -> ClearanceProviderProtocol:
     """Explicit opt-in factory preventing accidental env-only activation.
 
@@ -586,6 +661,7 @@ def activate_clearance_provider(
             session_factory,
             authorized_break_glass_grantors=authorized_break_glass_grantors,
             clock=clock,
+            audit_writer=audit_writer,
         )
     if clean_mode == "in-memory":
         if not allow_in_memory:
