@@ -94,6 +94,9 @@ jobs:
       - name: Verify isolated FastAPI + PostgreSQL 16 staging homologation
         run: bash scripts/verify_staging_homologation.sh --isolated
 
+      - name: Verify ADR-0001 SqlAlchemyDraftClearanceProvider on PostgreSQL 16
+        run: bash scripts/verify_adr0001_clearance_pg16.sh
+
   migrate-db:
     needs: verify-core
     if: github.event_name == 'workflow_dispatch' && inputs.run_migrations == true
