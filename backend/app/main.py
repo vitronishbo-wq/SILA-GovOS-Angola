@@ -49,6 +49,7 @@ from .clearance_provider import (
     ClearanceAuditError,
     UnconfiguredClearanceProvider,
     activate_clearance_provider,
+    parse_clearance_provider_enabled_flag,
     resolve_runtime_clearance_provider,
 )
 from .models import AuditEvent, Role, RolePermission, User, UserSession
@@ -211,13 +212,17 @@ class CredentialRequest(BaseModel):
 @asynccontextmanager
 async def _app_lifespan(_app: FastAPI):
     global CLEARANCE_PROVIDER
-    CLEARANCE_PROVIDER = resolve_runtime_clearance_provider(
-        raw_flag=os.environ.get("CLEARANCE_PROVIDER_ENABLED"),
-        use_env=False,
-        session_factory=SessionLocal,
-        audit_writer=_write_clearance_audit_fail_closed,
-        authorized_break_glass_grantors=POLICY_CONFIG.authorized_break_glass_grantors,
-    )
+    raw_flag = os.environ.get("CLEARANCE_PROVIDER_ENABLED")
+    if parse_clearance_provider_enabled_flag(raw_flag):
+        CLEARANCE_PROVIDER = resolve_runtime_clearance_provider(
+            raw_flag=raw_flag,
+            use_env=False,
+            session_factory=SessionLocal,
+            audit_writer=_write_clearance_audit_fail_closed,
+            authorized_break_glass_grantors=POLICY_CONFIG.authorized_break_glass_grantors,
+        )
+    elif isinstance(CLEARANCE_PROVIDER, UnconfiguredClearanceProvider):
+        CLEARANCE_PROVIDER = UnconfiguredClearanceProvider()
     yield
 
 
