@@ -10,6 +10,9 @@ services:
     envVars:
       - key: APP_ENV
         value: production
+      # Alinhado com Python 3.12 (CI e docker-compose.staging.yml); Render exige patch completo em PYTHON_VERSION
+      - key: PYTHON_VERSION
+        value: "3.12.11"
       - key: SINSE_ALLOW_MEMORY_REPO
         value: "false"
       - key: OSINT_LIVE_ENABLED

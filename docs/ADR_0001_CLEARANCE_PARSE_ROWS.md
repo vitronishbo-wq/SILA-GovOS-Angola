@@ -1,9 +1,9 @@
 # ADR-0001: Semântica Fail-Closed e Resolução de Conflitos em `SqlAlchemyDraftClearanceProvider._parse_rows`
 
 - **Sistema:** SINSE (*Serviço de Informações e Segurança do Estado*, República de Angola — Decreto Presidencial n.º 114/19)
-- **Estado:** PROPOSTO (Aguarda aprovação explícita; `CLEARANCE_PROVIDER` permanece `UnconfiguredClearanceProvider()`)
+- **Estado:** APROVADO (Alternativa C — Implementação condicional à homologação; `CLEARANCE_PROVIDER` permanece `UnconfiguredClearanceProvider()`)
 - **Âmbito:** `backend/app/clearance_provider.py` (`SqlAlchemyDraftClearanceProvider._parse_rows`) e candidata `backend/alembic/versions_candidate/0004_abac_clearance.py`
-- **Data de referência:** Pre-Runtime / Gap Closure
+- **Data de referência:** ARCHITECTURE_DECISIONS_APPROVED / IMPLEMENTATION_CONDITIONAL / PRODUCTION_BLOCKED
 
 ---
 
@@ -59,13 +59,13 @@ Antes de substituir `UnconfiguredClearanceProvider()`, é necessário formalizar
 
 ---
 
-## 4. Decisão Proposta (Pendente de Aprovação Humana)
+## 4. Decisão Aprovada (Implementação Condicional à Homologação)
 
-1. **Manter `CLEARANCE_PROVIDER = UnconfiguredClearanceProvider()`** em runtime até aprovação formal desta ADR e homologação da migração `0004_abac_clearance` em PostgreSQL 16 efémero.
-2. **Adoptar a Alternativa C (Fail-Closed Estrutural Estrito)** com **duas salvaguardas obrigatórias** antes de activação em staging/produção:
-   - **Salvaguarda 1 (Registo de Auditoria):** Sempre que `policy_rejected_rows > 0` coexistir com `status == CONFIGURED`, emitir evento de auditoria append-only (`CLEARANCE_POLICY_ROW_REJECTED`) com `user_id` e contagem (sem expor segredos ou tokens). Se o writer de auditoria falhar, responder `503 AUDIT_LOG_FAILED` (fail-closed).
-   - **Salvaguarda 2 (Política de Revogação / Compartimentos):** Avaliar na revisão de segurança se `compartments` também deve excluir entradas `revoked_dt <= now_utc` ou `expires_dt <= now_utc` no retorno `CONFIGURED` (dependendo de `authz_abac.py` já filtrar por `now_utc`).
-3. **Caso alternativo para aprovação do Comando:** Se o risco operacional de lockout for considerado secundário perante a tolerância zero a anomalias de concessão, seleccionar formalmente a **Alternativa B** (especialmente para o caso `norm_grantor == norm_user`, onde auto-concessão é indício de adulteração).
+1. **Manter `CLEARANCE_PROVIDER = UnconfiguredClearanceProvider()`** em runtime até homologação efectiva da migração `0004_abac_clearance` em PostgreSQL 16 efémero.
+2. **Aprovada a Alternativa C (Fail-Closed Estrutural Estrito)** com salvaguarda obrigatória de auditoria antes de activação em staging/produção:
+   - **Salvaguarda 1 (Registo de Auditoria Obrigatório):** Sempre que `policy_rejected_rows > 0` coexistir com `status == CONFIGURED`, emitir evento de auditoria append-only **`CLEARANCE_POLICY_ROW_REJECTED`** com `user_id` e contagem de linhas rejeitadas (sem expor segredos ou tokens), preservando integralmente o trilho de auditoria. Se o writer de auditoria falhar, responder **`503 AUDIT_LOG_FAILED`** (fail-closed).
+   - **Salvaguarda 2 (Política de Revogação / Compartimentos):** Na homologação pré-activação, confirmar que `compartments` efectivos excluem entradas expiradas/revogadas em `now_utc` antes de conceder acesso.
+3. **Alternativa B** permanece documentada apenas como registo histórico de avaliação e não foi seleccionada para implementação.
 
 ---
 
@@ -82,4 +82,4 @@ Antes de substituir `UnconfiguredClearanceProvider()`, é necessário formalizar
 
 - **Positivas:** Impede elevação silenciosa por corrupção de timestamps/revogações, preserva isolamento multi-utilizador e mantém compatibilidade com os `CHECK`s da candidata `0004_abac_clearance`.
 - **Negativas / Trade-offs:** Exige que a camada de administração mantenha `reason_ref`, `granted_by_user_id` e timestamps UTC rigorosos; qualquer inconsistência de BD bloqueará o acesso do sujeito afectado até saneamento.
-- **Critério de Saída para Implementação:** Aprovação explícita desta ADR + decisão formal sobre `Alternativa B` vs `Alternativa C com Salvaguarda 1` + validação real da candidata `0004` em PostgreSQL 16 efémero.
+- **Critério de Saída para Activação:** Implementação do evento `CLEARANCE_POLICY_ROW_REJECTED` no provider + promoção autorizada de `0004_abac_clearance` + validação real em PostgreSQL 16 efémero (`verify_migrations_0004_dryrun.sh`, `verify_rollback_503_ephemeral.sh`, `verify_staging_homologation.sh --isolated`).

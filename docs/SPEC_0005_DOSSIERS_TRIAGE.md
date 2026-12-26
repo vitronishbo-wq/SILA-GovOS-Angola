@@ -1,9 +1,9 @@
 # Especificação Técnica `0005` — Persistência de Dossiers, Triagem, Grafo e Linha Temporal
 
 - **Sistema:** SINSE (*Serviço de Informações e Segurança do Estado*, República de Angola — Decreto Presidencial n.º 114/19)
-- **Estado:** RASCUNHO DE ESPECIFICAÇÃO (FORA da cadeia Alembic activa)
+- **Estado:** DECISÕES APROVADAS / IMPLEMENTAÇÃO CONDICIONAL (FORA da cadeia Alembic activa)
 - **Alembic Head Activa:** `0003_metadata_ver_append_only`
-- **Dependência Prévia Obrigatória:** Aprovação e aplicação em staging/homologação de `0004_abac_clearance` (actualmente em `backend/alembic/versions_candidate/0004_abac_clearance.py`)
+- **Dependência Prévia Obrigatória:** Promoção autorizada e homologação em PostgreSQL 16 efémero de `0004_abac_clearance` (actualmente em `backend/alembic/versions_candidate/0004_abac_clearance.py`)
 - **Restrição:** **NÃO** criar `backend/alembic/versions/0005_*.py` nem executar DDL em produção sem autorização explícita e validação prévia de `0004`.
 
 ---
@@ -128,6 +128,18 @@ Restrição anti-loop: `CHECK (source_node_id <> target_node_id)`.
 | `is_synthetic` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` |
 | `created_at_utc` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` |
 
+### 2.7 `dossier_required_compartments` (Tabela Relacional Normalizada — sem `TEXT[]`)
+| Coluna | Tipo | Restrições |
+| --- | --- | --- |
+| `dossier_id` | `VARCHAR(128)` | `NOT NULL`, `FOREIGN KEY REFERENCES dossiers(dossier_id) ON DELETE RESTRICT` |
+| `compartment_code` | `VARCHAR(64)` | `NOT NULL`, `CHECK (compartment_code ~ '^[A-Z0-9][A-Z0-9_-]{1,63}$')` |
+| `assigned_by_user_id` | `UUID` | `NOT NULL`, `FOREIGN KEY REFERENCES users(id) ON DELETE RESTRICT` |
+| `assigned_at_utc` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` |
+
+Chave primária composta: `PRIMARY KEY (dossier_id, compartment_code)`. Alinhada estritamente com o formato regex de `compartment_code` definido na candidata `0004_abac_clearance`.
+
+*(Replicável no mesmo padrão normalizado para `artifact_required_compartments`, `node_required_compartments` ou `edge_required_compartments` caso haja granularidade sub-dossier; proibido uso de `TEXT[]`.)*
+
 ---
 
 ## 3. Índices Planeados
@@ -141,6 +153,7 @@ Restrição anti-loop: `CHECK (source_node_id <> target_node_id)`.
 - `ix_edges_dossier_src_tgt` em `dossier_edges (dossier_id, source_node_id, target_node_id)`
 - `ix_edges_evidence_artifact` em `dossier_edges (evidence_artifact_id)`
 - `ix_temporal_dossier_occurred` em `dossier_temporal_events (dossier_id, occurred_at_utc NULLS LAST)`
+- `ix_dossier_req_comp_code` em `dossier_required_compartments (compartment_code)`
 
 ---
 
@@ -157,10 +170,10 @@ Restrição anti-loop: `CHECK (source_node_id <> target_node_id)`.
 
 ---
 
-## 5. Decisões Abertas para Aprovação
+## 5. Decisões Aprovadas
 
-1. **Retenção e purga de `triage_items` descartados:** prazo mínimo de retenção legal e se `payload_json` deve ser anonimizado/compactado após `DISCARDED`.
-2. **Compartimentos por entidade:** confirmar se `required_compartments` residirá numa tabela associativa (`dossier_compartments`) ou coluna `TEXT[]` com `CHECK` regex alinhado com `0004`.
-3. **Segregação `is_synthetic`:** decidir se `CHECK` ou `TRIGGER` deve impedir que um dossier `is_synthetic = FALSE` receba artefactos/arestas `is_synthetic = TRUE`.
-4. **Estratégia de paginação e cursores:** definir limites máximos por consulta em `/api/triage` e `/api/dossiers` para evitar exaustão de memória e garantir auditoria proporcional.
-5. **Homologação prévia obrigatória:** aprovação formal da **ADR-0001** (`_parse_rows`), promoção e dry-run real de `0004_abac_clearance` em PostgreSQL 16 efémero antes de sequer redigir a revisão Alembic `0005`.
+1. **Retenção e anonimização de `triage_items`:** preservar integralmente histórico e eventos de auditoria append-only; para registos em estado `DISCARDED`, anonimizar campos sensíveis de `payload_json` conforme política de retenção legal, mantendo `item_id`, `query_hash`, `correlation_id`, `decision_by_user_id`, `decided_at_utc` e `triage_status`.
+2. **Compartimentos obrigatórios (`required_compartments`):** adoptar **tabela relacional normalizada** (`dossier_required_compartments`, PK composta `(dossier_id, compartment_code)`, `ON DELETE RESTRICT`, regex alinhado com `0004`). É proibido usar `TEXT[]`.
+3. **Segregação `is_synthetic`:** segregação obrigatória e consistente em **`dossiers`, `dossier_artifacts`, `dossier_nodes` e `dossier_edges`** (impedir mistura entre dossier operacional `is_synthetic = FALSE` e artefactos/nós/arestas sintéticos `is_synthetic = TRUE`, reforçada no serviço e via `CHECK`/trigger na implementação `0005`).
+4. **Paginação obrigatória de leitura (`/api/triage` e `/api/dossiers`):** valor **padrão `25`**, limite **máximo `100`** registos por pedido (rejeitar/limitar pedidos fora de `1..100` sem devolver dumps não paginados).
+5. **Dependência de activação:** a revisão Alembic `0005` só poderá ser criada e aplicada após aprovação e homologação real de `0004_abac_clearance` em PostgreSQL 16 efémero e implementação da salvaguarda `CLEARANCE_POLICY_ROW_REJECTED` (ADR-0001).

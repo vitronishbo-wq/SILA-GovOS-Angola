@@ -49,6 +49,51 @@ jobs:
       - name: Run Python unit tests
         run: python3 -m unittest discover -s backend/tests -v
 
+  verify-postgres-ephemeral:
+    needs: verify-core
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: sinse_ci_ephemeral
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: sinse_ci_ephemeral_pw
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d sinse_ci_ephemeral"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=12
+    env:
+      APP_ENV: ci
+      CONFIRM_EPHEMERAL_DB: "true"
+      CONFIRM_STAGING_HOMOLOGATION: "true"
+      ALLOW_SYNTHETIC_STAGING_AUTH: "true"
+      EPHEMERAL_ADMIN_DATABASE_URL: postgresql+psycopg://postgres:sinse_ci_ephemeral_pw@127.0.0.1:5432/sinse_ci_ephemeral
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client
+
+      - name: Install Python dependencies
+        run: pip install -r backend/requirements.txt
+
+      - name: Verify migrations 0001..0003 and candidate 0004 dry-run
+        run: bash scripts/verify_migrations_0004_dryrun.sh
+
+      - name: Verify transactional 503 AUDIT_LOG_FAILED rollback
+        run: bash scripts/verify_rollback_503_ephemeral.sh
+
+      - name: Verify isolated FastAPI + PostgreSQL 16 staging homologation
+        run: bash scripts/verify_staging_homologation.sh --isolated
+
   migrate-db:
     needs: verify-core
     if: github.event_name == 'workflow_dispatch' && inputs.run_migrations == true
