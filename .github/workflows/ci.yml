@@ -131,9 +131,68 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: cd backend && alembic upgrade head
 
-  deploy-firebase:
-    needs: verify-core
+  detect-frontend-changes:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      deploy: ${{ steps.filter.outputs.deploy }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect frontend/build/workflow changes
+        id: filter
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          ZERO_SHA="0000000000000000000000000000000000000000"
+
+          if [ -z "${BEFORE_SHA:-}" ] || [ "$BEFORE_SHA" = "$ZERO_SHA" ]; then
+            echo "No valid base SHA (initial/new ref push); forcing deploy=true."
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+            echo "Base commit $BEFORE_SHA unavailable in history; forcing deploy=true."
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! CHANGED_FILES="$(git -c core.quotepath=false diff --name-only --no-renames "$BEFORE_SHA" "$AFTER_SHA")"; then
+            echo "git diff failed; forcing deploy=true."
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ -z "$CHANGED_FILES" ]; then
+            echo "No changed files detected; setting deploy=false."
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          DEPLOY="false"
+          while IFS= read -r file; do
+            [ -z "$file" ] && continue
+            case "$file" in
+              src/*|public/*|index.html|package.json|package-lock.json|vite.config.*|tsconfig.*|firebase.json|.firebaserc|.github/workflows/ci.yml)
+                echo "Matched frontend/build/workflow path: $file"
+                DEPLOY="true"
+                ;;
+            esac
+          done <<< "$CHANGED_FILES"
+
+          echo "deploy=$DEPLOY" >> "$GITHUB_OUTPUT"
+
+  deploy-firebase:
+    needs: [verify-core, detect-frontend-changes]
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      needs.detect-frontend-changes.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
