@@ -320,6 +320,13 @@ export function MobileShell({
         ? 'text-red-400'
         : 'text-zinc-400';
 
+  const statusDotClass =
+    reachable === true
+      ? 'bg-emerald-400'
+      : reachable === false
+        ? 'bg-red-400'
+        : 'bg-zinc-500';
+
   const statusBadgeText =
     reachable === true ? 'Ligado' : reachable === false ? 'Indisponível' : 'A verificar';
 
@@ -355,7 +362,7 @@ export function MobileShell({
             </button>
           </div>
         ) : (
-          <div className="h-14 px-4 flex items-center justify-between gap-3">
+          <div className="h-14 px-5 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <svg
                 width="18"
@@ -363,19 +370,20 @@ export function MobileShell({
                 viewBox="0 0 24 24"
                 fill="none"
                 aria-hidden="true"
-                className="text-zinc-200 shrink-0"
+                className="text-[#c9a24b] shrink-0"
               >
                 <path
                   d="M12 2.5L4.5 5.6V11.8C4.5 16.5 7.7 20.6 12 21.8C16.3 20.6 19.5 16.5 19.5 11.8V5.6L12 2.5Z"
                   stroke="currentColor"
-                  strokeWidth="1.6"
+                  strokeWidth="1.5"
                 />
+                <path d="M12 7V15M9 11H15" stroke="currentColor" strokeWidth="1.4" strokeLinecap="square" />
               </svg>
               <div className="min-w-0">
-                <div className="text-sm font-semibold tracking-[0.08em] text-zinc-50 leading-tight truncate">
+                <div className="font-mono text-xs font-semibold tracking-[0.22em] text-zinc-100 leading-tight truncate">
                   SINSE
                 </div>
-                <div className="text-[11px] text-zinc-400 leading-tight truncate">
+                <div className="text-[11px] text-zinc-500 leading-tight truncate">
                   Centro operacional
                 </div>
               </div>
@@ -384,10 +392,11 @@ export function MobileShell({
             <button
               type="button"
               onClick={() => handleOpenModule('status')}
-              className={`min-h-[44px] px-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${statusTextClass}`}
+              className={`min-h-[44px] inline-flex items-center gap-1.5 px-1 font-mono text-[11px] whitespace-nowrap shrink-0 cursor-pointer ${statusTextClass}`}
               aria-label={`Estado da API: ${statusBadgeText}`}
             >
-              {statusBadgeText}
+              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDotClass}`} aria-hidden="true" />
+              <span>{statusBadgeText}</span>
             </button>
           </div>
         )}
@@ -433,96 +442,159 @@ export function MobileShell({
         <main
           id="mobile-home-surface"
           aria-label="Início"
-          className="flex-1 min-h-0 overflow-y-auto overscroll-contain sinse-scroll px-4 pt-6 pb-6 space-y-8"
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain sinse-scroll px-5 pt-7 pb-6 space-y-8"
         >
-          {/* Minimalist greeting */}
-          <section className="space-y-1">
-            <h1 className="text-2xl font-semibold tracking-tight text-zinc-50 leading-tight">
+          {/* Editorial greeting — SINSE typographic hierarchy, zero cards */}
+          <section className="space-y-1.5">
+            <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#c9a24b]/90">
+              Ambiente operacional
+            </p>
+            <h1 className="text-[28px] font-semibold tracking-[-0.02em] text-zinc-50 leading-tight">
               {getGreetingByHour()}
             </h1>
-            <p className="text-sm text-zinc-400">
-              {authenticated && user ? user.identifier : 'Sessão não iniciada.'}
-            </p>
+            {authenticated && user ? (
+              <p className="font-mono text-xs text-zinc-400 truncate">{user.identifier}</p>
+            ) : (
+              <div className="flex items-center gap-2 text-xs text-zinc-400">
+                <span>Sessão não iniciada</span>
+                <span className="text-zinc-700" aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={onOpenAuth}
+                  className="text-[#e0bd6d] active:text-[#f0d592] font-medium cursor-pointer"
+                >
+                  Autenticar
+                </button>
+              </div>
+            )}
           </section>
 
-          {/* Plain text real indicators — no cards, no dashboard containers */}
-          <section aria-label="Indicadores operacionais" className="divide-y divide-[#1c1f24] border-y border-[#1c1f24]">
-            <p className="py-2.5 flex items-center justify-between gap-4 text-sm">
-              <span className="text-zinc-400">Dossiers</span>
-              <span className="font-mono text-zinc-100 tabular-nums truncate">
-                {dossiersMetric.value !== null
-                  ? dossiersMetric.isSynthetic
-                    ? `${formatMetricCount(dossiersMetric.value)} (sintético)`
-                    : formatMetricCount(dossiersMetric.value)
-                  : `— · ${dossiersMetric.label}`}
-              </span>
-            </p>
-            <p className="py-2.5 flex items-center justify-between gap-4 text-sm">
-              <span className="text-zinc-400">Triagens</span>
-              <span className="font-mono text-zinc-100 tabular-nums truncate">
-                {triageMetric.value !== null
-                  ? triageMetric.isSynthetic
-                    ? `${formatMetricCount(triageMetric.value)} (sintético)`
-                    : formatMetricCount(triageMetric.value)
-                  : `— · ${triageMetric.label}`}
-              </span>
-            </p>
-          </section>
-
-          {/* Simple navigation list by text and icons — no cards */}
-          <nav aria-label="Navegação operacional" className="divide-y divide-[#1c1f24] border-y border-[#1c1f24]">
-            <button
-              type="button"
-              onClick={() => handleOpenModule('search')}
-              className="w-full min-h-[52px] py-3 flex items-center justify-between gap-3 text-left text-zinc-100 active:text-white cursor-pointer"
-            >
-              <span className="flex items-center gap-3 min-w-0">
-                <Search className="w-4 h-4 text-zinc-400 shrink-0" strokeWidth={1.7} aria-hidden="true" />
-                <span className="text-sm font-medium truncate">Pesquisa</span>
-              </span>
-              {canSearch ? (
-                <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" aria-hidden="true" />
-              ) : (
-                <Lock className="w-4 h-4 text-zinc-500 shrink-0" aria-hidden="true" />
-              )}
-            </button>
-
+          {/* Plain text real indicators — clean ledger, zero cards */}
+          <section aria-label="Indicadores operacionais" className="divide-y divide-[#1c1f24] border-y border-[#1f232b]">
             <button
               type="button"
               onClick={() => handleOpenModule('workspace')}
-              className="w-full min-h-[52px] py-3 flex items-center justify-between gap-3 text-left text-zinc-100 active:text-white cursor-pointer"
+              className="w-full min-h-[48px] py-2.5 flex items-center justify-between gap-4 text-left active:bg-zinc-900/60 transition-colors cursor-pointer"
             >
-              <span className="flex items-center gap-3 min-w-0">
-                <Folder className="w-4 h-4 text-zinc-400 shrink-0" strokeWidth={1.7} aria-hidden="true" />
-                <span className="text-sm font-medium truncate">Dossiers</span>
+              <span className="text-sm text-zinc-400">Dossiers</span>
+              <span className="font-mono tabular-nums truncate">
+                {dossiersMetric.value !== null ? (
+                  <span className="inline-flex items-baseline gap-2">
+                    <span className="text-base font-medium text-zinc-100">
+                      {formatMetricCount(dossiersMetric.value)}
+                    </span>
+                    {dossiersMetric.isSynthetic && (
+                      <span className="text-[10px] text-[#c9a24b]">sintético</span>
+                    )}
+                  </span>
+                ) : (
+                  <span className="text-xs text-zinc-500">— · {dossiersMetric.label}</span>
+                )}
               </span>
-              {canSearch ? (
-                <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" aria-hidden="true" />
-              ) : (
-                <Lock className="w-4 h-4 text-zinc-500 shrink-0" aria-hidden="true" />
-              )}
             </button>
-
             <button
               type="button"
               onClick={() => handleOpenModule('connectors')}
-              className="w-full min-h-[52px] py-3 flex items-center justify-between gap-3 text-left text-zinc-100 active:text-white cursor-pointer"
+              className="w-full min-h-[48px] py-2.5 flex items-center justify-between gap-4 text-left active:bg-zinc-900/60 transition-colors cursor-pointer"
             >
-              <span className="flex items-center gap-3 min-w-0">
-                <ClipboardList className="w-4 h-4 text-zinc-400 shrink-0" strokeWidth={1.7} aria-hidden="true" />
-                <span className="text-sm font-medium truncate">Triagem</span>
+              <span className="text-sm text-zinc-400">Triagens</span>
+              <span className="font-mono tabular-nums truncate">
+                {triageMetric.value !== null ? (
+                  <span className="inline-flex items-baseline gap-2">
+                    <span className="text-base font-medium text-zinc-100">
+                      {formatMetricCount(triageMetric.value)}
+                    </span>
+                    {triageMetric.isSynthetic && (
+                      <span className="text-[10px] text-[#c9a24b]">sintético</span>
+                    )}
+                  </span>
+                ) : (
+                  <span className="text-xs text-zinc-500">— · {triageMetric.label}</span>
+                )}
               </span>
-              {canSearch ? (
-                <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" aria-hidden="true" />
-              ) : (
-                <Lock className="w-4 h-4 text-zinc-500 shrink-0" aria-hidden="true" />
-              )}
             </button>
-          </nav>
+          </section>
+
+          {/* Simple navigation list by text and icons — clear hierarchy, zero cards */}
+          <section className="space-y-2">
+            <h2 className="font-mono text-[10px] uppercase tracking-[0.16em] text-zinc-500">
+              Operações
+            </h2>
+            <nav aria-label="Navegação operacional" className="divide-y divide-[#1c1f24] border-y border-[#1f232b]">
+              <button
+                type="button"
+                onClick={() => handleOpenModule('search')}
+                className="w-full min-h-[56px] py-3 flex items-center justify-between gap-3 text-left text-zinc-100 active:bg-zinc-900/60 transition-colors cursor-pointer"
+              >
+                <span className="flex items-center gap-3.5 min-w-0">
+                  <Search className="w-[18px] h-[18px] text-zinc-400 shrink-0" strokeWidth={1.6} aria-hidden="true" />
+                  <span className="min-w-0">
+                    <span className="block text-[15px] font-medium text-zinc-100 leading-tight truncate">
+                      Pesquisa
+                    </span>
+                    <span className="block text-xs text-zinc-500 leading-tight truncate">
+                      Consulta autorizada
+                    </span>
+                  </span>
+                </span>
+                {canSearch ? (
+                  <ChevronRight className="w-4 h-4 text-zinc-600 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Lock className="w-4 h-4 text-zinc-600 shrink-0" aria-hidden="true" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleOpenModule('workspace')}
+                className="w-full min-h-[56px] py-3 flex items-center justify-between gap-3 text-left text-zinc-100 active:bg-zinc-900/60 transition-colors cursor-pointer"
+              >
+                <span className="flex items-center gap-3.5 min-w-0">
+                  <Folder className="w-[18px] h-[18px] text-zinc-400 shrink-0" strokeWidth={1.6} aria-hidden="true" />
+                  <span className="min-w-0">
+                    <span className="block text-[15px] font-medium text-zinc-100 leading-tight truncate">
+                      Dossiers
+                    </span>
+                    <span className="block text-xs text-zinc-500 leading-tight truncate">
+                      Grafo e linha temporal
+                    </span>
+                  </span>
+                </span>
+                {canSearch ? (
+                  <ChevronRight className="w-4 h-4 text-zinc-600 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Lock className="w-4 h-4 text-zinc-600 shrink-0" aria-hidden="true" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleOpenModule('connectors')}
+                className="w-full min-h-[56px] py-3 flex items-center justify-between gap-3 text-left text-zinc-100 active:bg-zinc-900/60 transition-colors cursor-pointer"
+              >
+                <span className="flex items-center gap-3.5 min-w-0">
+                  <ClipboardList className="w-[18px] h-[18px] text-zinc-400 shrink-0" strokeWidth={1.6} aria-hidden="true" />
+                  <span className="min-w-0">
+                    <span className="block text-[15px] font-medium text-zinc-100 leading-tight truncate">
+                      Triagem
+                    </span>
+                    <span className="block text-xs text-zinc-500 leading-tight truncate">
+                      Conectores e itens pendentes
+                    </span>
+                  </span>
+                </span>
+                {canSearch ? (
+                  <ChevronRight className="w-4 h-4 text-zinc-600 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Lock className="w-4 h-4 text-zinc-600 shrink-0" aria-hidden="true" />
+                )}
+              </button>
+            </nav>
+          </section>
         </main>
       )}
 
-      {/* Bottom Navigation — 4 primary actions, one-handed ergonomics, safe-area bottom */}
+      {/* Bottom Navigation — 4 primary actions, one-handed ergonomics, subtle gold active rule */}
       <nav
         aria-label="Navegação principal mobile"
         className="shrink-0 bg-[#111215] border-t border-[#23262c] pb-[env(safe-area-inset-bottom)] z-40"
@@ -535,11 +607,14 @@ export function MobileShell({
               onShowHome();
             }}
             aria-current={isHomeActive ? 'page' : undefined}
-            className={`min-h-[58px] flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
+            className={`relative min-h-[58px] flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
               isHomeActive ? 'text-zinc-50' : 'text-zinc-400 active:text-zinc-200'
             }`}
           >
-            <Home className="w-5 h-5" strokeWidth={isHomeActive ? 2 : 1.7} aria-hidden="true" />
+            {isHomeActive && (
+              <span aria-hidden="true" className="absolute top-0 left-4 right-4 h-[2px] bg-[#c9a24b]" />
+            )}
+            <Home className="w-[19px] h-[19px]" strokeWidth={isHomeActive ? 2 : 1.6} aria-hidden="true" />
             <span>Início</span>
           </button>
 
@@ -547,11 +622,14 @@ export function MobileShell({
             type="button"
             onClick={() => handleOpenModule('search')}
             aria-current={isSearchActive ? 'page' : undefined}
-            className={`min-h-[58px] flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
+            className={`relative min-h-[58px] flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
               isSearchActive ? 'text-zinc-50' : 'text-zinc-400 active:text-zinc-200'
             }`}
           >
-            <Search className="w-5 h-5" strokeWidth={isSearchActive ? 2 : 1.7} aria-hidden="true" />
+            {isSearchActive && (
+              <span aria-hidden="true" className="absolute top-0 left-4 right-4 h-[2px] bg-[#c9a24b]" />
+            )}
+            <Search className="w-[19px] h-[19px]" strokeWidth={isSearchActive ? 2 : 1.6} aria-hidden="true" />
             <span>Pesquisa</span>
           </button>
 
@@ -559,13 +637,16 @@ export function MobileShell({
             type="button"
             onClick={() => handleOpenModule('workspace')}
             aria-current={isDossiersActive ? 'page' : undefined}
-            className={`min-h-[58px] flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
+            className={`relative min-h-[58px] flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
               isDossiersActive ? 'text-zinc-50' : 'text-zinc-400 active:text-zinc-200'
             }`}
           >
+            {isDossiersActive && (
+              <span aria-hidden="true" className="absolute top-0 left-4 right-4 h-[2px] bg-[#c9a24b]" />
+            )}
             <Folder
-              className="w-5 h-5"
-              strokeWidth={isDossiersActive ? 2 : 1.7}
+              className="w-[19px] h-[19px]"
+              strokeWidth={isDossiersActive ? 2 : 1.6}
               aria-hidden="true"
             />
             <span>Dossiers</span>
@@ -576,11 +657,14 @@ export function MobileShell({
             onClick={() => setMoreOpen((prev) => !prev)}
             aria-expanded={moreOpen}
             aria-controls="mobile-more-sheet"
-            className={`min-h-[58px] flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
+            className={`relative min-h-[58px] flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
               moreOpen ? 'text-zinc-50' : 'text-zinc-400 active:text-zinc-200'
             }`}
           >
-            <Menu className="w-5 h-5" strokeWidth={moreOpen ? 2 : 1.7} aria-hidden="true" />
+            {moreOpen && (
+              <span aria-hidden="true" className="absolute top-0 left-4 right-4 h-[2px] bg-[#c9a24b]" />
+            )}
+            <Menu className="w-[19px] h-[19px]" strokeWidth={moreOpen ? 2 : 1.6} aria-hidden="true" />
             <span>Mais</span>
           </button>
         </div>
@@ -603,8 +687,13 @@ export function MobileShell({
             id="mobile-more-sheet"
             className="w-full max-h-[82dvh] bg-[#14161a] border-t border-[#2b303a] rounded-t-2xl overflow-hidden flex flex-col pb-[calc(0.75rem+env(safe-area-inset-bottom))]"
           >
-            <div className="pt-2.5 pb-2 px-4 flex items-center justify-between border-b border-[#23262c] shrink-0">
-              <span className="text-sm font-semibold text-zinc-100">Mais módulos</span>
+            <div className="pt-2 flex justify-center shrink-0" aria-hidden="true">
+              <span className="w-9 h-1 bg-zinc-700/80 rounded-full" />
+            </div>
+            <div className="pt-1 pb-2 px-5 flex items-center justify-between border-b border-[#23262c] shrink-0">
+              <span className="font-mono text-[11px] uppercase tracking-[0.14em] text-zinc-400">
+                Mais módulos
+              </span>
               <button
                 type="button"
                 onClick={() => setMoreOpen(false)}
@@ -615,7 +704,7 @@ export function MobileShell({
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto overscroll-contain sinse-scroll px-4 divide-y divide-[#1c1f24]">
+            <div className="flex-1 overflow-y-auto overscroll-contain sinse-scroll px-5 divide-y divide-[#1c1f24]">
               {MORE_ITEMS.map((item) => {
                 const Icon = item.icon;
                 const locked = Boolean(item.permission && !hasPermission(item.permission));
@@ -624,27 +713,25 @@ export function MobileShell({
                     key={item.id}
                     type="button"
                     onClick={() => handleMoreItem(item)}
-                    className={`w-full min-h-[52px] py-2.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
-                      locked ? 'text-zinc-500' : 'text-zinc-100 active:text-white'
+                    className={`w-full min-h-[54px] py-2.5 flex items-center justify-between gap-3 text-left active:bg-zinc-900/60 transition-colors cursor-pointer ${
+                      locked ? 'text-zinc-500' : 'text-zinc-100'
                     }`}
                   >
-                    <span className="flex items-center gap-3 min-w-0">
-                      <Icon className="w-4 h-4 shrink-0 text-zinc-400" strokeWidth={1.7} aria-hidden="true" />
+                    <span className="flex items-center gap-3.5 min-w-0">
+                      <Icon className="w-[18px] h-[18px] shrink-0 text-zinc-400" strokeWidth={1.6} aria-hidden="true" />
                       <span className="min-w-0">
-                        <span className="block text-sm font-medium leading-tight truncate">
+                        <span className="block text-[15px] font-medium leading-tight truncate">
                           {item.label}
                         </span>
-                        {locked && (
-                          <span className="block text-xs text-zinc-500 leading-tight truncate">
-                            Requer autorização
-                          </span>
-                        )}
+                        <span className="block text-xs text-zinc-500 leading-tight truncate">
+                          {locked ? 'Requer autorização' : item.description}
+                        </span>
                       </span>
                     </span>
                     {locked ? (
-                      <Lock className="w-4 h-4 shrink-0 text-zinc-500" aria-hidden="true" />
+                      <Lock className="w-4 h-4 shrink-0 text-zinc-600" aria-hidden="true" />
                     ) : (
-                      <ChevronRight className="w-4 h-4 shrink-0 text-zinc-500" aria-hidden="true" />
+                      <ChevronRight className="w-4 h-4 shrink-0 text-zinc-600" aria-hidden="true" />
                     )}
                   </button>
                 );
@@ -657,12 +744,12 @@ export function MobileShell({
                     setMoreOpen(false);
                     void logout();
                   }}
-                  className="w-full min-h-[52px] py-2.5 flex items-center justify-between gap-3 text-left text-zinc-200 active:text-white cursor-pointer"
+                  className="w-full min-h-[54px] py-2.5 flex items-center justify-between gap-3 text-left text-zinc-200 active:bg-zinc-900/60 transition-colors cursor-pointer border-t border-[#23262c]"
                 >
-                  <span className="flex items-center gap-3 min-w-0">
-                    <LogOut className="w-4 h-4 text-zinc-400 shrink-0" strokeWidth={1.7} aria-hidden="true" />
+                  <span className="flex items-center gap-3.5 min-w-0">
+                    <LogOut className="w-[18px] h-[18px] text-zinc-400 shrink-0" strokeWidth={1.6} aria-hidden="true" />
                     <span className="min-w-0">
-                      <span className="block text-sm font-medium truncate">Terminar sessão</span>
+                      <span className="block text-[15px] font-medium truncate">Terminar sessão</span>
                       <span className="block text-xs font-mono text-zinc-500 truncate">
                         {user.identifier}
                       </span>
@@ -676,9 +763,9 @@ export function MobileShell({
                     setMoreOpen(false);
                     onOpenAuth();
                   }}
-                  className="w-full min-h-[52px] py-2.5 flex items-center gap-3 text-left text-zinc-100 active:text-white font-medium text-sm cursor-pointer"
+                  className="w-full min-h-[54px] py-2.5 flex items-center gap-3.5 text-left text-[#e0bd6d] active:bg-zinc-900/60 font-medium text-[15px] transition-colors cursor-pointer border-t border-[#23262c]"
                 >
-                  <KeyRound className="w-4 h-4 text-zinc-400 shrink-0" strokeWidth={1.8} aria-hidden="true" />
+                  <KeyRound className="w-[18px] h-[18px] shrink-0" strokeWidth={1.7} aria-hidden="true" />
                   <span>Autenticar</span>
                 </button>
               )}
