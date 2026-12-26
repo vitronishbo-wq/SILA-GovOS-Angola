@@ -4,6 +4,7 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 import {defineConfig, type Plugin} from 'vite';
+import {VitePWA} from 'vite-plugin-pwa';
 
 const IGNORED_DIRS = new Set(['node_modules', 'dist', '.git', '__pycache__']);
 
@@ -101,7 +102,98 @@ export default defineConfig(({command}) => {
     define: {
       __SINSE_BUILD_ID__: JSON.stringify(buildId),
     },
-    plugins: [react(), tailwindcss(), sinseVersionManifestPlugin(buildId)],
+    plugins: [
+      react(),
+      tailwindcss(),
+      sinseVersionManifestPlugin(buildId),
+      VitePWA({
+        // Single update authority: autoUpdate.ts controls version checks, cache cleanup & reloads.
+        // SW uses 'prompt' with skipWaiting/clientsClaim disabled so it never triggers competing reloads.
+        registerType: 'prompt',
+        injectRegister: false,
+        manifestFilename: 'manifest.webmanifest',
+        includeAssets: [
+          'favicon.svg',
+          'apple-touch-icon.png',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'pwa-maskable-512x512.png',
+        ],
+        manifest: {
+          id: '/',
+          start_url: '/',
+          scope: '/',
+          name: 'SINSE — Serviço de Informações e Segurança do Estado',
+          short_name: 'SINSE',
+          description:
+            'Ambiente operacional institucional do Serviço de Informações e Segurança do Estado (República de Angola — Decreto Presidencial n.º 114/19).',
+          lang: 'pt-AO',
+          theme_color: '#0c0d0f',
+          background_color: '#0c0d0f',
+          display: 'standalone',
+          display_override: ['window-controls-overlay', 'standalone'],
+          launch_handler: {
+            client_mode: ['focus-existing', 'auto'],
+          },
+          icons: [
+            {
+              src: '/pwa-192x192.png',
+              sizes: '192x192',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: '/pwa-512x512.png',
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: '/pwa-maskable-512x512.png',
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'maskable',
+            },
+          ],
+        },
+        workbox: {
+          skipWaiting: false,
+          clientsClaim: false,
+          cleanupOutdatedCaches: true,
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: ['**/version.json', '**/server.cjs*', '**/assets/aistudio/**'],
+          navigateFallback: null,
+          navigateFallbackDenylist: [
+            /^\/api\//,
+            /^\/version\.json/,
+            /^\/sw\.js/,
+            /^\/manifest\.webmanifest/,
+          ],
+          runtimeCaching: [
+            {
+              urlPattern: ({url}) => url.pathname.startsWith('/api/'),
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: ({url}) =>
+                url.pathname === '/version.json' ||
+                url.pathname === '/manifest.webmanifest' ||
+                url.pathname === '/sw.js',
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: ({sameOrigin}) => !sameOrigin,
+              handler: 'NetworkOnly',
+            },
+          ],
+        },
+        devOptions: {
+          // Strictly isolated from production to avoid polluting local dev/preview caches.
+          enabled: false,
+          suppressWarnings: true,
+        },
+      }),
+    ],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

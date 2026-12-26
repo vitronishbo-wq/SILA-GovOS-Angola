@@ -5,6 +5,7 @@ import {
   ChevronRight,
   ClipboardList,
   Command,
+  Download,
   FileText,
   Folder,
   Home,
@@ -18,6 +19,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
+import { usePWAInstall } from '../hooks/usePWAInstall';
 import { AccessControlView, useAccessControl } from './AccessControl';
 import { AuditServiceView } from './AuditService';
 import { ConnectorsPanel } from './ConnectorsPanel';
@@ -117,7 +119,9 @@ export function MobileShell({
   onOpenAuth,
 }: MobileShellProps) {
   const { authenticated, user, hasPermission, logout } = useAccessControl();
+  const { state: pwaState, isInstalled, canPrompt, install } = usePWAInstall();
   const [moreOpen, setMoreOpen] = useState(false);
+  const [showInstallGuide, setShowInstallGuide] = useState(false);
 
   const activeWindow =
     activeWindowId !== null
@@ -525,6 +529,44 @@ export function MobileShell({
                   </button>
                 );
               })}
+
+              {!isInstalled && (
+                <div className="border-t border-[#23262c]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (canPrompt) {
+                        setMoreOpen(false);
+                        setShowInstallGuide(false);
+                        void install();
+                        return;
+                      }
+                      setShowInstallGuide((prev) => !prev);
+                    }}
+                    className="w-full min-h-[54px] py-2.5 flex items-center justify-between gap-3 text-left text-zinc-100 active:bg-zinc-900/60 transition-colors cursor-pointer"
+                  >
+                    <span className="flex items-center gap-3.5 min-w-0">
+                      <Download className="w-[18px] h-[18px] shrink-0 text-[#c9a24b]" strokeWidth={1.6} aria-hidden="true" />
+                      <span className="min-w-0">
+                        <span className="block text-[15px] font-medium leading-tight truncate">
+                          Instalar aplicação
+                        </span>
+                        <span className="block text-xs text-zinc-400 leading-tight truncate">
+                          {canPrompt ? 'Adicionar ao ecrã inicial' : 'Ver instruções para este dispositivo'}
+                        </span>
+                      </span>
+                    </span>
+                    <ChevronRight className="w-4 h-4 shrink-0 text-zinc-600" aria-hidden="true" />
+                  </button>
+                  {showInstallGuide && (
+                    <p className="pb-3 pl-8 text-xs text-zinc-400 leading-relaxed">
+                      {pwaState === 'ios'
+                        ? 'No Safari, toque em Partilhar e depois em Adicionar ao ecrã principal.'
+                        : 'Abra o menu do navegador e seleccione Instalar aplicação ou Adicionar ao ecrã inicial.'}
+                    </p>
+                  )}
+                </div>
+              )}
 
               {authenticated && user ? (
                 <button

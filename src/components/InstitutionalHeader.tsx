@@ -1,4 +1,6 @@
-import { KeyRound, LogOut, PanelLeft, PanelLeftClose } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Download, KeyRound, LogOut, PanelLeft, PanelLeftClose, X } from 'lucide-react';
+import { usePWAInstall } from '../hooks/usePWAInstall';
 import { useAccessControl } from './AccessControl';
 
 interface InstitutionalHeaderProps {
@@ -13,6 +15,35 @@ export function InstitutionalHeader({
   onOpenAuth,
 }: InstitutionalHeaderProps) {
   const { authenticated, user, logout } = useAccessControl();
+  const { state: pwaState, isInstalled, canPrompt, install } = usePWAInstall();
+  const [guideOpen, setGuideOpen] = useState(false);
+  const guideRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!guideOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setGuideOpen(false);
+    };
+    const onPointerDown = (event: MouseEvent) => {
+      if (guideRef.current && !guideRef.current.contains(event.target as Node)) {
+        setGuideOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('mousedown', onPointerDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('mousedown', onPointerDown);
+    };
+  }, [guideOpen]);
+
+  const handleInstallClick = async () => {
+    if (canPrompt) {
+      await install();
+      return;
+    }
+    setGuideOpen((prev) => !prev);
+  };
 
   return (
     <header
@@ -67,7 +98,55 @@ export function InstitutionalHeader({
         </div>
       </div>
 
-      <div className="flex items-center gap-3 shrink-0">
+      <div className="flex items-center gap-2 shrink-0">
+        {!isInstalled && (
+          <div ref={guideRef} className="relative">
+            <button
+              type="button"
+              onClick={() => void handleInstallClick()}
+              aria-label="Instalar aplicação SINSE"
+              aria-expanded={guideOpen}
+              title={canPrompt ? 'Instalar aplicação' : 'Como instalar a aplicação'}
+              className="w-7 h-7 flex items-center justify-center rounded text-zinc-400 hover:text-[#e0bd6d] hover:bg-zinc-800/70 transition-colors cursor-pointer shrink-0"
+            >
+              <Download className="w-3.5 h-3.5" strokeWidth={1.6} aria-hidden="true" />
+            </button>
+
+            {guideOpen && (
+              <div
+                role="dialog"
+                aria-label="Instruções de instalação"
+                className="absolute right-0 top-9 w-64 p-3 bg-[#14161a] border border-[#2b303a] rounded text-xs text-zinc-300 shadow-xl z-50 space-y-2 select-text"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#c9a24b]">
+                    Instalar SINSE
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setGuideOpen(false)}
+                    aria-label="Fechar instruções de instalação"
+                    className="text-zinc-400 hover:text-zinc-100 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+                {pwaState === 'ios' ? (
+                  <p className="text-[11px] leading-relaxed text-zinc-300">
+                    1. Toque em <strong>Partilhar</strong> no Safari.<br />
+                    2. Seleccione <strong>Adicionar ao ecrã principal</strong>.
+                  </p>
+                ) : (
+                  <p className="text-[11px] leading-relaxed text-zinc-300">
+                    Use o ícone de instalação na barra de endereço ou abra o menu do browser e
+                    seleccione <strong>Instalar aplicação</strong>.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         {authenticated && user ? (
           <>
             <span className="font-mono text-[11px] text-zinc-400 whitespace-nowrap hidden sm:inline">
