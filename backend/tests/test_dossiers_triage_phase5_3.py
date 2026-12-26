@@ -877,7 +877,11 @@ class Phase53RepositoryLifecycleAndTransactionsTests(unittest.TestCase):
 
 
 @unittest.skipUnless(
-    bool(os.environ.get("EPHEMERAL_ADMIN_DATABASE_URL"))
+    (
+        os.environ.get("ENABLE_PG16_TESTS", "").strip().lower() == "true"
+        or bool(os.environ.get("EPHEMERAL_DATABASE_URL"))
+        or bool(os.environ.get("EPHEMERAL_ADMIN_DATABASE_URL"))
+    )
     and os.environ.get("APP_ENV", "").strip().lower() in {"test", "ci", "staging"},
     "BLOCKED: PG16 efémero não disponível neste ambiente offline.",
 )
