@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import express from 'express';
 import path from 'path';
 import {
+  AUDIT_LOG_FAILED_CODE,
+  AuditLogFailedError,
   COMMAND_CATALOG,
   ROLES,
   SESSION_COOKIE_NAME,
@@ -201,7 +203,7 @@ export function createApp(
       });
       return;
     }
-    store.recordAudit({
+    store.recordAuditFailClosed({
       event: 'AUTH_IDENTIFY_SUBMITTED',
       actor: identifier,
       outcome: 'INFO',
@@ -457,7 +459,7 @@ export function createApp(
     const limitParam = Number(req.query.limit ?? 100);
     const limit = Number.isFinite(limitParam) ? limitParam : 100;
     const events = store.listAuditEvents(limit);
-    store.recordAudit({
+    store.recordAuditFailClosed({
       event: 'AUDIT_VIEWED',
       actor: req.sinseSession!.identifier,
       outcome: 'ALLOWED',
@@ -835,6 +837,13 @@ export function createApp(
 
   // Suppress stack traces and sensitive details from JSON error responses
   app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    if (err instanceof AuditLogFailedError) {
+      res.status(503).json({
+        error: err.message,
+        code: AUDIT_LOG_FAILED_CODE,
+      });
+      return;
+    }
     const isSyntaxError =
       err instanceof SyntaxError &&
       typeof (err as { status?: number }).status === 'number' &&

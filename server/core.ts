@@ -389,6 +389,17 @@ export function timingSafeTokenEqual(provided: unknown, expected: string): boole
   return crypto.timingSafeEqual(a, b);
 }
 
+export const AUDIT_LOG_FAILED_CODE = 'AUDIT_LOG_FAILED';
+
+export class AuditLogFailedError extends Error {
+  public readonly code = AUDIT_LOG_FAILED_CODE;
+  public readonly status = 503;
+  constructor(message = 'Falha ao registar auditoria obrigatória.') {
+    super(message);
+    this.name = 'AuditLogFailedError';
+  }
+}
+
 interface RateBucket {
   count: number;
   resetAt: number;
@@ -487,6 +498,15 @@ export class SecurityStore {
     return event;
   }
 
+  public recordAuditFailClosed(entry: Omit<AuditEvent, 'id' | 'timestamp'>): AuditEvent {
+    try {
+      return this.recordAudit(entry);
+    } catch (err) {
+      if (err instanceof AuditLogFailedError) throw err;
+      throw new AuditLogFailedError();
+    }
+  }
+
   public listAuditEvents(limit = 100): AuditEvent[] {
     const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
     return this.auditEvents.slice(0, safeLimit);
@@ -535,7 +555,7 @@ export class SecurityStore {
     ip: string,
   ): { user: UserRecord | null; status: 201 | 403 | 409 } {
     if (!this.bootstrapEnabled || this.bootstrapToken.length < 16) {
-      this.recordAudit({
+      this.recordAuditFailClosed({
         event: 'AUTH_BOOTSTRAP_REJECTED',
         actor: identifier,
         outcome: 'DENIED',
@@ -545,7 +565,7 @@ export class SecurityStore {
       return { user: null, status: 403 };
     }
     if (this.envControlledAdmin || this.users.size > 0) {
-      this.recordAudit({
+      this.recordAuditFailClosed({
         event: 'AUTH_BOOTSTRAP_REJECTED',
         actor: identifier,
         outcome: 'DENIED',
@@ -555,7 +575,7 @@ export class SecurityStore {
       return { user: null, status: 409 };
     }
     if (!this.verifyBootstrapToken(bootstrapToken)) {
-      this.recordAudit({
+      this.recordAuditFailClosed({
         event: 'AUTH_BOOTSTRAP_REJECTED',
         actor: identifier,
         outcome: 'DENIED',
@@ -575,13 +595,18 @@ export class SecurityStore {
       active: true,
     };
     this.users.set(identifier, user);
-    this.recordAudit({
-      event: 'AUTH_BOOTSTRAP_COMPLETED',
-      actor: identifier,
-      outcome: 'ALLOWED',
-      ip,
-      detail: 'Credencial inicial definida no servidor (hash scrypt com salt aleatório).',
-    });
+    try {
+      this.recordAuditFailClosed({
+        event: 'AUTH_BOOTSTRAP_COMPLETED',
+        actor: identifier,
+        outcome: 'ALLOWED',
+        ip,
+        detail: 'Credencial inicial definida no servidor (hash scrypt com salt aleatório).',
+      });
+    } catch (err) {
+      this.users.delete(identifier);
+      throw err;
+    }
     return { user, status: 201 };
   }
 
@@ -589,7 +614,7 @@ export class SecurityStore {
     const rateKey = `${ip}:${identifier}`;
     const limit = this.checkRateLimit(rateKey);
     if (!limit.allowed) {
-      this.recordAudit({
+      this.recordAuditFailClosed({
         event: 'AUTH_RATE_LIMITED',
         actor: identifier,
         outcome: 'DENIED',
@@ -604,7 +629,7 @@ export class SecurityStore {
       // Constant-work dummy hash check to reduce timing differences
       hashPassword(password, '00000000000000000000000000000000');
       this.registerFailedAttempt(rateKey);
-      this.recordAudit({
+      this.recordAuditFailClosed({
         event: 'AUTH_LOGIN_FAILED',
         actor: identifier,
         outcome: 'DENIED',
@@ -617,7 +642,7 @@ export class SecurityStore {
     const valid = verifyPassword(password, user.passwordHash, user.passwordSalt);
     if (!valid) {
       const attempt = this.registerFailedAttempt(rateKey);
-      this.recordAudit({
+      this.recordAuditFailClosed({
         event: attempt.blocked ? 'AUTH_RATE_LIMITED' : 'AUTH_LOGIN_FAILED',
         actor: identifier,
         outcome: 'DENIED',
@@ -629,14 +654,14 @@ export class SecurityStore {
       return { ok: false, reason: attempt.blocked ? 'rate_limited' : 'invalid_credentials' };
     }
 
-    this.clearRateLimit(rateKey);
-    this.recordAudit({
+    this.recordAuditFailClosed({
       event: 'AUTH_LOGIN_SUCCESS',
       actor: user.identifier,
       outcome: 'ALLOWED',
       ip,
       detail: `Sessão criada com perfil ${user.role}.`,
     });
+    this.clearRateLimit(rateKey);
     return { ok: true, user };
   }
 
@@ -685,13 +710,18 @@ export class SecurityStore {
     const existing = this.sessions.get(tokenHash);
     if (!existing) return false;
     this.sessions.delete(tokenHash);
-    this.recordAudit({
-      event: 'AUTH_LOGOUT',
-      actor: existing.identifier,
-      outcome: 'ALLOWED',
-      ip,
-      detail: 'Sessão encerrada pelo utilizador.',
-    });
+    try {
+      this.recordAuditFailClosed({
+        event: 'AUTH_LOGOUT',
+        actor: existing.identifier,
+        outcome: 'ALLOWED',
+        ip,
+        detail: 'Sessão encerrada pelo utilizador.',
+      });
+    } catch (err) {
+      this.sessions.set(tokenHash, existing);
+      throw err;
+    }
     return true;
   }
 

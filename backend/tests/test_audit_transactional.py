@@ -252,6 +252,34 @@ class TransactionalAuditTests(unittest.TestCase):
         main_src = (ROOT / "backend" / "app" / "main.py").read_text(encoding="utf-8")
         self.assertIn("CLEARANCE_PROVIDER: ClearanceProvider = UnconfiguredClearanceProvider()", main_src)
 
+    def test_main_auth_and_audit_routes_fail_closed_with_503_audit_log_failed(self) -> None:
+        tree = _load_main_ast()
+        fns = {
+            n.name: ast.unparse(n)
+            for n in ast.walk(tree)
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+
+        # _record_audit_fail_closed must rollback AND raise PolicyAuditError (-> 503 AUDIT_LOG_FAILED)
+        helper_src = fns["_record_audit_fail_closed"]
+        self.assertIn("db.rollback()", helper_src)
+        self.assertIn("raise PolicyAuditError(", helper_src)
+
+        # Auth routes must never call raw _record_audit directly
+        for fn_name in ("identify", "bootstrap_admin", "login", "logout"):
+            self.assertNotIn("_record_audit(", fns[fn_name], f"{fn_name} deve usar _record_audit_fail_closed.")
+            self.assertIn("_record_audit_fail_closed(", fns[fn_name], f"{fn_name} deve falhar fechado na auditoria.")
+
+        # GET /api/audit must use _audit_protected_fail_closed
+        self.assertIn("_audit_protected_fail_closed(", fns["list_audit"])
+
+        # Handler maps PolicyAuditError -> HTTP 503 with code AUDIT_LOG_FAILED
+        handler_src = fns.get("policy_audit_exception_handler")
+        self.assertIsNotNone(handler_src)
+        assert handler_src is not None
+        self.assertIn("status_code=503", handler_src)
+        self.assertIn("'AUDIT_LOG_FAILED'", handler_src)
+
 
 if __name__ == "__main__":
     unittest.main()

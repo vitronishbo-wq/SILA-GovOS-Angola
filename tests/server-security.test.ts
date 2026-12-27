@@ -421,3 +421,80 @@ test('Phase 3 vertical slice: fail-closed persistence, core.v1 contract, metadat
     await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
   }
 });
+
+test('Audit fail-closed: Express returns 503 AUDIT_LOG_FAILED with rollback, AuditService clears stale logs', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const uiSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/AuditService.tsx'), 'utf8');
+  assert.match(uiSrc, /catch\s*\(err\)\s*\{[\s\S]*?setEvents\(\[\]\)/);
+  assert.match(uiSrc, /disabled=\{loading\}/);
+
+  const store = new SecurityStore({ enableBootstrap: false });
+  store.seedUser('audit.fc.admin', 'AuditFcAdminPass!2026', 'administrator');
+
+  const app = createApp(store, null);
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => server.once('listening', () => resolve()));
+  const addr = server.address();
+  assert(addr && typeof addr === 'object');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    // Seed valid session before inducing audit failure
+    const okLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+      body: JSON.stringify({ identifier: 'audit.fc.admin', password: 'AuditFcAdminPass!2026' }),
+    });
+    assert.equal(okLogin.status, 200);
+    const cookie = (okLogin.headers.get('set-cookie') ?? '').split(';')[0];
+
+    const originalRecordAudit = store.recordAudit.bind(store);
+    store.recordAudit = () => {
+      throw new Error('simulated audit failure');
+    };
+
+    // 1. /api/auth/identify -> 503 AUDIT_LOG_FAILED
+    const idFail = await fetch(`${baseUrl}/api/auth/identify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+      body: JSON.stringify({ identifier: 'audit.fc.admin' }),
+    });
+    assert.equal(idFail.status, 503);
+    assert.equal(((await idFail.json()) as { code: string }).code, 'AUDIT_LOG_FAILED');
+
+    // 2. /api/auth/login -> 503 AUDIT_LOG_FAILED and does NOT create a new session
+    const preSessions = store.activeSessionCount();
+    const loginFail = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+      body: JSON.stringify({ identifier: 'audit.fc.admin', password: 'AuditFcAdminPass!2026' }),
+    });
+    assert.equal(loginFail.status, 503);
+    assert.equal(((await loginFail.json()) as { code: string }).code, 'AUDIT_LOG_FAILED');
+    assert.equal(store.activeSessionCount(), preSessions);
+
+    // 3. /api/audit -> 503 AUDIT_LOG_FAILED (no log data leaked)
+    const auditFail = await fetch(`${baseUrl}/api/audit`, { headers: { Cookie: cookie } });
+    assert.equal(auditFail.status, 503);
+    const auditBody = (await auditFail.json()) as { code: string; events?: unknown };
+    assert.equal(auditBody.code, 'AUDIT_LOG_FAILED');
+    assert.equal(auditBody.events, undefined);
+
+    // 4. Logout audit failure rolls back session revocation
+    const logoutFail = await fetch(`${baseUrl}/api/auth/logout`, {
+      method: 'POST',
+      headers: { Origin: baseUrl, Cookie: cookie },
+    });
+    assert.equal(logoutFail.status, 503);
+    assert.equal(store.activeSessionCount(), preSessions);
+
+    // Restore audit writer -> normal 200 resumes
+    store.recordAudit = originalRecordAudit;
+    const auditOk = await fetch(`${baseUrl}/api/audit`, { headers: { Cookie: cookie } });
+    assert.equal(auditOk.status, 200);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+  }
+});
+

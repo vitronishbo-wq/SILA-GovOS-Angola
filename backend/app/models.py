@@ -76,6 +76,9 @@ class UserSession(Base):
 
 class AuditEvent(Base):
     __tablename__ = "audit_events"
+    __table_args__ = (
+        CheckConstraint("outcome IN ('ALLOWED', 'DENIED', 'INFO')", name="chk_audit_events_outcome"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True, nullable=False)

@@ -1,15 +1,17 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import { Lock, RefreshCw, ShieldCheck } from 'lucide-react';
+import { Check, Copy, Lock, RefreshCw, ShieldAlert } from 'lucide-react';
 import { apiClient, ApiError } from '../api/client';
 import type { AuthUser, Permission, RoleDefinition, SessionMeta } from '../types/sinse';
 
 interface AccessControlContextValue {
   authenticated: boolean;
+  sessionVerified: boolean;
+  sessionError: string | null;
   loading: boolean;
   bootstrapRequired: boolean;
   user: AuthUser | null;
   session: SessionMeta | null;
-  refreshSession: () => Promise<void>;
+  refreshSession: () => Promise<boolean>;
   applyAuthenticatedSession: (user: AuthUser, session: SessionMeta) => void;
   logout: () => Promise<void>;
   hasPermission: (permission: Permission) => boolean;
@@ -17,24 +19,46 @@ interface AccessControlContextValue {
 
 const AccessControlContext = createContext<AccessControlContextValue | null>(null);
 
+function maskSessionId(sessionId: string): string {
+  const trimmed = sessionId.trim();
+  if (trimmed.length <= 12) return trimmed;
+  return `${trimmed.slice(0, 8)}…${trimmed.slice(-4)}`;
+}
+
+function formatServerExpiry(iso: string): string {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return iso;
+  return new Date(ms).toLocaleString('pt-AO', { hour12: false });
+}
+
 export function AccessControlProvider({ children }: { children: ReactNode }) {
   const [authenticated, setAuthenticated] = useState(false);
+  const [sessionVerified, setSessionVerified] = useState(false);
+  const [sessionError, setSessionError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [bootstrapRequired, setBootstrapRequired] = useState(false);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [session, setSession] = useState<SessionMeta | null>(null);
 
-  const refreshSession = useCallback(async () => {
+  const refreshSession = useCallback(async (): Promise<boolean> => {
+    setSessionError(null);
     try {
       const data = await apiClient.getSession();
-      setAuthenticated(data.authenticated);
+      const verified = Boolean(data.authenticated && data.user && data.session);
+      setAuthenticated(verified);
+      setSessionVerified(verified);
       setBootstrapRequired(data.bootstrapRequired);
-      setUser(data.authenticated && data.user ? data.user : null);
-      setSession(data.authenticated && data.session ? data.session : null);
-    } catch {
+      setUser(verified && data.user ? data.user : null);
+      setSession(verified && data.session ? data.session : null);
+      return verified;
+    } catch (err) {
+      // Fail-closed: clear any previously cached session state and expose real error
       setAuthenticated(false);
+      setSessionVerified(false);
       setUser(null);
       setSession(null);
+      setSessionError(err instanceof ApiError ? err.message : 'Falha ao verificar sessão no servidor.');
+      return false;
     } finally {
       setLoading(false);
     }
@@ -46,6 +70,8 @@ export function AccessControlProvider({ children }: { children: ReactNode }) {
 
   const applyAuthenticatedSession = useCallback((nextUser: AuthUser, nextSession: SessionMeta) => {
     setAuthenticated(true);
+    setSessionVerified(true);
+    setSessionError(null);
     setBootstrapRequired(false);
     setUser(nextUser);
     setSession(nextSession);
@@ -57,6 +83,8 @@ export function AccessControlProvider({ children }: { children: ReactNode }) {
       await apiClient.logout();
     } finally {
       setAuthenticated(false);
+      setSessionVerified(false);
+      setSessionError(null);
       setUser(null);
       setSession(null);
       void refreshSession();
@@ -75,6 +103,8 @@ export function AccessControlProvider({ children }: { children: ReactNode }) {
     <AccessControlContext.Provider
       value={{
         authenticated,
+        sessionVerified,
+        sessionError,
         loading,
         bootstrapRequired,
         user,
@@ -103,48 +133,108 @@ export function AccessControlView({
 }: {
   initialTab?: 'session' | 'tear-line';
 } = {}) {
-  const { authenticated, user, session, hasPermission, refreshSession } = useAccessControl();
+  const {
+    authenticated,
+    sessionVerified,
+    sessionError,
+    user,
+    session,
+    hasPermission,
+    refreshSession,
+  } = useAccessControl();
+
   const [activeTab, setActiveTab] = useState<'session' | 'tear-line'>(initialTab);
   const [roles, setRoles] = useState<RoleDefinition[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [copiedId, setCopiedId] = useState(false);
 
   useEffect(() => {
     setActiveTab(initialTab);
   }, [initialTab]);
 
   const loadRoles = useCallback(async () => {
-    if (!authenticated || !hasPermission('access:read')) return;
-    setLoading(true);
+    if (!authenticated || !hasPermission('access:read')) {
+      setRoles([]);
+      return;
+    }
     setError(null);
     try {
       const data = await apiClient.getRoles();
       setRoles(data.roles);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Falha ao consultar matriz de acesso.');
-    } finally {
-      setLoading(false);
+      // Fail-closed: clear stale role matrix on any server failure
+      setRoles([]);
+      setError(err instanceof ApiError ? err.message : 'Falha ao consultar matriz de perfis.');
     }
   }, [authenticated, hasPermission]);
 
+  const handleRefresh = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const ok = await refreshSession();
+      if (!ok) {
+        setRoles([]);
+        return;
+      }
+      await loadRoles();
+    } finally {
+      setLoading(false);
+    }
+  }, [refreshSession, loadRoles]);
+
   useEffect(() => {
-    void loadRoles();
-  }, [loadRoles]);
+    if (!authenticated || !hasPermission('access:read')) {
+      setRoles([]);
+      setError(null);
+      return;
+    }
+    setLoading(true);
+    void loadRoles().finally(() => setLoading(false));
+  }, [authenticated, hasPermission, loadRoles]);
+
+  const handleCopySessionId = useCallback(async () => {
+    if (!session?.id) return;
+    try {
+      await navigator.clipboard.writeText(session.id);
+      setCopiedId(true);
+      window.setTimeout(() => setCopiedId(false), 1600);
+    } catch {
+      setCopiedId(false);
+    }
+  }, [session?.id]);
 
   if (!authenticated || !user || !session) {
     return (
-      <div className="h-full flex flex-col items-center justify-center p-6 text-center text-zinc-400">
-        <Lock className="w-5 h-5 mb-2 text-zinc-500" aria-hidden="true" />
-        <p className="text-xs">Sessão não autenticada.</p>
+      <div className="h-full flex flex-col items-center justify-center p-6 text-center text-zinc-400 gap-2.5">
+        {sessionError ? (
+          <ShieldAlert className="w-5 h-5 text-red-400" aria-hidden="true" />
+        ) : (
+          <Lock className="w-5 h-5 text-zinc-500" aria-hidden="true" />
+        )}
+        <p className="text-xs text-zinc-300">
+          {sessionError ? sessionError : 'Sessão não autenticada.'}
+        </p>
+        <button
+          type="button"
+          onClick={() => void handleRefresh()}
+          disabled={loading}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] border border-[#2c3038] text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800/70 rounded transition-colors cursor-pointer disabled:opacity-50"
+        >
+          <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+          <span>Actualizar</span>
+        </button>
       </div>
     );
   }
 
+  const activeError = sessionError ?? error;
+
   return (
-    <div className="h-full flex flex-col text-xs text-zinc-200 overflow-hidden">
-      <div className="flex items-center justify-between px-4 py-2 border-b border-[#23262c] shrink-0 bg-[#121418]">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <ShieldCheck className="w-3.5 h-3.5 text-[#c9a24b] shrink-0" aria-hidden="true" />
+    <div className="h-full flex flex-col text-xs text-zinc-200 overflow-hidden bg-[#0e0f12]">
+      <div className="flex items-center justify-between px-4 py-2 border-b border-[#23262c] shrink-0 bg-[#111215]">
+        <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
             onClick={() => setActiveTab('session')}
@@ -154,7 +244,7 @@ export function AccessControlView({
                 : 'text-zinc-500 hover:text-zinc-300'
             }`}
           >
-            Sessão &amp; Perfis
+            Access Control
           </button>
           <button
             type="button"
@@ -168,142 +258,166 @@ export function AccessControlView({
             Tear-Line &amp; ABAC
           </button>
         </div>
+
         <button
           type="button"
-          onClick={() => {
-            void refreshSession();
-            void loadRoles();
-          }}
-          className="inline-flex items-center gap-1.5 px-2 py-1 text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70 rounded transition-colors cursor-pointer shrink-0"
+          onClick={() => void handleRefresh()}
+          disabled={loading}
+          className="inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70 rounded transition-colors cursor-pointer shrink-0 disabled:opacity-50"
         >
           <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
           <span>Actualizar</span>
         </button>
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto sinse-scroll p-4 space-y-4">
+      <div className="flex-1 min-h-0 overflow-y-auto sinse-scroll p-4 space-y-5 text-[11px]">
         {activeTab === 'session' ? (
           <>
-            <section className="space-y-1.5 border-b border-[#23262c] pb-4">
-              <div className="grid grid-cols-[120px_1fr] gap-y-1.5 items-center text-[11px]">
-                <span className="text-zinc-500">Identificador</span>
-                <span className="font-mono text-zinc-100">{user.identifier}</span>
-                <span className="text-zinc-500">Perfil</span>
-                <span className="inline-flex flex-wrap items-center gap-2 text-zinc-200">
-                  <span>{user.roleLabel}</span>
-                  <span className="inline-flex items-center gap-1 border border-emerald-500/40 bg-emerald-950/60 text-emerald-300 px-2 py-0.5 rounded text-[10px] font-mono tracking-wide uppercase whitespace-nowrap">
-                    <ShieldCheck className="w-3 h-3 shrink-0" aria-hidden="true" />
-                    SESSÃO VERIFICADA
-                  </span>
-                </span>
-                <span className="text-zinc-500">ID Sessão</span>
-                <span className="font-mono text-zinc-400 truncate">{session.id}</span>
-                <span className="text-zinc-500">Expira em</span>
-                <span className="font-mono text-zinc-400 tabular-nums">
-                  {new Date(session.expiresAt).toLocaleString('pt-AO', { hour12: false })}
-                </span>
-              </div>
-            </section>
+            {/* Bloco 1 — Sessão actual */}
+            <section aria-label="Sessão actual" className="space-y-2 border-b border-[#23262c] pb-4">
+              <h3 className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                Sessão actual
+              </h3>
+              <dl className="grid grid-cols-[130px_1fr] gap-y-1.5 gap-x-3 items-center">
+                <dt className="text-zinc-500">Identificador</dt>
+                <dd className="font-mono text-zinc-100 break-all">{user.identifier}</dd>
 
-            <section className="space-y-2">
-              <h3 className="text-[11px] font-medium text-zinc-400">Permissões activas</h3>
-              <div className="flex flex-wrap gap-1.5">
-                {user.permissions.map((perm) => (
-                  <span
-                    key={perm}
-                    className="border border-slate-700/70 bg-slate-900/80 px-2 py-0.5 rounded text-xs font-mono text-zinc-200"
+                <dt className="text-zinc-500">Perfil</dt>
+                <dd className="text-zinc-200">
+                  {user.roleLabel}{' '}
+                  <span className="font-mono text-zinc-500">({user.role})</span>
+                </dd>
+
+                <dt className="text-zinc-500">Estado</dt>
+                <dd className="font-mono text-[11px]">
+                  {sessionVerified ? (
+                    <span className="text-emerald-400">Sessão verificada</span>
+                  ) : (
+                    <span className="text-amber-300">Por verificar no servidor</span>
+                  )}
+                </dd>
+
+                <dt className="text-zinc-500">ID da sessão</dt>
+                <dd className="flex items-center gap-2 min-w-0">
+                  <span className="font-mono text-zinc-300 tabular-nums" title={session.id}>
+                    {maskSessionId(session.id)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopySessionId()}
+                    aria-label="Copiar ID da sessão"
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80 border border-[#23262c] rounded transition-colors cursor-pointer shrink-0"
                   >
-                    {perm}
-                  </span>
-                ))}
-              </div>
+                    {copiedId ? (
+                      <>
+                        <Check className="w-3 h-3 text-emerald-400" aria-hidden="true" />
+                        <span>Copiado</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" aria-hidden="true" />
+                        <span>Copiar</span>
+                      </>
+                    )}
+                  </button>
+                </dd>
+
+                <dt className="text-zinc-500">Expiração</dt>
+                <dd className="font-mono text-zinc-300 tabular-nums">
+                  {formatServerExpiry(session.expiresAt)}
+                </dd>
+              </dl>
             </section>
 
-            {error && <p className="text-[11px] text-red-400">{error}</p>}
+            {/* Bloco 2 — Permissões activas (não editável) */}
+            <section
+              aria-label="Permissões activas"
+              className="space-y-2 border-b border-[#23262c] pb-4"
+            >
+              <h3 className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                Permissões activas — não editável
+              </h3>
+              <p className="font-mono text-[11px] leading-relaxed text-zinc-200 break-words">
+                {user.permissions.length > 0 ? user.permissions.join(' · ') : '—'}
+              </p>
+            </section>
 
-            {roles.length > 0 && (
-              <section className="space-y-2 pt-2 border-t border-[#23262c]">
-                <h3 className="text-[11px] font-medium text-zinc-400">Matriz de perfis (servidor)</h3>
+            {/* Bloco 3 — Matriz de perfis do servidor */}
+            <section aria-label="Matriz de perfis do servidor" className="space-y-2">
+              <h3 className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                Matriz de perfis do servidor
+              </h3>
+
+              {activeError && (
+                <p role="alert" className="text-[11px] text-red-400 font-mono">
+                  {activeError}
+                </p>
+              )}
+
+              {!hasPermission('access:read') ? (
+                <p className="text-[11px] text-zinc-500">
+                  Leitura da matriz completa requer permissão{' '}
+                  <span className="font-mono text-zinc-400">access:read</span>.
+                </p>
+              ) : roles.length > 0 ? (
                 <div className="overflow-x-auto">
-                  <div className="min-w-[360px] text-[11px]">
-                    <div className="grid grid-cols-[140px_1fr] gap-x-3 items-center py-1.5 border-b border-[#23262c] text-zinc-500 font-medium">
-                      <span>Perfil</span>
-                      <span>Permissões</span>
-                    </div>
-                    <div>
+                  <table className="w-full min-w-[420px] border-collapse text-left text-[11px]">
+                    <thead>
+                      <tr className="border-b border-[#23262c] text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                        <th className="py-1.5 pr-3 font-medium whitespace-nowrap">Perfil</th>
+                        <th className="py-1.5 pr-3 font-medium whitespace-nowrap">Designação</th>
+                        <th className="py-1.5 font-medium">Permissões</th>
+                      </tr>
+                    </thead>
+                    <tbody>
                       {roles.map((role) => (
-                        <div
+                        <tr
                           key={role.id}
-                          className="grid grid-cols-[140px_1fr] gap-x-3 items-start py-2 border-b border-[#1c1f24] last:border-b-0"
+                          className="border-b border-[#1b1e24] last:border-b-0 align-top"
                         >
-                          <span className="font-mono text-zinc-200 whitespace-nowrap pt-0.5">
+                          <td className="py-2 pr-3 font-mono text-zinc-100 whitespace-nowrap">
                             {role.id}
-                          </span>
-                          <div className="flex flex-wrap gap-1.5">
-                            {role.permissions.map((perm) => (
-                              <span
-                                key={`${role.id}-${perm}`}
-                                className="border border-slate-700/70 bg-slate-900/80 px-2 py-0.5 rounded text-xs font-mono text-zinc-300"
-                              >
-                                {perm}
-                              </span>
-                            ))}
-                          </div>
-                        </div>
+                          </td>
+                          <td className="py-2 pr-3 text-zinc-400 whitespace-nowrap">
+                            {role.label}
+                          </td>
+                          <td className="py-2 font-mono text-zinc-300 leading-relaxed break-words">
+                            {role.permissions.join(' · ')}
+                          </td>
+                        </tr>
                       ))}
-                    </div>
-                  </div>
+                    </tbody>
+                  </table>
                 </div>
-              </section>
-            )}
+              ) : !loading && !activeError ? (
+                <p className="text-[11px] text-zinc-500 font-mono">Sem dados devolvidos pela API.</p>
+              ) : null}
+            </section>
           </>
         ) : (
-          <section
-            aria-label="Estado Tear-Line e ABAC/MAC"
-            className="space-y-3 text-[11px]"
-          >
-            <div className="p-2.5 border border-[#c9a24b]/35 bg-[#1a160f] rounded text-[#e0bd6d] font-mono flex items-start gap-2">
-              <Lock className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
-              <div className="space-y-1">
-                <p className="font-medium">CLEARANCE_PROVIDER_UNCONFIGURED (fail-closed)</p>
-                <p className="text-[10px] text-[#e0bd6d]/90">
-                  O provedor activo permanece UnconfiguredClearanceProvider(). Toda divulgação acima
-                  de PUBLICO e qualquer persistência Tear-Line permanecem bloqueadas (HTTP 503).
-                </p>
-              </div>
-            </div>
+          <section aria-label="Estado Tear-Line e ABAC/MAC" className="space-y-3 text-[11px]">
+            <p className="font-mono text-[#e0bd6d] border-b border-[#23262c] pb-2.5">
+              CLEARANCE_PROVIDER_UNCONFIGURED (fail-closed) — divulgação acima de PUBLICO e
+              persistência Tear-Line bloqueadas (HTTP 503).
+            </p>
 
-            <div className="grid grid-cols-[150px_1fr] gap-y-1.5 font-mono text-[10px] border-b border-[#23262c] pb-3">
-              <span className="text-zinc-500">Tecto efectivo</span>
-              <span className="text-zinc-100">PUBLICO</span>
-              <span className="text-zinc-500">Provedor</span>
-              <span className="text-zinc-300">UnconfiguredClearanceProvider()</span>
-              <span className="text-zinc-500">Revisão _parse_rows</span>
-              <span className="text-zinc-400">ADR pendente (inalterado, fail-closed)</span>
-              <span className="text-zinc-500">Escritas persistentes</span>
-              <span className="text-zinc-300">HTTP 503 (DOSSIER_STORAGE_NOT_CONFIGURED)</span>
-              <span className="text-zinc-500">Divulgação &gt; PUBLICO</span>
-              <span className="text-zinc-300">DISCLOSURE_ABOVE_PUBLICO_BLOCKED</span>
-            </div>
+            <dl className="grid grid-cols-[160px_1fr] gap-y-1.5 gap-x-3 font-mono text-[10px] border-b border-[#23262c] pb-3">
+              <dt className="text-zinc-500">Tecto efectivo</dt>
+              <dd className="text-zinc-100">PUBLICO</dd>
+              <dt className="text-zinc-500">Provedor</dt>
+              <dd className="text-zinc-300">UnconfiguredClearanceProvider()</dd>
+              <dt className="text-zinc-500">Revisão _parse_rows</dt>
+              <dd className="text-zinc-400">ADR pendente (inalterado, fail-closed)</dd>
+              <dt className="text-zinc-500">Escritas persistentes</dt>
+              <dd className="text-zinc-300">HTTP 503 (DOSSIER_STORAGE_NOT_CONFIGURED)</dd>
+              <dt className="text-zinc-500">Divulgação &gt; PUBLICO</dt>
+              <dd className="text-zinc-300">DISCLOSURE_ABOVE_PUBLICO_BLOCKED</dd>
+            </dl>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled
-                title="Bloqueado até homologação da migração 0004 e decisão ADR de _parse_rows."
-                className="h-7 px-2.5 text-[10px] font-mono border border-[#2c3038] text-zinc-500 bg-zinc-900/60 rounded cursor-not-allowed opacity-60"
-              >
-                Solicitar divulgação Tear-Line (503)
-              </button>
-              <button
-                type="button"
-                disabled
-                title="Bloqueado: CLEARANCE_PROVIDER não homologado."
-                className="h-7 px-2.5 text-[10px] font-mono border border-[#2c3038] text-zinc-500 bg-zinc-900/60 rounded cursor-not-allowed opacity-60"
-              >
-                Activar credenciação 0004 (ADR)
-              </button>
-            </div>
+            <p className="text-[10px] font-mono text-zinc-500">
+              Modo estritamente isolado de leitura. Nenhuma acção de mutação ou exportação
+              disponível.
+            </p>
           </section>
         )}
       </div>

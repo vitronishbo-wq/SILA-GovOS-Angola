@@ -563,7 +563,7 @@ def identify(payload: IdentifyRequest, request: Request, db: Session = Depends(g
             detail="Demasiadas tentativas. Aguarde antes de repetir.",
             headers={"Retry-After": str(retry_after)},
         )
-    _record_audit(db, "AUTH_IDENTIFY_SUBMITTED", identifier, "INFO", ip, "Passo 01 submetido.")
+    _record_audit_fail_closed(db, "AUTH_IDENTIFY_SUBMITTED", identifier, "INFO", ip, "Passo 01 submetido.")
     return {"accepted": True, "identifier": identifier, "bootstrapRequired": _bootstrap_allowed(db)}
 
 
@@ -581,17 +581,17 @@ def bootstrap_admin(
 
     expected_token = settings.sinse_bootstrap_token.strip()
     if not settings.sinse_enable_bootstrap or len(expected_token) < 16:
-        _record_audit(db, "AUTH_BOOTSTRAP_REJECTED", identifier, "DENIED", ip, "Bootstrap desactivado no servidor.")
+        _record_audit_fail_closed(db, "AUTH_BOOTSTRAP_REJECTED", identifier, "DENIED", ip, "Bootstrap desactivado no servidor.")
         raise HTTPException(status_code=403, detail="Configuração inicial não autorizada.")
 
     existing = db.scalar(select(User.id).limit(1))
     if existing is not None:
-        _record_audit(db, "AUTH_BOOTSTRAP_REJECTED", identifier, "DENIED", ip, "Configuração inicial já concluída.")
+        _record_audit_fail_closed(db, "AUTH_BOOTSTRAP_REJECTED", identifier, "DENIED", ip, "Configuração inicial já concluída.")
         raise HTTPException(status_code=409, detail="Configuração inicial já concluída.")
 
     provided_token = request.headers.get("x-bootstrap-token") or payload.bootstrapToken
     if not timing_safe_equal(provided_token, expected_token):
-        _record_audit(db, "AUTH_BOOTSTRAP_REJECTED", identifier, "DENIED", ip, "Token de bootstrap inválido.")
+        _record_audit_fail_closed(db, "AUTH_BOOTSTRAP_REJECTED", identifier, "DENIED", ip, "Token de bootstrap inválido.")
         raise HTTPException(status_code=403, detail="Configuração inicial não autorizada.")
 
     pw_hash, pw_salt = hash_password(payload.password)
@@ -643,7 +643,7 @@ def login(
     rate_key = f"{ip}:{identifier}"
     allowed, retry_after = RATE_LIMITER.check(rate_key, now)
     if not allowed:
-        _record_audit(db, "AUTH_RATE_LIMITED", identifier, "DENIED", ip, f"Tentativas excedidas ({retry_after}s).")
+        _record_audit_fail_closed(db, "AUTH_RATE_LIMITED", identifier, "DENIED", ip, f"Tentativas excedidas ({retry_after}s).")
         raise HTTPException(
             status_code=429,
             detail="Limite de tentativas excedido. Tente novamente mais tarde.",
@@ -654,7 +654,7 @@ def login(
     if not user or not user.active:
         hash_password(payload.password, "00000000000000000000000000000000")
         blocked, retry = RATE_LIMITER.register_failure(rate_key, now)
-        _record_audit(
+        _record_audit_fail_closed(
             db,
             "AUTH_RATE_LIMITED" if blocked else "AUTH_LOGIN_FAILED",
             identifier,
@@ -672,7 +672,7 @@ def login(
 
     if not verify_password(payload.password, user.password_hash, user.password_salt):
         blocked, retry = RATE_LIMITER.register_failure(rate_key, now)
-        _record_audit(
+        _record_audit_fail_closed(
             db,
             "AUTH_RATE_LIMITED" if blocked else "AUTH_LOGIN_FAILED",
             identifier,
@@ -1336,9 +1336,9 @@ def _record_audit_fail_closed(
 ) -> None:
     try:
         _record_audit(db, event, actor, outcome, ip, detail)
-    except Exception:
+    except Exception as exc:
         db.rollback()
-        raise
+        raise PolicyAuditError("Falha ao registar auditoria obrigatória.") from exc
 
 
 def _audit_protected_fail_closed(

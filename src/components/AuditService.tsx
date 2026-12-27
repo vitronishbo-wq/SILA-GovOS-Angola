@@ -15,13 +15,19 @@ export function AuditServiceView() {
   const [error, setError] = useState<string | null>(null);
 
   const loadEvents = useCallback(async () => {
-    if (!authenticated || !hasPermission('audit:read')) return;
+    if (!authenticated || !hasPermission('audit:read')) {
+      setEvents([]);
+      setError(null);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
       const data = await auditService.fetchEvents(100);
       setEvents(data.events);
     } catch (err) {
+      // Fail-closed: never retain stale logs as current on refresh error / 401 / 403 / 503
+      setEvents([]);
       setError(err instanceof ApiError ? err.message : 'Erro ao consultar auditoria.');
     } finally {
       setLoading(false);
@@ -29,8 +35,13 @@ export function AuditServiceView() {
   }, [authenticated, hasPermission]);
 
   useEffect(() => {
+    if (!authenticated || !hasPermission('audit:read')) {
+      setEvents([]);
+      setError(null);
+      return;
+    }
     void loadEvents();
-  }, [loadEvents]);
+  }, [authenticated, hasPermission, loadEvents]);
 
   if (!authenticated || !hasPermission('audit:read')) {
     return (
@@ -69,8 +80,9 @@ export function AuditServiceView() {
 
         <button
           type="button"
+          disabled={loading}
           onClick={() => void loadEvents()}
-          className="inline-flex items-center gap-1.5 px-2 py-1 text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70 rounded transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-1.5 px-2 py-1 text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70 disabled:opacity-50 disabled:cursor-not-allowed rounded transition-colors cursor-pointer whitespace-nowrap shrink-0"
         >
           <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
           <span>Actualizar</span>
