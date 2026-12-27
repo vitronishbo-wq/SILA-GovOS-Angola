@@ -123,8 +123,8 @@ jobs:
     permissions:
       contents: read
     services:
-      postgres16:
-        image: postgres:16-alpine
+      postgres18:
+        image: postgres:18-alpine
         env:
           POSTGRES_DB: sinse_restore_admin
           POSTGRES_USER: postgres
@@ -346,7 +346,7 @@ jobs:
             set +e
             if [ "${DB_CREATED}" -eq 1 ]; then
               local term_rc=0
-              PGPASSFILE="${TGT_PGPASS}" "${PG18_PSQL}" -h "${TARGET_ADMIN_HOST}" -p "${TARGET_ADMIN_PORT}" -U "${TARGET_ADMIN_USER}" -d "${TARGET_ADMIN_DB}" -v ON_ERROR_STOP=1 -tAc "SELECT count(*) FROM pg_stat_activity WHERE datname = '${RESTORE_DB}' AND pid <> pg_backend_pid() AND pg_terminate_backend(pid);" >/dev/null 2>&1 || term_rc=$?
+              PGPASSFILE="${TGT_PGPASS}" "${PG18_PSQL}" -h "${TARGET_ADMIN_HOST}" -p "${TARGET_ADMIN_PORT}" -U "${TARGET_ADMIN_USER}" -d "${TARGET_ADMIN_DB}" -v ON_ERROR_STOP=1 -tAc "WITH targets AS MATERIALIZED (SELECT pid FROM pg_stat_activity WHERE datname = '${RESTORE_DB}' AND pid <> pg_backend_pid()) SELECT count(*) FROM targets WHERE pg_terminate_backend(pid);" >/dev/null 2>&1 || term_rc=$?
               local drop_rc=0
               PGPASSFILE="${TGT_PGPASS}" "${PG18_PSQL}" -h "${TARGET_ADMIN_HOST}" -p "${TARGET_ADMIN_PORT}" -U "${TARGET_ADMIN_USER}" -d "${TARGET_ADMIN_DB}" -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS \"${RESTORE_DB}\";" >/dev/null 2>&1 || drop_rc=$?
               local db_remains=""
@@ -1157,9 +1157,10 @@ jobs:
               sys.exit(1)
           PY
 
-          # Step C: Test 8 — Backup & Restore PG18 (staging-dossiers) -> Local Ephemeral PG16 (127.0.0.1:5432)
+          # Step C: Test 8 — Backup & Restore PG18 (staging-dossiers) -> Local Ephemeral PG18 (127.0.0.1:5432)
+          # Note: PG18 -> PG16 cross-version downgrade compatibility is explicitly outside Test 8 scope.
           RUNTIME_EQUIVALENCE="false"
-          echo "RUNTIME_EQUIVALENCE=${RUNTIME_EQUIVALENCE} (origem PG18 staging-dossiers vs destino efémero PG16 local)"
+          echo "RUNTIME_EQUIVALENCE=${RUNTIME_EQUIVALENCE} (origem PG18 staging-dossiers vs destino efémero PG18 local; minor/extensions distintas)"
           T8_FINAL_STATUS="BLOCKED"
           T8_FINAL_REASON="MISSING_BACKUP_SECRET; RUNTIME_EQUIVALENCE=false"
           if [ -n "${STAGING_DOSSIERS_BACKUP_URL:-}" ]; then
@@ -1169,7 +1170,7 @@ jobs:
             DUMP_MAJOR="$("${PG18_DUMP}" --version | sed -E 's/.* ([0-9]+)\..*/\1/')"
             RESTORE_MAJOR="$("${PG18_RESTORE}" --version | sed -E 's/.* ([0-9]+)\..*/\1/')"
             echo "RESTORE_RUNTIME_VERSIONS src=${SRC_VER} tgt=${TGT_VER} dump_major=${DUMP_MAJOR} restore_major=${RESTORE_MAJOR} RUNTIME_EQUIVALENCE=${RUNTIME_EQUIVALENCE}"
-            if [ "${SRC_VER}" -lt 180000 ] || [ "${SRC_VER}" -ge 190000 ] || [ "${TGT_VER}" -lt 160000 ] || [ "${TGT_VER}" -ge 170000 ] || [ "${DUMP_MAJOR}" -ne 18 ] || [ "${RESTORE_MAJOR}" -ne 18 ]; then
+            if [ "${SRC_VER}" -lt 180000 ] || [ "${SRC_VER}" -ge 190000 ] || [ "${TGT_VER}" -lt 180000 ] || [ "${TGT_VER}" -ge 190000 ] || [ "${DUMP_MAJOR}" -ne 18 ] || [ "${RESTORE_MAJOR}" -ne 18 ]; then
               T8_FINAL_STATUS="FAIL"
               T8_FINAL_REASON="VERSION_MISMATCH(src=${SRC_VER},tgt=${TGT_VER},dump=${DUMP_MAJOR},restore=${RESTORE_MAJOR}); RUNTIME_EQUIVALENCE=false"
             else
@@ -1212,19 +1213,16 @@ jobs:
                 else
                   PGPASSFILE="${TGT_PGPASS}" "${PG18_PSQL}" -h "${TARGET_ADMIN_HOST}" -p "${TARGET_ADMIN_PORT}" -U "${TARGET_ADMIN_USER}" -d "${TARGET_ADMIN_DB}" -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"${RESTORE_DB}\";" >/dev/null
                   DB_CREATED=1
-                  RESTORE_ERR_FILE="${TMP_DIR}/pg_restore_pg16.err"
+                  RESTORE_ERR_FILE="${TMP_DIR}/pg_restore_pg18.err"
                   set +e
                   PGPASSFILE="${TGT_PGPASS}" "${PG18_RESTORE}" --exit-on-error --no-owner --no-privileges -h "${TARGET_ADMIN_HOST}" -p "${TARGET_ADMIN_PORT}" -U "${TARGET_ADMIN_USER}" -d "${RESTORE_DB}" "${DUMP_FILE}" 2>"${RESTORE_ERR_FILE}"
                   RESTORE_RC=$?
                   set -e
                   if [ "${RESTORE_RC}" -ne 0 ]; then
-                    if grep -Eqi "unsupported version|unrecognized configuration parameter|transaction_timeout|does not exist|syntax error|incompatible|errors ignored on restore|could not execute query" "${RESTORE_ERR_FILE}"; then
-                      T8_FINAL_STATUS="BLOCKED"
-                      T8_FINAL_REASON="PG18_TO_PG16_RESTORE_INCOMPATIBLE (rc=${RESTORE_RC}); RUNTIME_EQUIVALENCE=false"
-                    else
-                      T8_FINAL_STATUS="FAIL"
-                      T8_FINAL_REASON="PG_RESTORE_16_FAILED (rc=${RESTORE_RC}); RUNTIME_EQUIVALENCE=false"
-                    fi
+                    SAFE_RESTORE_DIAG="$(grep -m 3 -iE 'error:|unsupported|unrecognized|transaction_timeout|incompatible|aborting' "${RESTORE_ERR_FILE}" | sed -E 's#postgres(ql)?(\+psycopg)?://[^[:space:]]+#[REDACTED_URL]#g; s/([0-9]{1,3}\.){3}[0-9]{1,3}/[REDACTED_IP]/g' | tr '\n' ' ' | cut -c1-180 || true)"
+                    echo "PG_RESTORE_DIAG=${SAFE_RESTORE_DIAG:-unknown}"
+                    T8_FINAL_STATUS="FAIL"
+                    T8_FINAL_REASON="PG_RESTORE_18_FAILED (rc=${RESTORE_RC}); RUNTIME_EQUIVALENCE=false"
                   else
                     set +e
                     PGPASSFILE="${TGT_PGPASS}" "${PG18_PSQL}" -h "${TARGET_ADMIN_HOST}" -p "${TARGET_ADMIN_PORT}" -U "${TARGET_ADMIN_USER}" -d "${RESTORE_DB}" -v ON_ERROR_STOP=1 <<'SQL'
@@ -1258,7 +1256,7 @@ jobs:
                     set -e
                     if [ "${INV_RC}" -eq 0 ] && [ "${SRC_CNT_RC}" -eq 0 ] && [ "${TGT_CNT_RC}" -eq 0 ] && [ "${DIFF_RC}" -eq 0 ]; then
                       T8_FINAL_STATUS="PASS"
-                      T8_FINAL_REASON="pg_dump18 -> pg_restore PG16 (127.0.0.1:5432) com paridade de invariantes e contagens; RUNTIME_EQUIVALENCE=false"
+                      T8_FINAL_REASON="pg_dump18 -> pg_restore18 (127.0.0.1:5432) com paridade de invariantes e contagens; RUNTIME_EQUIVALENCE=false"
                     else
                       T8_FINAL_STATUS="FAIL"
                       T8_FINAL_REASON="POST_RESTORE_PARITY_FAILED(inv=${INV_RC},src=${SRC_CNT_RC},tgt=${TGT_CNT_RC},diff=${DIFF_RC}); RUNTIME_EQUIVALENCE=false"
@@ -1307,23 +1305,23 @@ jobs:
             exit "${HARNESS_RC}"
           fi
 
-      - name: Stop and verify ephemeral PG16 service container
+      - name: Stop and verify ephemeral PG18 service container
         if: always()
         env:
-          PG16_SERVICE_ID: ${{ job.services.postgres16.id }}
+          PG18_SERVICE_ID: ${{ job.services.postgres18.id }}
         run: |
           set -euo pipefail
-          if [ -z "${PG16_SERVICE_ID}" ] || ! command -v docker >/dev/null 2>&1; then
-            echo "BLOCKED: Paragem explícita do contentor efémero PG16 não confirmada." >&2
+          if [ -z "${PG18_SERVICE_ID}" ] || ! command -v docker >/dev/null 2>&1; then
+            echo "BLOCKED: Paragem explícita do contentor efémero PG18 não confirmada." >&2
             exit 0
           fi
-          docker stop "${PG16_SERVICE_ID}" >/dev/null
-          RUNNING="$(docker inspect -f '{{.State.Running}}' "${PG16_SERVICE_ID}")"
+          docker stop "${PG18_SERVICE_ID}" >/dev/null
+          RUNNING="$(docker inspect -f '{{.State.Running}}' "${PG18_SERVICE_ID}")"
           if [ "${RUNNING}" != "false" ]; then
-            echo "FAIL: Contentor efémero PG16 ainda em execução (Running=${RUNNING})." >&2
+            echo "FAIL: Contentor efémero PG18 ainda em execução (Running=${RUNNING})." >&2
             exit 1
           fi
-          echo "PASS: Contentor efémero PG16 parado e confirmado (Running=false)."
+          echo "PASS: Contentor efémero PG18 parado e confirmado (Running=false)."
 
 
   migrate-db:
