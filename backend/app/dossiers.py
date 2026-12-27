@@ -528,7 +528,7 @@ def list_dossiers_guarded(
         "component": "dossiers",
         "action": "list",
         "storage_mode": "unavailable",
-        "migration_required": "0005_dossiers (not approved/applied)",
+        "migration_required": "0006_dossiers_triage",
         "checked_at_utc": clock(),
         "is_synthetic": False,
     }
@@ -566,7 +566,7 @@ def create_dossier_guarded(
         "component": "dossiers",
         "action": "create",
         "storage_mode": "unavailable",
-        "migration_required": "0005_dossiers (not approved/applied)",
+        "migration_required": "0006_dossiers_triage",
         "checked_at_utc": clock(),
         "is_synthetic": False,
     }

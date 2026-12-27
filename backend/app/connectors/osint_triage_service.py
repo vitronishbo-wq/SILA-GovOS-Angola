@@ -377,7 +377,7 @@ def _triage_provenance(*, action: str, item_id: str | None, checked_at_utc: str)
         "action": action,
         "item_id": item_id,
         "storage_mode": "unavailable",
-        "migration_required": "0005_triage_quarantine (not approved/applied)",
+        "migration_required": "0006_dossiers_triage",
         "checked_at_utc": checked_at_utc,
         "is_synthetic": False,
     }
