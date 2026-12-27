@@ -1220,11 +1220,11 @@ export function WindowManager({
                   initialMetadata={win.payload?.documentMetadata}
                 />
               )}
-              {win.type === 'audit' && <AuditServiceView />}
+              {win.type === 'audit' && <AuditServiceView scope="operational" />}
               {win.type === 'access' && (
-                <AccessControlView initialTab={win.payload?.initialTab} />
+                <AccessControlView scope="operational" initialTab="session" />
               )}
-              {win.type === 'status' && <SystemStatusView />}
+              {win.type === 'status' && <SystemStatusView scope="operational" />}
               {win.type === 'connectors' && (
                 <div className="h-full flex flex-col overflow-hidden" data-window="ConnectorsTriageWindow">
                   <ConnectorsPanel />

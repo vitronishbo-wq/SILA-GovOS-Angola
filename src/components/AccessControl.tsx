@@ -128,10 +128,21 @@ export function useAccessControl(): AccessControlContextValue {
   return ctx;
 }
 
+export type AccessControlScope = 'operational' | 'admin';
+
+export function resolveAccessControlTab(
+  scope: AccessControlScope,
+  requestedTab: 'session' | 'tear-line' = 'session',
+): 'session' | 'tear-line' {
+  return scope === 'operational' ? 'session' : requestedTab;
+}
+
 export function AccessControlView({
   initialTab = 'session',
+  scope = 'admin',
 }: {
   initialTab?: 'session' | 'tear-line';
+  scope?: AccessControlScope;
 } = {}) {
   const {
     authenticated,
@@ -143,18 +154,19 @@ export function AccessControlView({
     refreshSession,
   } = useAccessControl();
 
-  const [activeTab, setActiveTab] = useState<'session' | 'tear-line'>(initialTab);
+  const effectiveInitialTab = resolveAccessControlTab(scope, initialTab);
+  const [activeTab, setActiveTab] = useState<'session' | 'tear-line'>(effectiveInitialTab);
   const [roles, setRoles] = useState<RoleDefinition[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
 
   useEffect(() => {
-    setActiveTab(initialTab);
-  }, [initialTab]);
+    setActiveTab(resolveAccessControlTab(scope, initialTab));
+  }, [scope, initialTab]);
 
   const loadRoles = useCallback(async () => {
-    if (!authenticated || !hasPermission('access:read')) {
+    if (scope === 'operational' || !authenticated || !hasPermission('access:read')) {
       setRoles([]);
       return;
     }
@@ -167,14 +179,14 @@ export function AccessControlView({
       setRoles([]);
       setError(err instanceof ApiError ? err.message : 'Falha ao consultar matriz de perfis.');
     }
-  }, [authenticated, hasPermission]);
+  }, [scope, authenticated, hasPermission]);
 
   const handleRefresh = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const ok = await refreshSession();
-      if (!ok) {
+      if (!ok || scope === 'operational') {
         setRoles([]);
         return;
       }
@@ -182,17 +194,17 @@ export function AccessControlView({
     } finally {
       setLoading(false);
     }
-  }, [refreshSession, loadRoles]);
+  }, [refreshSession, loadRoles, scope]);
 
   useEffect(() => {
-    if (!authenticated || !hasPermission('access:read')) {
+    if (scope === 'operational' || !authenticated || !hasPermission('access:read')) {
       setRoles([]);
       setError(null);
       return;
     }
     setLoading(true);
     void loadRoles().finally(() => setLoading(false));
-  }, [authenticated, hasPermission, loadRoles]);
+  }, [scope, authenticated, hasPermission, loadRoles]);
 
   const handleCopySessionId = useCallback(async () => {
     if (!session?.id) return;
@@ -231,33 +243,44 @@ export function AccessControlView({
 
   const activeError = sessionError ?? error;
 
+  const effectiveTab = resolveAccessControlTab(scope, activeTab);
+
   return (
-    <div className="h-full flex flex-col text-xs text-zinc-200 overflow-hidden bg-[#0e0f12]">
+    <div
+      className="h-full flex flex-col text-xs text-zinc-200 overflow-hidden bg-[#0e0f12]"
+      data-access-scope={scope}
+    >
       <div className="flex items-center justify-between px-4 py-2 border-b border-[#23262c] shrink-0 bg-[#111215]">
-        <div className="flex items-center gap-2 min-w-0">
-          <button
-            type="button"
-            onClick={() => setActiveTab('session')}
-            className={`px-2 py-0.5 text-[11px] rounded transition-colors cursor-pointer whitespace-nowrap ${
-              activeTab === 'session'
-                ? 'bg-zinc-800 text-zinc-100'
-                : 'text-zinc-500 hover:text-zinc-300'
-            }`}
-          >
-            Access Control
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('tear-line')}
-            className={`px-2 py-0.5 text-[11px] rounded transition-colors cursor-pointer whitespace-nowrap ${
-              activeTab === 'tear-line'
-                ? 'bg-zinc-800 text-zinc-100'
-                : 'text-zinc-500 hover:text-zinc-300'
-            }`}
-          >
-            Tear-Line &amp; ABAC
-          </button>
-        </div>
+        {scope === 'operational' ? (
+          <span className="font-mono text-[10px] text-zinc-400 whitespace-nowrap">
+            Sessão actual · permissões efectivas (só leitura)
+          </span>
+        ) : (
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setActiveTab('session')}
+              className={`px-2 py-0.5 text-[11px] rounded transition-colors cursor-pointer whitespace-nowrap ${
+                effectiveTab === 'session'
+                  ? 'bg-zinc-800 text-zinc-100'
+                  : 'text-zinc-500 hover:text-zinc-300'
+              }`}
+            >
+              Access Control
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('tear-line')}
+              className={`px-2 py-0.5 text-[11px] rounded transition-colors cursor-pointer whitespace-nowrap ${
+                effectiveTab === 'tear-line'
+                  ? 'bg-zinc-800 text-zinc-100'
+                  : 'text-zinc-500 hover:text-zinc-300'
+              }`}
+            >
+              Tear-Line &amp; ABAC
+            </button>
+          </div>
+        )}
 
         <button
           type="button"
@@ -271,7 +294,7 @@ export function AccessControlView({
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto sinse-scroll p-4 space-y-5 text-[11px]">
-        {activeTab === 'session' ? (
+        {effectiveTab === 'session' ? (
           <>
             {/* Bloco 1 — Sessão actual */}
             <section aria-label="Sessão actual" className="space-y-2 border-b border-[#23262c] pb-4">
@@ -342,57 +365,59 @@ export function AccessControlView({
               </p>
             </section>
 
-            {/* Bloco 3 — Matriz de perfis do servidor */}
-            <section aria-label="Matriz de perfis do servidor" className="space-y-2">
-              <h3 className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">
-                Matriz de perfis do servidor
-              </h3>
+            {/* Bloco 3 — Matriz de perfis do servidor (apenas escopo administrativo) */}
+            {scope === 'admin' && (
+              <section aria-label="Matriz de perfis do servidor" className="space-y-2">
+                <h3 className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                  Matriz de perfis do servidor
+                </h3>
 
-              {activeError && (
-                <p role="alert" className="text-[11px] text-red-400 font-mono">
-                  {activeError}
-                </p>
-              )}
+                {activeError && (
+                  <p role="alert" className="text-[11px] text-red-400 font-mono">
+                    {activeError}
+                  </p>
+                )}
 
-              {!hasPermission('access:read') ? (
-                <p className="text-[11px] text-zinc-500">
-                  Leitura da matriz completa requer permissão{' '}
-                  <span className="font-mono text-zinc-400">access:read</span>.
-                </p>
-              ) : roles.length > 0 ? (
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[420px] border-collapse text-left text-[11px]">
-                    <thead>
-                      <tr className="border-b border-[#23262c] text-[10px] font-mono uppercase tracking-wider text-zinc-500">
-                        <th className="py-1.5 pr-3 font-medium whitespace-nowrap">Perfil</th>
-                        <th className="py-1.5 pr-3 font-medium whitespace-nowrap">Designação</th>
-                        <th className="py-1.5 font-medium">Permissões</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {roles.map((role) => (
-                        <tr
-                          key={role.id}
-                          className="border-b border-[#1b1e24] last:border-b-0 align-top"
-                        >
-                          <td className="py-2 pr-3 font-mono text-zinc-100 whitespace-nowrap">
-                            {role.id}
-                          </td>
-                          <td className="py-2 pr-3 text-zinc-400 whitespace-nowrap">
-                            {role.label}
-                          </td>
-                          <td className="py-2 font-mono text-zinc-300 leading-relaxed break-words">
-                            {role.permissions.join(' · ')}
-                          </td>
+                {!hasPermission('access:read') ? (
+                  <p className="text-[11px] text-zinc-500">
+                    Leitura da matriz completa requer permissão{' '}
+                    <span className="font-mono text-zinc-400">access:read</span>.
+                  </p>
+                ) : roles.length > 0 ? (
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[420px] border-collapse text-left text-[11px]">
+                      <thead>
+                        <tr className="border-b border-[#23262c] text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                          <th className="py-1.5 pr-3 font-medium whitespace-nowrap">Perfil</th>
+                          <th className="py-1.5 pr-3 font-medium whitespace-nowrap">Designação</th>
+                          <th className="py-1.5 font-medium">Permissões</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : !loading && !activeError ? (
-                <p className="text-[11px] text-zinc-500 font-mono">Sem dados devolvidos pela API.</p>
-              ) : null}
-            </section>
+                      </thead>
+                      <tbody>
+                        {roles.map((role) => (
+                          <tr
+                            key={role.id}
+                            className="border-b border-[#1b1e24] last:border-b-0 align-top"
+                          >
+                            <td className="py-2 pr-3 font-mono text-zinc-100 whitespace-nowrap">
+                              {role.id}
+                            </td>
+                            <td className="py-2 pr-3 text-zinc-400 whitespace-nowrap">
+                              {role.label}
+                            </td>
+                            <td className="py-2 font-mono text-zinc-300 leading-relaxed break-words">
+                              {role.permissions.join(' · ')}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : !loading && !activeError ? (
+                  <p className="text-[11px] text-zinc-500 font-mono">Sem dados devolvidos pela API.</p>
+                ) : null}
+              </section>
+            )}
           </>
         ) : (
           <section aria-label="Estado Tear-Line e ABAC/MAC" className="space-y-3 text-[11px]">

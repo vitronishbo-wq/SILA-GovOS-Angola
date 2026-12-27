@@ -11,7 +11,25 @@ import {
 } from 'lucide-react';
 import { apiClient } from '../api/client';
 import { useAccessControl } from './AccessControl';
-import type { CommandItem, WindowType } from '../types/sinse';
+import type { CommandItem, Permission, WindowType } from '../types/sinse';
+
+const ISOLATED_COMMAND_IDS = new Set(['open-access-tearline']);
+
+/**
+ * Exclude isolated-domain commands from the operational command palette.
+ * Backend authorization remains authoritative.
+ */
+export function filterOperationalCommands(commands: CommandItem[]): CommandItem[] {
+  return commands.filter((cmd) => !ISOLATED_COMMAND_IDS.has(cmd.id));
+}
+
+export function canExecuteDirectSearch(
+  authenticated: boolean,
+  hasPermission: (permission: Permission) => boolean,
+  query: string,
+): boolean {
+  return Boolean(authenticated && hasPermission('search:execute') && query.trim().length > 0);
+}
 
 interface CommandSearchProps {
   open: boolean;
@@ -57,43 +75,54 @@ export function CommandSearch({
   onOpenWindow,
   onOpenAuth,
 }: CommandSearchProps) {
-  const { authenticated } = useAccessControl();
+  const { authenticated, hasPermission } = useAccessControl();
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [serverCommands, setServerCommands] = useState<CommandItem[]>([]);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!open) return;
+    let cancelled = false;
     setQuery('');
     setSelectedIndex(0);
+    setCatalogError(null);
     const timer = window.setTimeout(() => inputRef.current?.focus(), 20);
 
     if (authenticated) {
       apiClient
         .getCommands()
-        .then((data) => setServerCommands(data.commands))
-        .catch(() => setServerCommands([]));
+        .then((data) => {
+          if (cancelled) return;
+          setServerCommands(filterOperationalCommands(data.commands));
+          setCatalogError(null);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setServerCommands([]);
+          setCatalogError('Catálogo de comandos indisponível no servidor.');
+        });
     } else {
       setServerCommands([]);
+      setCatalogError(null);
     }
 
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [open, authenticated]);
 
   const allCommands = useMemo<DisplayCommand[]>(() => {
-    const items: DisplayCommand[] = serverCommands.map((cmd) => ({
+    const items: DisplayCommand[] = filterOperationalCommands(serverCommands).map((cmd) => ({
       id: cmd.id,
       label: cmd.label,
       category: cmd.category,
       shortcut: cmd.shortcut,
       icon: getWindowIcon(cmd.windowType),
       run: () => {
-        if (cmd.id === 'open-access-tearline') {
-          onOpenWindow(cmd.windowType, { initialTab: 'tear-line' });
-        } else {
-          onOpenWindow(cmd.windowType);
-        }
+        onOpenWindow(cmd.windowType);
         onClose();
       },
     }));
@@ -104,7 +133,6 @@ export function CommandSearch({
           id: 'public-status',
           label: 'Estado do Sistema',
           category: 'Sistema',
-          shortcut: 'S',
           icon: Activity,
           run: () => {
             onOpenWindow('status');
@@ -133,8 +161,8 @@ export function CommandSearch({
         )
       : items;
 
-    // Direct action: launch independent SearchWindow with typed query
-    if (authenticated && q.length > 0) {
+    // Direct action: launch independent SearchWindow with typed query only when authorized
+    if (canExecuteDirectSearch(authenticated, hasPermission, query)) {
       filtered.push({
         id: 'exec-search-query',
         label: `Pesquisar "${query.trim()}" em nova janela`,
@@ -142,6 +170,7 @@ export function CommandSearch({
         shortcut: '↵',
         icon: Search,
         run: () => {
+          if (!canExecuteDirectSearch(authenticated, hasPermission, query)) return;
           onOpenWindow('search', { initialQuery: query.trim() });
           onClose();
         },
@@ -149,7 +178,7 @@ export function CommandSearch({
     }
 
     return filtered;
-  }, [serverCommands, authenticated, query, onOpenWindow, onOpenAuth, onClose]);
+  }, [serverCommands, authenticated, hasPermission, query, onOpenWindow, onOpenAuth, onClose]);
 
   useEffect(() => {
     if (selectedIndex >= allCommands.length) {
@@ -223,9 +252,20 @@ export function CommandSearch({
         </div>
 
         <div className="max-h-72 overflow-y-auto sinse-scroll py-1">
+          {catalogError && (
+            <div
+              role="status"
+              className="px-4 py-2 text-[11px] font-mono text-amber-300 border-b border-[#23262c]"
+            >
+              {catalogError}
+            </div>
+          )}
+
           {allCommands.length === 0 ? (
             <div className="px-4 py-6 text-center text-xs text-zinc-500">
-              Nenhum comando autorizado corresponde à pesquisa.
+              {catalogError
+                ? 'Sem comandos disponíveis enquanto o catálogo está inacessível.'
+                : 'Nenhum comando autorizado corresponde à pesquisa.'}
             </div>
           ) : (
             allCommands.map((cmd, idx) => {

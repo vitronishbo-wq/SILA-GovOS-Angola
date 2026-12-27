@@ -37,7 +37,7 @@ function useIsMobile(): boolean {
 
 const SIDEBAR_STORAGE_KEY = 'sinse.ui.sidebarCollapsed';
 
-const WINDOW_DEFAULTS: Record<
+export const WINDOW_DEFAULTS: Record<
   WindowType,
   { title: string; width: number; height: number; permission?: Permission; singleton?: boolean }
 > = {
@@ -49,6 +49,23 @@ const WINDOW_DEFAULTS: Record<
   connectors: { title: 'Conectores & Triagem', width: 780, height: 560, permission: 'search:execute' },
   workspace: { title: 'Dossiers, Grafo & Linha Temporal', width: 900, height: 580, permission: 'search:execute' },
 };
+
+/**
+ * Pure UX/state-hygiene filter for open operational windows.
+ * Client-side pruning never replaces authoritative server-side authorization.
+ */
+export function pruneUnauthorizedWindows(
+  openWindows: OperationalWindow[],
+  authenticated: boolean,
+  hasPermission: (permission: Permission) => boolean,
+): OperationalWindow[] {
+  return openWindows.filter((win) => {
+    const required = WINDOW_DEFAULTS[win.type].permission;
+    if (!required) return true;
+    if (!authenticated) return false;
+    return hasPermission(required);
+  });
+}
 
 function AppShellInner() {
   const { authenticated, user, hasPermission } = useAccessControl();
@@ -84,15 +101,23 @@ function AppShellInner() {
     }
   }, [sidebarCollapsed]);
 
-  // Clear privileged windows and admin mode immediately on logout or role downgrade
+  // Clear privileged windows and admin mode immediately on logout, session change, or permission reduction.
+  // Client-side pruning is UX/state hygiene only; backend authorization remains authoritative.
   useEffect(() => {
     if (!authenticated || user?.role !== 'administrator') {
       setPreferAdmin(false);
     }
-    if (!authenticated) {
-      setWindows((prev) => prev.filter((w) => w.type === 'status'));
+    setWindows((prev) => {
+      const next = pruneUnauthorizedWindows(prev, authenticated, hasPermission);
+      return next.length === prev.length ? prev : next;
+    });
+  }, [authenticated, user?.id, user?.role, user?.permissions, hasPermission]);
+
+  useEffect(() => {
+    if (activeWindowId && !windows.some((w) => w.id === activeWindowId)) {
+      setActiveWindowId(null);
     }
-  }, [authenticated, user?.role]);
+  }, [activeWindowId, windows]);
 
   const bringToFront = useCallback((id: string) => {
     zCounterRef.current += 1;
@@ -129,6 +154,11 @@ function AppShellInner() {
           ? ` #${spawnCounterRef.current}`
           : '';
 
+      const safePayload =
+        type === 'access' && payload?.initialTab === 'tear-line'
+          ? { ...payload, initialTab: 'session' as const }
+          : payload;
+
       const newWindow: OperationalWindow = {
         id: `${type}-${Date.now()}-${spawnCounterRef.current}`,
         type,
@@ -140,7 +170,7 @@ function AppShellInner() {
         zIndex: zCounterRef.current,
         minimized: false,
         maximized: false,
-        payload,
+        payload: safePayload,
       };
 
       setWindows((prev) => [...prev, newWindow]);

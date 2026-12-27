@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Lock, RefreshCw } from 'lucide-react';
 import { ApiError } from '../api/client';
 import { auditService } from '../services/auditService';
@@ -6,42 +6,75 @@ import { useAccessControl } from './AccessControl';
 import type { AuditEvent } from '../types/sinse';
 
 type OutcomeFilter = 'ALL' | 'ALLOWED' | 'DENIED' | 'INFO';
+export type AuditScope = 'operational' | 'admin';
 
-export function AuditServiceView() {
-  const { authenticated, hasPermission } = useAccessControl();
+/**
+ * Pure presentation filter for operational audit view.
+ * NOTE: GET /api/audit currently has no server-side actor filter; UI filtering is NEVER a security boundary.
+ */
+export function scopeAuditEvents(
+  events: AuditEvent[],
+  scope: AuditScope,
+  actorIdentifier?: string | null,
+): AuditEvent[] {
+  if (scope === 'admin') return events;
+  const actor = actorIdentifier?.trim();
+  if (!actor) return [];
+  return events.filter((ev) => ev.actor.trim() === actor);
+}
+
+export function AuditServiceView({
+  scope = 'admin',
+}: {
+  scope?: AuditScope;
+} = {}) {
+  const { authenticated, user, hasPermission } = useAccessControl();
   const [events, setEvents] = useState<AuditEvent[]>([]);
   const [filter, setFilter] = useState<OutcomeFilter>('ALL');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const requestSeqRef = useRef(0);
 
   const loadEvents = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
     if (!authenticated || !hasPermission('audit:read')) {
       setEvents([]);
       setError(null);
+      setLoading(false);
       return;
     }
     setLoading(true);
     setError(null);
     try {
       const data = await auditService.fetchEvents(100);
+      if (seq !== requestSeqRef.current) return;
       setEvents(data.events);
     } catch (err) {
+      if (seq !== requestSeqRef.current) return;
       // Fail-closed: never retain stale logs as current on refresh error / 401 / 403 / 503
       setEvents([]);
       setError(err instanceof ApiError ? err.message : 'Erro ao consultar auditoria.');
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [authenticated, hasPermission]);
 
   useEffect(() => {
+    requestSeqRef.current += 1;
     if (!authenticated || !hasPermission('audit:read')) {
       setEvents([]);
       setError(null);
+      setLoading(false);
       return;
     }
+    setEvents([]);
     void loadEvents();
-  }, [authenticated, hasPermission, loadEvents]);
+    return () => {
+      requestSeqRef.current += 1;
+    };
+  }, [authenticated, user?.identifier, scope, hasPermission, loadEvents]);
 
   if (!authenticated || !hasPermission('audit:read')) {
     return (
@@ -52,30 +85,40 @@ export function AuditServiceView() {
     );
   }
 
-  const visibleEvents = filter === 'ALL' ? events : events.filter((e) => e.outcome === filter);
+  const scopedEvents = scopeAuditEvents(events, scope, user?.identifier);
+  const visibleEvents =
+    filter === 'ALL' ? scopedEvents : scopedEvents.filter((e) => e.outcome === filter);
 
   return (
-    <div className="h-full flex flex-col text-xs text-zinc-200">
+    <div className="h-full flex flex-col text-xs text-zinc-200" data-audit-scope={scope}>
       <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-[#23262c] shrink-0">
-        <div className="flex items-center gap-1">
-          {(['ALL', 'ALLOWED', 'DENIED', 'INFO'] as const).map((key) => {
-            const label =
-              key === 'ALL' ? 'Todos' : key === 'ALLOWED' ? 'Permitidos' : key === 'DENIED' ? 'Negados' : 'Info';
-            return (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setFilter(key)}
-                className={`px-2 py-1 text-[11px] rounded transition-colors cursor-pointer whitespace-nowrap ${
-                  filter === key
-                    ? 'bg-zinc-800 text-zinc-100'
-                    : 'text-zinc-500 hover:text-zinc-300 hover:bg-zinc-800/40'
-                }`}
-              >
-                {label}
-              </button>
-            );
-          })}
+        <div className="flex items-center gap-2 min-w-0 flex-wrap">
+          <span className="font-mono text-[10px] text-zinc-400 whitespace-nowrap">
+            {scope === 'operational'
+              ? 'Escopo operacional · minha actividade'
+              : 'Escopo administrativo · trilha global'}
+          </span>
+          <span className="text-zinc-700" aria-hidden="true">·</span>
+          <div className="flex items-center gap-1">
+            {(['ALL', 'ALLOWED', 'DENIED', 'INFO'] as const).map((key) => {
+              const label =
+                key === 'ALL' ? 'Todos' : key === 'ALLOWED' ? 'Permitidos' : key === 'DENIED' ? 'Negados' : 'Info';
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setFilter(key)}
+                  className={`px-2 py-1 text-[11px] rounded transition-colors cursor-pointer whitespace-nowrap ${
+                    filter === key
+                      ? 'bg-zinc-800 text-zinc-100'
+                      : 'text-zinc-500 hover:text-zinc-300 hover:bg-zinc-800/40'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <button
@@ -88,6 +131,12 @@ export function AuditServiceView() {
           <span>Actualizar</span>
         </button>
       </div>
+
+      {scope === 'operational' && (
+        <div className="px-3 py-1.5 text-[10px] font-mono text-zinc-500 border-b border-[#23262c] bg-[#111215]">
+          Filtro de vista por actor (GET /api/audit sem filtragem por actor no servidor; autorização mantida pelo backend).
+        </div>
+      )}
 
       {error && (
         <div className="px-3 py-2 text-[11px] text-red-400 border-b border-[#23262c]">{error}</div>
