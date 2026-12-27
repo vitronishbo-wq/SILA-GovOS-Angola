@@ -424,7 +424,7 @@ class MediaPdfFoundationTests(unittest.TestCase):
         self.assertEqual(res_missing.extraction_status, ExtractionStatus.NOT_CONFIGURED)
         self.assertEqual(res_missing.error_code, "GS_NOT_INSTALLED")
 
-        extractor = GhostscriptPdfTextExtractor(timeout_seconds=0.2)
+        extractor = GhostscriptPdfTextExtractor(gs_bin="/usr/bin/gs", timeout_seconds=0.2)
         with mock.patch.object(extractor, "_detect_version", return_value="9.55.0"):
             with mock.patch(
                 "backend.app.media.infrastructure.adapters.gs_pdf_extractor.subprocess.run",
@@ -798,6 +798,9 @@ class MediaPdfFoundationTests(unittest.TestCase):
                 expected_sha256=hashlib.sha256(b"").hexdigest(),
             )
         self.assertEqual(ctx_empty.exception.code, "EMPTY_PDF")
+
+        if not shutil.which("gs"):
+            self.skipTest("Ghostscript (gs) not installed in this environment")
 
         # Valid %PDF- header with corrupted/truncated body -> controlled FAILED result (no crash)
         corrupted = b"%PDF-1.4\n1 0 obj\n<< /Broken /Stream\nendobj\nTRUNCATED"
