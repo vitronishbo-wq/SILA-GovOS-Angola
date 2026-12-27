@@ -2,13 +2,18 @@ import crypto from 'node:crypto';
 import express from 'express';
 import path from 'path';
 import {
+  AUDIT_ACTOR_OVERRIDE_PARAMS_LOWER,
+  AUDIT_GLOBAL_PERMISSION,
   AUDIT_LOG_FAILED_CODE,
   AuditLogFailedError,
   COMMAND_CATALOG,
+  PermissionsProviderError,
+  RBAC_PROVIDER_UNAVAILABLE_CODE,
   ROLES,
   SESSION_COOKIE_NAME,
   SESSION_TTL_MS,
   SecurityStore,
+  SessionInvalidError,
   attachSession,
   clearSessionCookie,
   getClientIp,
@@ -22,6 +27,7 @@ import {
   resolveCanonicalAllowedOrigin,
   setSessionCookie,
   validateNewPassword,
+  type AuditScope,
   type AuthedRequest,
 } from './server/core.js';
 import {
@@ -181,15 +187,38 @@ export function createApp(
       });
       return;
     }
+    let effective;
+    try {
+      effective = store.resolveEffectivePermissions(session);
+    } catch (err) {
+      if (err instanceof SessionInvalidError) {
+        store.invalidateSessionRecord(session);
+        clearSessionCookie(req, res);
+        res.json({
+          authenticated: false,
+          bootstrapRequired: store.isBootstrapRequired(),
+        });
+        return;
+      }
+      if (err instanceof PermissionsProviderError) {
+        res.status(503).json({
+          error: err.message,
+          code: RBAC_PROVIDER_UNAVAILABLE_CODE,
+        });
+        return;
+      }
+      throw err;
+    }
     res.json({
       authenticated: true,
       bootstrapRequired: false,
       user: {
         id: session.userId,
         identifier: session.identifier,
-        role: session.role,
-        roleLabel: ROLES[session.role].label,
-        permissions: session.permissions,
+        role: effective.role,
+        roleLabel: effective.roleLabel,
+        permissions: effective.permissions,
+        permissionVersion: effective.permissionVersion,
       },
       session: {
         id: session.id,
@@ -258,15 +287,30 @@ export function createApp(
     }
 
     const { rawToken, session } = store.createSession(result.user, ip);
+    let effective;
+    try {
+      effective = store.resolveEffectivePermissions(session);
+    } catch (err) {
+      store.invalidateSessionRecord(session);
+      if (err instanceof PermissionsProviderError) {
+        res.status(503).json({
+          error: err.message,
+          code: RBAC_PROVIDER_UNAVAILABLE_CODE,
+        });
+        return;
+      }
+      throw err;
+    }
     setSessionCookie(req, res, rawToken, Math.floor(SESSION_TTL_MS / 1000));
     res.status(201).json({
       authenticated: true,
       user: {
         id: result.user.id,
         identifier: result.user.identifier,
-        role: result.user.role,
-        roleLabel: ROLES[result.user.role].label,
-        permissions: session.permissions,
+        role: effective.role,
+        roleLabel: effective.roleLabel,
+        permissions: effective.permissions,
+        permissionVersion: effective.permissionVersion,
       },
       session: {
         id: session.id,
@@ -311,15 +355,30 @@ export function createApp(
     }
 
     const { rawToken, session } = store.createSession(result.user, ip);
+    let effective;
+    try {
+      effective = store.resolveEffectivePermissions(session);
+    } catch (err) {
+      store.invalidateSessionRecord(session);
+      if (err instanceof PermissionsProviderError) {
+        res.status(503).json({
+          error: err.message,
+          code: RBAC_PROVIDER_UNAVAILABLE_CODE,
+        });
+        return;
+      }
+      throw err;
+    }
     setSessionCookie(req, res, rawToken, Math.floor(SESSION_TTL_MS / 1000));
     res.json({
       authenticated: true,
       user: {
         id: result.user.id,
         identifier: result.user.identifier,
-        role: result.user.role,
-        roleLabel: ROLES[result.user.role].label,
-        permissions: session.permissions,
+        role: effective.role,
+        roleLabel: effective.roleLabel,
+        permissions: effective.permissions,
+        permissionVersion: effective.permissionVersion,
       },
       session: {
         id: session.id,
@@ -357,20 +416,34 @@ export function createApp(
       authenticated: Boolean(req.sinseSession),
       bootstrapRequired: store.isBootstrapRequired(),
     };
-    if (req.sinseSession && req.sinseSession.permissions.includes('system:read')) {
-      res.json({
-        ...base,
-        activeSessions: store.activeSessionCount(),
-        registeredAccounts: store.registeredUserCount(),
-      });
-      return;
+    if (req.sinseSession) {
+      try {
+        const effective = store.resolveEffectivePermissions(req.sinseSession);
+        if (effective.permissions.includes('system:read')) {
+          res.json({
+            ...base,
+            activeSessions: store.activeSessionCount(),
+            registeredAccounts: store.registeredUserCount(),
+          });
+          return;
+        }
+      } catch (err) {
+        if (err instanceof SessionInvalidError) {
+          store.invalidateSessionRecord(req.sinseSession);
+          res.json({ ...base, authenticated: false });
+          return;
+        }
+        // Fail closed on provider error: omit privileged status fields
+        res.json(base);
+        return;
+      }
     }
     res.json(base);
   });
 
   // 8. Authorized commands catalog
   app.get('/api/commands', requireAuth(store), (req: AuthedRequest, res) => {
-    const perms = new Set(req.sinseSession!.permissions);
+    const perms = new Set(req.effectivePermissions ?? []);
     const commands = COMMAND_CATALOG.filter((cmd) => perms.has(cmd.requiredPermission));
     res.json({ commands });
   });
@@ -506,21 +579,126 @@ export function createApp(
     });
   });
 
-  // 10. Audit events endpoint (restricted by RBAC)
+  // 10. Audit events endpoint (read-only, server-enforced scope & explicit global permission)
   app.get('/api/audit', requirePermission(store, 'audit:read'), (req: AuthedRequest, res) => {
-    const limitParam = Number(req.query.limit ?? 100);
-    const limit = Number.isFinite(limitParam) ? limitParam : 100;
-    const events = store.listAuditEvents(limit);
+    const session = req.sinseSession!;
+    const ip = getClientIp(req);
+    const rawScope = req.query.scope;
+    let scope: AuditScope = 'operational';
+    if (rawScope !== undefined) {
+      if (Array.isArray(rawScope) || typeof rawScope !== 'string') {
+        res.status(400).json({ error: 'Escopo de auditoria inválido.', code: 'INVALID_AUDIT_SCOPE' });
+        return;
+      }
+      const norm = rawScope.trim().toLowerCase();
+      if (norm === 'operational' || norm === 'admin') {
+        scope = norm;
+      } else {
+        res.status(400).json({ error: 'Escopo de auditoria inválido.', code: 'INVALID_AUDIT_SCOPE' });
+        return;
+      }
+    }
+
+    const hasActorParam = Object.keys(req.query).some((key) =>
+      AUDIT_ACTOR_OVERRIDE_PARAMS_LOWER.has(key.toLowerCase()),
+    );
+    if (scope === 'operational' && hasActorParam) {
+      store.recordAuditFailClosed({
+        event: 'ACCESS_DENIED',
+        actor: session.identifier,
+        outcome: 'DENIED',
+        ip,
+        detail: 'Tentativa bloqueada de especificar actor no âmbito operacional de auditoria.',
+      });
+      res.status(403).json({
+        error: 'Não é permitido consultar eventos de outro actor no âmbito operacional.',
+        code: 'AUDIT_SCOPE_FORBIDDEN',
+      });
+      return;
+    }
+
+    // Never assume role === 'administrator' implies global audit access: require explicit live permission
+    const effectivePermissions = req.effectivePermissions ?? [];
+    if (scope === 'admin' && !effectivePermissions.includes(AUDIT_GLOBAL_PERMISSION)) {
+      store.recordAuditFailClosed({
+        event: 'ACCESS_DENIED',
+        actor: session.identifier,
+        outcome: 'DENIED',
+        ip,
+        detail: 'Permissão explícita audit:read:global ausente para leitura global de auditoria.',
+      });
+      res.status(403).json({
+        error: 'Permissão insuficiente para leitura global de auditoria.',
+        code: 'AUDIT_GLOBAL_SCOPE_FORBIDDEN',
+      });
+      return;
+    }
+
+    let adminActorFilter: string | undefined;
+    if (scope === 'admin' && req.query.actor !== undefined) {
+      if (Array.isArray(req.query.actor) || typeof req.query.actor !== 'string') {
+        res.status(400).json({ error: 'Parâmetro actor inválido.', code: 'INVALID_AUDIT_ACTOR' });
+        return;
+      }
+      const trimmed = req.query.actor.trim().toLowerCase();
+      if (trimmed) {
+        adminActorFilter = trimmed;
+      }
+    }
+
+    const rawOffset = req.query.offset;
+    let offset = 0;
+    if (rawOffset !== undefined) {
+      if (Array.isArray(rawOffset) || typeof rawOffset !== 'string') {
+        res.status(400).json({ error: 'Parâmetro offset inválido.', code: 'INVALID_AUDIT_OFFSET' });
+        return;
+      }
+      const parsedOffset = Number(rawOffset);
+      if (!Number.isFinite(parsedOffset) || parsedOffset < 0) {
+        res.status(400).json({ error: 'Parâmetro offset inválido.', code: 'INVALID_AUDIT_OFFSET' });
+        return;
+      }
+      offset = Math.floor(parsedOffset);
+    }
+
+    const rawLimit = req.query.limit;
+    let limit = 100;
+    if (rawLimit !== undefined) {
+      if (Array.isArray(rawLimit) || typeof rawLimit !== 'string' || rawLimit.trim() === '') {
+        res.status(400).json({ error: 'Parâmetro limit inválido.', code: 'INVALID_AUDIT_LIMIT' });
+        return;
+      }
+      const parsedLimit = Number(rawLimit);
+      if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 200) {
+        res.status(400).json({ error: 'Parâmetro limit inválido (1–200).', code: 'INVALID_AUDIT_LIMIT' });
+        return;
+      }
+      limit = parsedLimit;
+    }
+
+    const actorFilter = scope === 'operational' ? session.identifier : adminActorFilter;
+    const result = store.queryAuditEvents({
+      limit,
+      offset,
+      actor: actorFilter,
+    });
+    const hasMore = result.offset + result.events.length < result.total;
+
+    // Record a single non-recursive audit event after reading the snapshot
     store.recordAuditFailClosed({
       event: 'AUDIT_VIEWED',
-      actor: req.sinseSession!.identifier,
+      actor: session.identifier,
       outcome: 'ALLOWED',
-      ip: getClientIp(req),
-      detail: `Consulta de auditoria (${events.length} eventos devolvidos).`,
+      ip,
+      detail: `Consulta de auditoria (scope=${scope}, ${result.events.length}/${result.total} eventos devolvidos).`,
     });
     res.json({
-      events,
-      total: events.length,
+      events: result.events,
+      total: result.total,
+      hasMore,
+      scope,
+      limit: result.limit,
+      offset: result.offset,
     });
   });
 
@@ -893,6 +1071,13 @@ export function createApp(
       res.status(503).json({
         error: err.message,
         code: AUDIT_LOG_FAILED_CODE,
+      });
+      return;
+    }
+    if (err instanceof PermissionsProviderError) {
+      res.status(503).json({
+        error: err.message,
+        code: RBAC_PROVIDER_UNAVAILABLE_CODE,
       });
       return;
     }

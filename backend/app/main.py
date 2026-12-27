@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import os
+import re
 import secrets
 import time
 from contextlib import asynccontextmanager
@@ -10,7 +12,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session, sessionmaker
 from urllib.parse import urlparse
 
@@ -942,22 +944,142 @@ def get_document(
     }
 
 
+_AUDIT_GLOBAL_PERMISSION = "audit:read:global"
+_AUDIT_ACTOR_OVERRIDE_PARAMS = ("actor", "actor_id", "actorId", "user", "user_id", "userId", "identifier")
+_AUDIT_ACTOR_OVERRIDE_PARAMS_LOWER = frozenset(p.lower() for p in _AUDIT_ACTOR_OVERRIDE_PARAMS)
+_AUDIT_SENSITIVE_KEY_RE = re.compile(
+    r"^(?:password|passwd|senha|secret|secret_ref|token|access[_-]?token|refresh[_-]?token|authorization|cookie|set-cookie|api[_-]?key|credential|sinse_session)$",
+    re.IGNORECASE,
+)
+_AUDIT_QUOTED_KV_RE = re.compile(
+    r"""(["'])(password|passwd|senha|secret|secret_ref|token|access[_-]?token|refresh[_-]?token|authorization|cookie|set-cookie|api[_-]?key|credential|sinse_session)\1(\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"'\}\]]+)""",
+    re.IGNORECASE,
+)
+_AUDIT_KV_SECRET_RE = re.compile(
+    r"\b(password|passwd|senha|secret|secret_ref|token|access[_-]?token|refresh[_-]?token|authorization|cookie|set-cookie|api[_-]?key|credential|sinse_session)(\s*[:=]\s*)((?:Bearer|Basic)\s+[A-Za-z0-9._\-~+/=]+|[^\s,;&\"'}\]]+)",
+    re.IGNORECASE,
+)
+_AUDIT_AUTH_SCHEME_RE = re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9._\-~+/=]+", re.IGNORECASE)
+_AUDIT_KEY_TOKEN_RE = re.compile(r"\b(sk-[A-Za-z0-9_\-]{8,}|ghp_[A-Za-z0-9]{8,}|AIza[0-9A-Za-z_\-]{8,})\b")
+
+
+def _sanitize_audit_text(detail: str) -> str:
+    cleaned = _AUDIT_QUOTED_KV_RE.sub(lambda m: f'{m.group(1)}{m.group(2)}{m.group(1)}{m.group(3)}"[REDACTED]"', detail)
+    cleaned = _AUDIT_KV_SECRET_RE.sub(r"\1\2[REDACTED]", cleaned)
+    cleaned = _AUDIT_AUTH_SCHEME_RE.sub(r"\1 [REDACTED]", cleaned)
+    cleaned = _AUDIT_KEY_TOKEN_RE.sub("[REDACTED]", cleaned)
+    return cleaned
+
+
+def _redact_audit_json_value(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_redact_audit_json_value(item) for item in value]
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            if isinstance(k, str) and _AUDIT_SENSITIVE_KEY_RE.match(k):
+                out[k] = "[REDACTED]"
+            else:
+                out[k] = _redact_audit_json_value(v)
+        return out
+    if isinstance(value, str):
+        return _sanitize_audit_text(value)
+    return value
+
+
+def _sanitize_audit_detail(detail: str) -> str:
+    if not isinstance(detail, str):
+        return ""
+    stripped = detail.strip()
+    if (stripped.startswith("{") and stripped.endswith("}")) or (
+        stripped.startswith("[") and stripped.endswith("]")
+    ):
+        try:
+            parsed = json.loads(stripped)
+            return json.dumps(_redact_audit_json_value(parsed), ensure_ascii=False)
+        except Exception:
+            pass
+    return _sanitize_audit_text(detail)
+
+
 @app.get("/api/audit")
 def list_audit(
     request: Request,
+    scope: str = Query(default="operational"),
     limit: int = Query(default=100, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     ctx=Depends(_require_permission("audit:read")),
     db: Session = Depends(get_db),
 ):
-    _sess, user, _perms = ctx
-    rows = list(db.scalars(select(AuditEvent).order_by(AuditEvent.timestamp.desc()).limit(limit)))
+    _sess, user, perms = ctx
+    if len(request.query_params.getlist("scope")) > 1:
+        raise HTTPException(status_code=400, detail="Escopo de auditoria inválido.")
+    norm_scope = scope.strip().lower()
+    if norm_scope not in {"operational", "admin"}:
+        raise HTTPException(status_code=400, detail="Escopo de auditoria inválido.")
+
+    if norm_scope == "operational" and any(
+        key.lower() in _AUDIT_ACTOR_OVERRIDE_PARAMS_LOWER for key in request.query_params.keys()
+    ):
+        _audit_protected_fail_closed(
+            db,
+            "ACCESS_DENIED",
+            user.identifier,
+            "DENIED",
+            _client_ip(request),
+            "Tentativa bloqueada de especificar actor no âmbito operacional de auditoria.",
+        )
+        raise HTTPException(
+            status_code=403,
+            detail="Não é permitido consultar eventos de outro actor no âmbito operacional.",
+        )
+
+    effective_matrix = build_effective_role_matrix(user.role_id, perms)
+    effective_perms = set(effective_matrix.get(user.role_id, ("", ()))[1])
+    # Never assume role_id == "administrator" grants global audit access
+    if norm_scope == "admin" and _AUDIT_GLOBAL_PERMISSION not in effective_perms:
+        _audit_protected_fail_closed(
+            db,
+            "ACCESS_DENIED",
+            user.identifier,
+            "DENIED",
+            _client_ip(request),
+            "Permissão explícita audit:read:global ausente para leitura global de auditoria.",
+        )
+        raise HTTPException(
+            status_code=403,
+            detail="Permissão insuficiente para leitura global de auditoria.",
+        )
+
+    stmt = select(AuditEvent)
+    count_stmt = select(func.count()).select_from(AuditEvent)
+    if norm_scope == "operational":
+        actor_key = user.identifier.strip().lower()
+        stmt = stmt.where(func.lower(AuditEvent.actor) == actor_key)
+        count_stmt = count_stmt.where(func.lower(AuditEvent.actor) == actor_key)
+    else:
+        actor_params = request.query_params.getlist("actor")
+        if len(actor_params) > 1:
+            raise HTTPException(status_code=400, detail="Parâmetro actor inválido.")
+        if actor_params:
+            actor_filter = actor_params[0].strip().lower()
+            if actor_filter:
+                stmt = stmt.where(func.lower(AuditEvent.actor) == actor_filter)
+                count_stmt = count_stmt.where(func.lower(AuditEvent.actor) == actor_filter)
+
+    # Compute total strictly inside the authorized scope BEFORE offset/limit
+    total = int(db.scalar(count_stmt) or 0)
+    rows = list(db.scalars(stmt.order_by(AuditEvent.timestamp.desc()).offset(offset).limit(limit)))
+    has_more = (offset + len(rows)) < total
+
+    # Record a single non-recursive audit event after snapshot capture
     _audit_protected_fail_closed(
         db,
         "AUDIT_VIEWED",
         user.identifier,
         "ALLOWED",
         _client_ip(request),
-        f"Consulta de auditoria ({len(rows)} eventos).",
+        f"Consulta de auditoria (scope={norm_scope}, {len(rows)}/{total} eventos).",
     )
     return {
         "events": [
@@ -968,11 +1090,15 @@ def list_audit(
                 "actor": ev.actor,
                 "outcome": ev.outcome,
                 "ip": ev.ip_address,
-                "detail": ev.detail,
+                "detail": _sanitize_audit_detail(ev.detail),
             }
             for ev in rows
         ],
-        "total": len(rows),
+        "total": total,
+        "hasMore": has_more,
+        "scope": norm_scope,
+        "limit": limit,
+        "offset": offset,
     }
 
 

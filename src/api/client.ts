@@ -907,9 +907,25 @@ export const apiClient = {
     return validateDocumentDetailResponse(raw);
   },
 
-  getAuditEvents: (limit = 100) => {
-    const params = new URLSearchParams({ limit: String(limit) });
-    return requestJson<{ events: AuditEvent[]; total: number }>(`/api/audit?${params.toString()}`);
+  getAuditEvents: (
+    limit = 100,
+    options?: { scope?: 'operational' | 'admin'; offset?: number },
+  ) => {
+    const scope = options?.scope ?? 'operational';
+    const params = new URLSearchParams({
+      scope,
+      limit: String(limit),
+    });
+    if (options?.offset !== undefined && options.offset > 0) {
+      params.set('offset', String(options.offset));
+    }
+    return requestJson<{
+      events: AuditEvent[];
+      total: number;
+      scope?: 'operational' | 'admin';
+      limit?: number;
+      offset?: number;
+    }>(`/api/audit?${params.toString()}`);
   },
 
   getRoles: () => requestJson<{ roles: RoleDefinition[] }>('/api/access/roles'),

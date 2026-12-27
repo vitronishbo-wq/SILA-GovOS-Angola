@@ -2,8 +2,18 @@ import { apiClient } from '../api/client';
 import type { AuditEvent } from '../types/sinse';
 
 export const auditService = {
-  async fetchEvents(limit = 100): Promise<{ events: AuditEvent[]; total: number }> {
-    return apiClient.getAuditEvents(limit);
+  async fetchEvents(
+    limit = 100,
+    scope: 'operational' | 'admin' = 'operational',
+    offset = 0,
+  ): Promise<{
+    events: AuditEvent[];
+    total: number;
+    scope?: 'operational' | 'admin';
+    limit?: number;
+    offset?: number;
+  }> {
+    return apiClient.getAuditEvents(limit, { scope, offset });
   },
 
   formatTimestamp(iso: string): string {

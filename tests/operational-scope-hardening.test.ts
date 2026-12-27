@@ -121,15 +121,17 @@ test('GAP 3: scopeAuditEvents separates operational actor presentation from glob
   assert.deepEqual(scopeAuditEvents(sample, 'operational', null), []);
   assert.deepEqual(scopeAuditEvents(sample, 'operational', '   '), []);
 
-  // Source guards: explicit scope labels, honest server-limitation notice, fail-closed clearing, disabled refresh
+  // Source guards: fail-closed operational default, explicit global permission gate, server-enforced filtering, fail-closed clearing, disabled refresh
   const src = read('src/components/AuditService.tsx');
-  assert.match(src, /scope\s*=\s*'admin'/);
+  assert.match(src, /scope\s*=\s*'operational'/);
+  assert.match(src, /hasPermission\('audit:read:global'\)/);
   assert.match(src, /Escopo operacional · minha actividade/);
   assert.match(src, /Escopo administrativo · trilha global/);
-  assert.match(src, /GET \/api\/audit sem filtragem por actor no servidor/);
+  assert.match(src, /Filtragem por actor imposta no servidor/);
   assert.match(src, /requestSeqRef/);
   assert.match(src, /disabled=\{loading\}/);
   assert.match(src, /setEvents\(\[\]\)/);
+  assert.match(src, /setTotal\(0\)/);
 
   const wm = read('src/components/WindowManager.tsx');
   assert.match(wm, /<AuditServiceView scope="operational" \/>/);

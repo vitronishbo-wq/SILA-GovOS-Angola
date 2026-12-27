@@ -495,7 +495,7 @@ export function AdminConsoleView({ onExitAdmin }: { onExitAdmin: () => void }) {
         {/* Superfície do módulo seleccionado */}
         <main id="admin-workspace-surface" className="flex-1 min-h-0 min-w-0 overflow-hidden bg-[#0e0f12]">
           {section === 'access-control' && <AccessControlView initialTab="session" />}
-          {section === 'audit' && <AuditServiceView />}
+          {section === 'audit' && <AuditServiceView scope="admin" />}
           {section === 'system-status' && <SystemStatusView />}
           {section === 'authorization-policies' && <AuthorizationPoliciesPanel />}
           {section === 'system-configuration' && <SystemConfigurationPanel />}

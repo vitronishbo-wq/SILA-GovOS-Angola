@@ -67,7 +67,7 @@ test('AdminConsoleView strictly composes existing modules, marks unavailable CRU
   assert.doesNotMatch(src, /localStorage|sessionStorage/);
   assert.match(src, /canAccessAdminConsole\(authenticated, user\?\.role\)/);
   assert.match(src, /<AccessControlView initialTab="session" \/>/);
-  assert.match(src, /<AuditServiceView \/>/);
+  assert.match(src, /<AuditServiceView scope="admin" \/>/);
   assert.match(src, /<SystemStatusView \/>/);
   assert.match(src, /Operator Accounts/);
   assert.match(src, /Session Management/);

@@ -3,6 +3,7 @@ export type Permission =
   | 'search:execute'
   | 'documents:read'
   | 'audit:read'
+  | 'audit:read:global'
   | 'access:read'
   | 'system:read'
   | 'metadata:read'

@@ -6,6 +6,7 @@ export type Permission =
   | 'search:execute'
   | 'documents:read'
   | 'audit:read'
+  | 'audit:read:global'
   | 'access:read'
   | 'system:read'
   | 'metadata:read'
@@ -13,6 +14,95 @@ export type Permission =
   | 'crosslink:execute'
   | 'jobs:read'
   | 'jobs:cancel';
+
+export const CANONICAL_PERMISSIONS: ReadonlySet<Permission> = new Set<Permission>([
+  'shell:access',
+  'search:execute',
+  'documents:read',
+  'audit:read',
+  'audit:read:global',
+  'access:read',
+  'system:read',
+  'metadata:read',
+  'metadata:write',
+  'crosslink:execute',
+  'jobs:read',
+  'jobs:cancel',
+]);
+
+export type AuditScope = 'operational' | 'admin';
+
+export const AUDIT_GLOBAL_PERMISSION: Permission = 'audit:read:global';
+
+export const AUDIT_ACTOR_OVERRIDE_PARAMS = [
+  'actor',
+  'actor_id',
+  'actorId',
+  'user',
+  'user_id',
+  'userId',
+  'identifier',
+] as const;
+
+export const AUDIT_ACTOR_OVERRIDE_PARAMS_LOWER = new Set(
+  AUDIT_ACTOR_OVERRIDE_PARAMS.map((k) => k.toLowerCase()),
+);
+
+const SENSITIVE_AUDIT_KEY_RE =
+  /^(?:password|passwd|senha|secret|secret_ref|token|access[_-]?token|refresh[_-]?token|authorization|cookie|set-cookie|api[_-]?key|credential|sinse_session)$/i;
+
+const AUDIT_TEXT_QUOTED_KV_RE =
+  /(["'])(password|passwd|senha|secret|secret_ref|token|access[_-]?token|refresh[_-]?token|authorization|cookie|set-cookie|api[_-]?key|credential|sinse_session)\1(\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"'\}\]]+)/gi;
+
+const AUDIT_TEXT_PLAIN_KV_RE =
+  /\b(password|passwd|senha|secret|secret_ref|token|access[_-]?token|refresh[_-]?token|authorization|cookie|set-cookie|api[_-]?key|credential|sinse_session)(\s*[:=]\s*)((?:Bearer|Basic)\s+[A-Za-z0-9._\-~+/=]+|[^\s,;&"'\}\]]+)/gi;
+
+const AUDIT_AUTH_SCHEME_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._\-~+/=]+/gi;
+const AUDIT_TOKEN_PREFIX_RE =
+  /\b(sk-[A-Za-z0-9_\-]{8,}|ghp_[A-Za-z0-9]{8,}|AIza[0-9A-Za-z_\-]{8,})\b/g;
+
+function sanitizeAuditText(raw: string): string {
+  return raw
+    .replace(AUDIT_TEXT_QUOTED_KV_RE, (_m, q: string, k: string, sep: string) => `${q}${k}${q}${sep}"[REDACTED]"`)
+    .replace(AUDIT_TEXT_PLAIN_KV_RE, '$1$2[REDACTED]')
+    .replace(AUDIT_AUTH_SCHEME_RE, '$1 [REDACTED]')
+    .replace(AUDIT_TOKEN_PREFIX_RE, '[REDACTED]');
+}
+
+function redactJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => redactJsonValue(item));
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (SENSITIVE_AUDIT_KEY_RE.test(key)) {
+        out[key] = '[REDACTED]';
+      } else {
+        out[key] = redactJsonValue(entry);
+      }
+    }
+    return out;
+  }
+  if (typeof value === 'string') {
+    return sanitizeAuditText(value);
+  }
+  return value;
+}
+
+export function sanitizeAuditDetail(detail: string): string {
+  if (typeof detail !== 'string') return '';
+  const trimmed = detail.trim();
+  if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      return JSON.stringify(redactJsonValue(parsed));
+    } catch {
+      // Fall through to text sanitizer for malformed JSON fragments
+    }
+  }
+  return sanitizeAuditText(detail);
+}
 
 export type RoleId = 'administrator' | 'analyst' | 'auditor';
 
@@ -38,7 +128,7 @@ export interface SessionRecord {
   userId: string;
   identifier: string;
   role: RoleId;
-  permissions: Permission[];
+  permissionVersion: number;
   createdAt: string;
   expiresAt: string;
   ip: string;
@@ -103,6 +193,7 @@ export const ROLES: Record<RoleId, RoleDefinition> = {
       'search:execute',
       'documents:read',
       'audit:read',
+      'audit:read:global',
       'access:read',
       'system:read',
       'metadata:read',
@@ -133,6 +224,7 @@ export const ROLES: Record<RoleId, RoleDefinition> = {
     permissions: [
       'shell:access',
       'audit:read',
+      'audit:read:global',
       'access:read',
       'system:read',
       'metadata:read',
@@ -400,6 +492,38 @@ export class AuditLogFailedError extends Error {
   }
 }
 
+export const RBAC_PROVIDER_UNAVAILABLE_CODE = 'RBAC_PROVIDER_UNAVAILABLE';
+
+export class PermissionsProviderError extends Error {
+  public readonly code = RBAC_PROVIDER_UNAVAILABLE_CODE;
+  public readonly status = 503;
+  constructor(message = 'Serviço de autorização indisponível.') {
+    super(message);
+    this.name = 'PermissionsProviderError';
+  }
+}
+
+export class SessionInvalidError extends Error {
+  public readonly status = 401;
+  constructor(message = 'Sessão inválida ou revogada.') {
+    super(message);
+    this.name = 'SessionInvalidError';
+  }
+}
+
+export type PermissionProvider = (
+  role: RoleId,
+  userId: string,
+  identifier: string,
+) => readonly Permission[];
+
+export interface EffectivePermissions {
+  role: RoleId;
+  roleLabel: string;
+  permissions: Permission[];
+  permissionVersion: number;
+}
+
 interface RateBucket {
   count: number;
   resetAt: number;
@@ -413,6 +537,8 @@ export class SecurityStore {
   private readonly envControlledAdmin: boolean;
   private readonly bootstrapEnabled: boolean;
   private readonly bootstrapToken: string;
+  private permissionProvider?: PermissionProvider;
+  private permissionVersion = 1;
   public readonly startedAt = new Date();
   public readonly apiContractVersion = '1.0.0';
 
@@ -421,6 +547,7 @@ export class SecurityStore {
     adminPassword?: string;
     enableBootstrap?: boolean;
     bootstrapToken?: string;
+    permissionProvider?: PermissionProvider;
   }) {
     const envIdentifier = normalizeIdentifier(
       options?.adminIdentifier ?? process.env.SINSE_ADMIN_IDENTIFIER,
@@ -430,6 +557,7 @@ export class SecurityStore {
       options?.enableBootstrap ??
       String(process.env.SINSE_ENABLE_BOOTSTRAP ?? '').toLowerCase() === 'true';
     this.bootstrapToken = (options?.bootstrapToken ?? process.env.SINSE_BOOTSTRAP_TOKEN ?? '').trim();
+    this.permissionProvider = options?.permissionProvider;
 
     if (envIdentifier && typeof envPassword === 'string' && envPassword.length >= 10) {
       const { hash, salt } = hashPassword(envPassword);
@@ -507,9 +635,49 @@ export class SecurityStore {
     }
   }
 
-  public listAuditEvents(limit = 100): AuditEvent[] {
-    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
-    return this.auditEvents.slice(0, safeLimit);
+  public queryAuditEvents(options?: {
+    limit?: number;
+    offset?: number;
+    actor?: string;
+  }): { events: AuditEvent[]; total: number; limit: number; offset: number } {
+    const rawLimit = Number(options?.limit ?? 100);
+    const safeLimit = Number.isFinite(rawLimit)
+      ? Math.max(1, Math.min(200, Math.floor(rawLimit)))
+      : 100;
+    const rawOffset = Number(options?.offset ?? 0);
+    const safeOffset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
+    const actorFilter =
+      typeof options?.actor === 'string' && options.actor.trim().length > 0
+        ? options.actor.trim().toLowerCase()
+        : null;
+
+    // Filter strictly by actor BEFORE computing total, offset, and limit
+    const filtered = actorFilter
+      ? this.auditEvents.filter((ev) => ev.actor.trim().toLowerCase() === actorFilter)
+      : this.auditEvents;
+
+    const events = filtered.slice(safeOffset, safeOffset + safeLimit).map((ev) => ({
+      ...ev,
+      detail: sanitizeAuditDetail(ev.detail),
+    }));
+
+    return {
+      events,
+      total: filtered.length,
+      limit: safeLimit,
+      offset: safeOffset,
+    };
+  }
+
+  public listAuditEvents(
+    limit = 100,
+    options?: { actor?: string; offset?: number },
+  ): AuditEvent[] {
+    return this.queryAuditEvents({
+      limit,
+      offset: options?.offset ?? 0,
+      actor: options?.actor,
+    }).events;
   }
 
   public checkRateLimit(key: string): { allowed: boolean; retryAfterSeconds: number } {
@@ -665,18 +833,114 @@ export class SecurityStore {
     return { ok: true, user };
   }
 
+  public getPermissionVersion(): number {
+    return this.permissionVersion;
+  }
+
+  public bumpPermissionVersion(): number {
+    this.permissionVersion += 1;
+    return this.permissionVersion;
+  }
+
+  public setPermissionProvider(provider: PermissionProvider | undefined): void {
+    this.permissionProvider = provider;
+    this.permissionVersion += 1;
+  }
+
+  public setUserActive(identifier: string, active: boolean): boolean {
+    const normalized = normalizeIdentifier(identifier);
+    if (!normalized) return false;
+    const user = this.users.get(normalized);
+    if (!user) return false;
+    user.active = active;
+    this.permissionVersion += 1;
+    if (!active) {
+      this.revokeUserSessions(user.id);
+    }
+    return true;
+  }
+
+  public setUserRole(identifier: string, role: RoleId): boolean {
+    const normalized = normalizeIdentifier(identifier);
+    if (!normalized || !Object.prototype.hasOwnProperty.call(ROLES, role)) return false;
+    const user = this.users.get(normalized);
+    if (!user) return false;
+    user.role = role;
+    this.permissionVersion += 1;
+    return true;
+  }
+
+  public revokeUserSessions(userId: string): number {
+    let removed = 0;
+    for (const [tokenHash, session] of this.sessions.entries()) {
+      if (session.userId === userId) {
+        this.sessions.delete(tokenHash);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
+  public invalidateSessionRecord(session: SessionRecord): void {
+    this.sessions.delete(session.tokenHash);
+  }
+
+  public resolveEffectivePermissions(session: SessionRecord): EffectivePermissions {
+    const user = this.users.get(session.identifier);
+    if (!user || !user.active || user.id !== session.userId) {
+      throw new SessionInvalidError('Conta inactiva ou sessão invalidada.');
+    }
+
+    const role = user.role;
+    if (!Object.prototype.hasOwnProperty.call(ROLES, role)) {
+      throw new PermissionsProviderError('Perfil de autorização inválido.');
+    }
+    const roleDef = ROLES[role];
+    if (!roleDef || typeof roleDef !== 'object' || typeof roleDef.label !== 'string') {
+      throw new PermissionsProviderError('Definição de perfil indisponível.');
+    }
+
+    let rawPermissions: unknown;
+    try {
+      rawPermissions = this.permissionProvider
+        ? this.permissionProvider(role, user.id, user.identifier)
+        : roleDef.permissions;
+    } catch (err) {
+      if (err instanceof PermissionsProviderError) throw err;
+      throw new PermissionsProviderError('Falha ao consultar fonte de permissões.');
+    }
+
+    if (!Array.isArray(rawPermissions)) {
+      throw new PermissionsProviderError('Fonte de permissões devolveu formato inválido.');
+    }
+
+    const unique = new Set<Permission>();
+    for (const entry of rawPermissions) {
+      if (typeof entry !== 'string' || !CANONICAL_PERMISSIONS.has(entry as Permission)) {
+        throw new PermissionsProviderError('Fonte de permissões devolveu permissão inválida.');
+      }
+      unique.add(entry as Permission);
+    }
+
+    return {
+      role,
+      roleLabel: roleDef.label,
+      permissions: Array.from(unique),
+      permissionVersion: this.permissionVersion,
+    };
+  }
+
   public createSession(user: UserRecord, ip: string): { rawToken: string; session: SessionRecord } {
     const rawToken = crypto.randomBytes(32).toString('base64url');
     const tokenHash = hashToken(rawToken);
     const now = Date.now();
-    const roleDef = ROLES[user.role];
     const session: SessionRecord = {
       id: crypto.randomUUID(),
       tokenHash,
       userId: user.id,
       identifier: user.identifier,
       role: user.role,
-      permissions: [...roleDef.permissions],
+      permissionVersion: this.permissionVersion,
       createdAt: new Date(now).toISOString(),
       expiresAt: new Date(now + SESSION_TTL_MS).toISOString(),
       ip,
@@ -742,6 +1006,29 @@ export class SecurityStore {
 
 export interface AuthedRequest extends Request {
   sinseSession?: SessionRecord;
+  effectivePermissions?: Permission[];
+  effectiveRole?: RoleId;
+  effectiveRoleLabel?: string;
+  effectivePermissionVersion?: number;
+}
+
+function recordProviderFailureBestEffort(
+  store: SecurityStore,
+  req: AuthedRequest,
+  actor: string,
+  detail: string,
+): void {
+  try {
+    store.recordAudit({
+      event: 'ACCESS_DENIED',
+      actor,
+      outcome: 'DENIED',
+      ip: getClientIp(req),
+      detail,
+    });
+  } catch {
+    // Do not mask 503 RBAC_PROVIDER_UNAVAILABLE if audit logging also fails.
+  }
 }
 
 export function attachSession(store: SecurityStore) {
@@ -754,6 +1041,53 @@ export function attachSession(store: SecurityStore) {
     }
     next();
   };
+}
+
+function resolveRequestPermissionsOrRespond(
+  store: SecurityStore,
+  req: AuthedRequest,
+  res: Response,
+): EffectivePermissions | null {
+  const session = req.sinseSession;
+  if (!session) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return null;
+  }
+  try {
+    const effective = store.resolveEffectivePermissions(session);
+    req.effectivePermissions = effective.permissions;
+    req.effectiveRole = effective.role;
+    req.effectiveRoleLabel = effective.roleLabel;
+    req.effectivePermissionVersion = effective.permissionVersion;
+    return effective;
+  } catch (err) {
+    if (err instanceof SessionInvalidError) {
+      store.invalidateSessionRecord(session);
+      clearSessionCookie(req, res);
+      recordProviderFailureBestEffort(
+        store,
+        req,
+        session.identifier,
+        `Sessão invalidada durante validação de conta em ${req.method} ${req.path}.`,
+      );
+      res.status(401).json({ error: 'Sessão inválida ou revogada.' });
+      return null;
+    }
+    if (err instanceof PermissionsProviderError) {
+      recordProviderFailureBestEffort(
+        store,
+        req,
+        session.identifier,
+        `Falha fail-closed na leitura de permissões para ${req.method} ${req.path}.`,
+      );
+      res.status(503).json({
+        error: err.message,
+        code: RBAC_PROVIDER_UNAVAILABLE_CODE,
+      });
+      return null;
+    }
+    throw err;
+  }
 }
 
 export function requireAuth(store: SecurityStore) {
@@ -769,6 +1103,8 @@ export function requireAuth(store: SecurityStore) {
       res.status(401).json({ error: 'Sessão não autenticada.' });
       return;
     }
+    const effective = resolveRequestPermissionsOrRespond(store, req, res);
+    if (!effective) return;
     next();
   };
 }
@@ -780,8 +1116,10 @@ export function requirePermission(store: SecurityStore, permission: Permission) 
       res.status(401).json({ error: 'Sessão não autenticada.' });
       return;
     }
-    if (!session.permissions.includes(permission)) {
-      store.recordAudit({
+    const effective = resolveRequestPermissionsOrRespond(store, req, res);
+    if (!effective) return;
+    if (!effective.permissions.includes(permission)) {
+      store.recordAuditFailClosed({
         event: 'ACCESS_DENIED',
         actor: session.identifier,
         outcome: 'DENIED',

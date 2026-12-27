@@ -90,6 +90,7 @@ ROLE_MATRIX: dict[str, tuple[str, list[str]]] = {
             "search:execute",
             "documents:read",
             "audit:read",
+            "audit:read:global",
             "access:read",
             "system:read",
             "metadata:read",
@@ -118,6 +119,7 @@ ROLE_MATRIX: dict[str, tuple[str, list[str]]] = {
         [
             "shell:access",
             "audit:read",
+            "audit:read:global",
             "access:read",
             "system:read",
             "metadata:read",
