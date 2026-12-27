@@ -30,6 +30,7 @@ interface TreeNodeItem {
   action: 'window' | 'command';
   windowType?: WindowType;
   shortcut?: string;
+  description?: string;
 }
 
 interface TreeGroup {
@@ -51,6 +52,7 @@ const TREE_GROUPS: TreeGroup[] = [
         action: 'window',
         windowType: 'search',
         shortcut: 'Ctrl+K',
+        description: 'Pesquisa operacional (Ctrl+K)',
       },
       {
         id: 'document',
@@ -89,6 +91,7 @@ const TREE_GROUPS: TreeGroup[] = [
         permission: 'audit:read',
         action: 'window',
         windowType: 'audit',
+        description: 'Consulta operacional de registos',
       },
       {
         id: 'access',
@@ -97,6 +100,7 @@ const TREE_GROUPS: TreeGroup[] = [
         permission: 'access:read',
         action: 'window',
         windowType: 'access',
+        description: 'Sessão própria e permissões',
       },
     ],
   },
@@ -109,7 +113,8 @@ const TREE_GROUPS: TreeGroup[] = [
         label: 'Comandos',
         icon: Command,
         action: 'command',
-        shortcut: 'Ctrl+K',
+        shortcut: 'Ctrl+Shift+K',
+        description: 'Catálogo de comandos (Ctrl+Shift+K)',
       },
       {
         id: 'status',
@@ -117,6 +122,7 @@ const TREE_GROUPS: TreeGroup[] = [
         icon: Activity,
         action: 'window',
         windowType: 'status',
+        description: 'Resumo operacional do sistema',
       },
     ],
   },
@@ -174,7 +180,7 @@ export function CollapsibleSidebar({
                   key={item.id}
                   type="button"
                   onClick={() => handleItemClick(item)}
-                  title={locked ? `${item.label} (requer autorização)` : item.label}
+                  title={locked ? `${item.label} (requer autorização)` : (item.description ?? item.label)}
                   aria-label={item.label}
                   className={`w-8 h-8 flex items-center justify-center rounded transition-colors cursor-pointer ${
                     locked
@@ -216,7 +222,7 @@ export function CollapsibleSidebar({
                             key={item.id}
                             type="button"
                             onClick={() => handleItemClick(item)}
-                            title={locked ? 'Acesso condicionado a autenticação e permissão' : item.label}
+                            title={locked ? 'Acesso condicionado a autenticação e permissão' : (item.description ?? item.label)}
                             className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 text-xs rounded transition-colors cursor-pointer whitespace-nowrap ${
                               locked
                                 ? 'text-zinc-500 hover:text-zinc-300 hover:bg-zinc-800/40'

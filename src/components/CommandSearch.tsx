@@ -190,7 +190,7 @@ export function CommandSearch({
       className="fixed inset-0 z-50 flex items-start justify-center pt-[16vh] px-4 bg-black/45"
       role="dialog"
       aria-modal="true"
-      aria-label="Pesquisa de comandos"
+      aria-label="Catálogo de comandos (Ctrl+Shift+K)"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) {
           onClose();
@@ -205,7 +205,7 @@ export function CommandSearch({
           <span className="font-mono text-[10px] text-zinc-500">
             SINSE · Comandos autorizados
           </span>
-          <span className="font-mono text-[10px] text-zinc-600">Esc</span>
+          <span className="font-mono text-[10px] text-zinc-600">Ctrl+Shift+K · Esc</span>
         </div>
 
         <div className="px-4 py-3 border-b border-[#23262c]">

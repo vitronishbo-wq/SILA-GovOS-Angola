@@ -70,7 +70,7 @@ const MORE_ITEMS: MoreMenuItem[] = [
   {
     id: 'audit',
     label: 'Auditoria',
-    description: 'Registo cronológico de acções',
+    description: 'Consulta operacional de registos',
     icon: ScrollText,
     permission: 'audit:read',
     action: 'window',
@@ -79,7 +79,7 @@ const MORE_ITEMS: MoreMenuItem[] = [
   {
     id: 'access',
     label: 'Controlo de Acesso',
-    description: 'Sessão, funções e permissões',
+    description: 'Sessão própria e permissões',
     icon: ShieldCheck,
     permission: 'access:read',
     action: 'window',
@@ -88,14 +88,14 @@ const MORE_ITEMS: MoreMenuItem[] = [
   {
     id: 'command',
     label: 'Comandos',
-    description: 'Pesquisa rápida de acções',
+    description: 'Catálogo rápido de acções',
     icon: Command,
     action: 'command',
   },
   {
     id: 'status',
     label: 'Estado do Sistema',
-    description: 'Diagnóstico técnico verificável',
+    description: 'Resumo operacional do sistema',
     icon: Activity,
     action: 'window',
     windowType: 'status',

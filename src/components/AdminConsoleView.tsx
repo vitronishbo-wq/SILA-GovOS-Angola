@@ -41,7 +41,7 @@ const ADMIN_MAIN_GROUPS: readonly AdminSkeletonGroup[] = [
   {
     group: '1. Controlo de Acesso',
     rows: [
-      { id: 'access-control', label: 'Access Control', status: 'ACTIVO' },
+      { id: 'access-control', label: 'Access Control', status: 'ACTIVO', note: 'supervisão técnica' },
       {
         id: 'session-management',
         label: 'Session Management',
@@ -53,7 +53,7 @@ const ADMIN_MAIN_GROUPS: readonly AdminSkeletonGroup[] = [
   },
   {
     group: '2. Auditoria',
-    rows: [{ id: 'audit', label: 'Audit', status: 'ACTIVO' }],
+    rows: [{ id: 'audit', label: 'Audit', status: 'ACTIVO', note: 'supervisão / registos' }],
   },
   {
     group: '3. Governação',
@@ -71,7 +71,7 @@ const ADMIN_MAIN_GROUPS: readonly AdminSkeletonGroup[] = [
   },
   {
     group: '4. Estado do Sistema',
-    rows: [{ id: 'system-status', label: 'System Status', status: 'ACTIVO' }],
+    rows: [{ id: 'system-status', label: 'System Status', status: 'ACTIVO', note: 'diagnóstico técnico' }],
   },
 ];
 
@@ -438,10 +438,11 @@ export function AdminConsoleView({ onExitAdmin }: { onExitAdmin: () => void }) {
                             }`}
                           >
                             <span className="block">{row.label}</span>
-                            {row.substatus && (
+                            {(row.substatus || row.note) && (
                               <span className="block font-mono text-[9px] tracking-wide text-zinc-500/90 mt-0.5">
                                 {row.substatus}
-                                {row.note ? ` · ${row.note}` : ''}
+                                {row.substatus && row.note ? ' · ' : ''}
+                                {row.note ?? ''}
                               </span>
                             )}
                           </button>

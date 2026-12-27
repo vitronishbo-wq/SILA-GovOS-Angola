@@ -43,9 +43,9 @@ const WINDOW_DEFAULTS: Record<
 > = {
   search: { title: 'Pesquisa Operacional', width: 520, height: 380, permission: 'search:execute' },
   document: { title: 'Leitura Documental', width: 640, height: 480, permission: 'documents:read' },
-  audit: { title: 'Registo de Auditoria', width: 760, height: 420, permission: 'audit:read', singleton: true },
-  access: { title: 'Controlo de Acesso', width: 620, height: 460, permission: 'access:read', singleton: true },
-  status: { title: 'Estado do Sistema', width: 480, height: 400, singleton: true },
+  audit: { title: 'Auditoria (consulta operacional)', width: 760, height: 420, permission: 'audit:read', singleton: true },
+  access: { title: 'Controlo de Acesso (sessão actual)', width: 620, height: 460, permission: 'access:read', singleton: true },
+  status: { title: 'Estado (resumo operacional)', width: 480, height: 400, singleton: true },
   connectors: { title: 'Conectores & Triagem', width: 780, height: 560, permission: 'search:execute' },
   workspace: { title: 'Dossiers, Grafo & Linha Temporal', width: 900, height: 580, permission: 'search:execute' },
 };
@@ -151,26 +151,36 @@ function AppShellInner() {
 
   // Global keyboard shortcuts
   // Ctrl+Shift+L / Cmd+Shift+L -> reveal AuthOverlay (never authenticates)
-  // Ctrl+K / Cmd+K -> open independent CommandSearch palette
+  // Ctrl+Shift+K / Cmd+Shift+K -> toggle CommandSearch palette (commands)
+  // Ctrl+K / Cmd+K -> open/focus operational Search window (operational mode only)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey;
-      if (mod && event.shiftKey && event.key.toLowerCase() === 'l') {
+      const key = event.key.toLowerCase();
+      if (mod && event.shiftKey && key === 'l') {
         event.preventDefault();
         setCommandOpen(false);
         setAuthOpen(true);
         return;
       }
-      if (mod && !event.shiftKey && event.key.toLowerCase() === 'k') {
+      if (mod && event.shiftKey && key === 'k') {
         event.preventDefault();
         if (!authOpen) {
           setCommandOpen((prev) => !prev);
+        }
+        return;
+      }
+      if (mod && !event.shiftKey && key === 'k') {
+        event.preventDefault();
+        if (!authOpen && workspaceMode !== 'admin') {
+          setCommandOpen(false);
+          openWindow('search');
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [authOpen]);
+  }, [authOpen, workspaceMode, openWindow]);
 
   const closeWindow = useCallback((id: string) => {
     setWindows((prev) => prev.filter((w) => w.id !== id));
