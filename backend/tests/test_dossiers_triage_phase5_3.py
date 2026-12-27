@@ -220,7 +220,7 @@ class Phase53DomainIsolationAndOrmTests(unittest.TestCase):
     def test_models_py_0005_contract_matches_candidate_migration(self) -> None:
         models_src = (ROOT / "backend" / "app" / "models.py").read_text(encoding="utf-8")
         mig_src = (
-            ROOT / "backend" / "alembic" / "versions_candidate" / "0005_dossiers_triage.py"
+            ROOT / "backend" / "alembic" / "versions" / "0006_dossiers_triage.py"
         ).read_text(encoding="utf-8")
 
         expected_tables = [
@@ -234,7 +234,7 @@ class Phase53DomainIsolationAndOrmTests(unittest.TestCase):
             "dossier_required_compartments",
         ]
         # Extract section of models.py dedicated to 0005
-        section = models_src.split("# Candidate schema 0005_dossiers_triage", 1)[1]
+        section = models_src.split("# Promoted schema 0006_dossiers_triage", 1)[1]
         code_only = "\n".join(
             line for line in section.splitlines() if not line.lstrip().startswith("#")
         )

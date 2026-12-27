@@ -538,8 +538,8 @@ kill -TERM $$
         self.assertIn("-lt 160000", content)
         self.assertNotIn("130000", content)
         self.assertLess(
-            content.index('alembic -c "${CANDIDATE_INI}" heads'),
-            content.index('alembic -c "${CANDIDATE_INI}" upgrade 0005_dossiers_triage'),
+            content.index('alembic -c "${PROMOTED_INI}" heads'),
+            content.index('alembic -c "${PROMOTED_INI}" upgrade 0006_dossiers_triage'),
         )
 
     def test_append_only_role_pg16_rejects_nonlocal_and_unix_socket_cli(self) -> None:

@@ -2,7 +2,7 @@
 
 Aligned strictly with:
 - docs/SPEC_0005_DOSSIERS_TRIAGE.md
-- backend/alembic/versions_candidate/0005_dossiers_triage.py
+- backend/alembic/versions/0006_dossiers_triage.py
 - backend/app/dossiers_triage_ports.py
 
 Architecture guarantees:

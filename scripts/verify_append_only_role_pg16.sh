@@ -6,7 +6,7 @@ umask 077
 # em public.audit_events, public.metadata_versions e public.metadata_records.
 #
 # INVARIANTES DE SEGURANÇA (FAIL-CLOSED):
-#   - Não promove nem move migrações de versions_candidate/ para versions/.
+#   - Executa cadeia linear promovida (0001..0004 -> 0005 -> 0006) em versions/.
 #   - Não altera backend/alembic.ini, flags, CI nem qualquer base operacional/Neon.
 #   - TCP loopback obrigatório (127.0.0.0/8 e ::1), ZERO excepções: rejeita sockets Unix,
 #     hostnames (incluindo localhost), redireccionamentos e parâmetros query não suportados.
@@ -19,7 +19,7 @@ umask 077
 #   - Valida pg_roles, pg_auth_members, pg_has_role (memberships indirectas),
 #     pg_class.relowner, PUBLIC (aclexplode), ACLs por tabela e por coluna nas 3 tabelas.
 #   - Aplica 0001..0004 via backend/alembic.ini, verifica head único via alembic heads
-#     e aplica 0005_audit_events_append_only -> 0005_dossiers_triage via ini temporário.
+#     e aplica 0005_audit_events_append_only -> 0006_dossiers_triage via versions/.
 #   - Conecta como a role restrita e prova:
 #       * SELECT e INSERT funcionam nas 3 tabelas (com IF NOT FOUND);
 #       * UPDATE, DELETE e TRUNCATE falham com SQLSTATE 42501 nas 3 tabelas (9/9).
@@ -177,17 +177,17 @@ ADMIN_DB_NAME="$(validate_disposable_db_url "${EPHEMERAL_ADMIN_DATABASE_URL}")"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-CANDIDATE_AUDIT_FILE="${REPO_ROOT}/backend/alembic/versions_candidate/0005_audit_events_append_only.py"
-CANDIDATE_DOSSIERS_FILE="${REPO_ROOT}/backend/alembic/versions_candidate/0005_dossiers_triage.py"
-for cand in "${CANDIDATE_AUDIT_FILE}" "${CANDIDATE_DOSSIERS_FILE}"; do
-  if [[ ! -f "${cand}" ]]; then
-    echo "FAIL: Migração candidata não encontrada: ${cand}" >&2
+PROMOTED_AUDIT_FILE="${REPO_ROOT}/backend/alembic/versions/0005_audit_events_append_only.py"
+PROMOTED_DOSSIERS_FILE="${REPO_ROOT}/backend/alembic/versions/0006_dossiers_triage.py"
+for promoted in "${PROMOTED_AUDIT_FILE}" "${PROMOTED_DOSSIERS_FILE}"; do
+  if [[ ! -f "${promoted}" ]]; then
+    echo "FAIL: Migração promovida não encontrada: ${promoted}" >&2
     exit 1
   fi
 done
-for promoted in "0005_audit_events_append_only.py" "0005_dossiers_triage.py"; do
-  if [[ -f "${REPO_ROOT}/backend/alembic/versions/${promoted}" ]]; then
-    echo "FAIL: ${promoted} não deve estar em backend/alembic/versions/ nesta fase." >&2
+for leftover in "0005_audit_events_append_only.py" "0005_dossiers_triage.py" "0006_dossiers_triage.py"; do
+  if [[ -f "${REPO_ROOT}/backend/alembic/versions_candidate/${leftover}" ]]; then
+    echo "FAIL: ${leftover} não deve permanecer duplicado em backend/alembic/versions_candidate/." >&2
     exit 1
   fi
 done
@@ -566,7 +566,7 @@ if [[ "${PG_VER}" -lt 160000 ]]; then
 fi
 echo "PASS: Base efémera isolada ${DB_TEST} (server_version_num=${PG_VER}, >= 160000)"
 
-# 2. Upgrade 0001..0004, pré-check alembic heads e 0005_audit_events_append_only -> 0005_dossiers_triage
+# 2. Upgrade 0001..0004, pré-check alembic heads e 0005_audit_events_append_only -> 0006_dossiers_triage
 ALEMBIC_ENV_ARGS=()
 build_tls_env_args "${ADMIN_PGPASS_FILE}"
 ALEMBIC_ENV_ARGS=("${TLS_ENV_ARGS[@]}" "DATABASE_URL=${TEST_SA}")
@@ -575,12 +575,12 @@ ALEMBIC_ENV_ARGS=("${TLS_ENV_ARGS[@]}" "DATABASE_URL=${TEST_SA}")
   cd "${REPO_ROOT}/backend"
   env "${ALEMBIC_ENV_ARGS[@]}" alembic -c alembic.ini upgrade 0004_abac_clearance
 )
-CANDIDATE_INI="${TMP_DIR}/alembic_0005.ini"
-cat > "${CANDIDATE_INI}" <<EOF
+PROMOTED_INI="${TMP_DIR}/alembic_promoted.ini"
+cat > "${PROMOTED_INI}" <<EOF
 [alembic]
 script_location = ${REPO_ROOT}/backend/alembic
 version_path_separator = os
-version_locations = ${REPO_ROOT}/backend/alembic/versions:${REPO_ROOT}/backend/alembic/versions_candidate
+version_locations = ${REPO_ROOT}/backend/alembic/versions
 prepend_sys_path = ${REPO_ROOT}/backend
 sqlalchemy.url =
 
@@ -618,21 +618,21 @@ format = %(levelname)-5.5s [%(name)s] %(message)s
 datefmt = %H:%M:%S
 EOF
 
-HEADS_OUT="$(env "${ALEMBIC_ENV_ARGS[@]}" alembic -c "${CANDIDATE_INI}" heads | awk 'NF {print $1}')"
-if [[ "${HEADS_OUT}" != "0005_dossiers_triage" ]]; then
-  echo "FAIL: Grafo Alembic candidato não possui head único '0005_dossiers_triage' (obtido: '${HEADS_OUT}')" >&2
+HEADS_OUT="$(env "${ALEMBIC_ENV_ARGS[@]}" alembic -c "${PROMOTED_INI}" heads | awk 'NF {print $1}')"
+if [[ "${HEADS_OUT}" != "0006_dossiers_triage" ]]; then
+  echo "FAIL: Grafo Alembic activo não possui head único '0006_dossiers_triage' (obtido: '${HEADS_OUT}')" >&2
   exit 1
 fi
-echo "PASS: Grafo Alembic candidato linear com head único = ${HEADS_OUT}"
+echo "PASS: Grafo Alembic activo linear com head único = ${HEADS_OUT}"
 
-env "${ALEMBIC_ENV_ARGS[@]}" alembic -c "${CANDIDATE_INI}" upgrade 0005_dossiers_triage
+env "${ALEMBIC_ENV_ARGS[@]}" alembic -c "${PROMOTED_INI}" upgrade 0006_dossiers_triage
 REV_HEAD="$(run_psql_as "${ADMIN_PGPASS_FILE}" "${ADMIN_USER_VAL}" "${DB_TEST}" \
   -v ON_ERROR_STOP=1 -tAc "SELECT version_num FROM alembic_version;" | tr -d '[:space:]')"
-if [[ "${REV_HEAD}" != "0005_dossiers_triage" ]]; then
-  echo "FAIL: Revisão inesperada após upgrade candidato: '${REV_HEAD}'" >&2
+if [[ "${REV_HEAD}" != "0006_dossiers_triage" ]]; then
+  echo "FAIL: Revisão inesperada após upgrade promovido: '${REV_HEAD}'" >&2
   exit 1
 fi
-echo "PASS: Cadeia 0001..0004 -> 0005_audit_events_append_only -> 0005_dossiers_triage aplicada"
+echo "PASS: Cadeia 0001..0004 -> 0005_audit_events_append_only -> 0006_dossiers_triage aplicada"
 
 # 3. Criar role restrita, aplicar REVOKE/GRANT e validar pg_roles / memberships / relowner / PUBLIC / ACL coluna / triggers
 ROLE_PW="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"

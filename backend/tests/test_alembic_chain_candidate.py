@@ -30,38 +30,38 @@ def _extract_revision_meta(py_file: Path) -> tuple[str | None, str | None]:
 
 
 class AlembicChainAndCandidateTest(unittest.TestCase):
-    def test_active_alembic_head_is_strictly_0004(self) -> None:
+    def test_active_alembic_head_is_strictly_0006(self) -> None:
         files = sorted(p for p in VERSIONS_DIR.glob("*.py") if not p.name.startswith("__"))
-        self.assertEqual(len(files), 4, f"Unexpected active Alembic revisions: {[f.name for f in files]}")
+        self.assertEqual(len(files), 6, f"Unexpected active Alembic revisions: {[f.name for f in files]}")
 
         revisions: dict[str, str | None] = {}
         for py_file in files:
-            self.assertFalse(
-                py_file.name.startswith("0005"),
-                f"Candidate 0005 revision must remain isolated in versions_candidate/: {py_file.name}",
-            )
             rev, down = _extract_revision_meta(py_file)
             self.assertIsNotNone(rev, f"Missing revision in {py_file.name}")
+            self.assertNotIn(rev, revisions, f"Duplicate Alembic revision ID: {rev}")
             revisions[rev] = down  # type: ignore[index]
 
         parents = {down for down in revisions.values() if down is not None}
         heads = sorted(set(revisions.keys()) - parents)
-        self.assertEqual(heads, ["0004_abac_clearance"])
+        self.assertEqual(heads, ["0006_dossiers_triage"])
+        self.assertEqual(revisions["0006_dossiers_triage"], "0005_audit_events_append_only")
+        self.assertEqual(revisions["0005_audit_events_append_only"], "0004_abac_clearance")
         self.assertEqual(revisions["0004_abac_clearance"], "0003_metadata_ver_append_only")
         self.assertEqual(revisions["0003_metadata_ver_append_only"], "0002_metadata_crosslink_jobs")
         self.assertEqual(revisions["0002_metadata_crosslink_jobs"], "0001_initial_foundation")
         self.assertIsNone(revisions["0001_initial_foundation"])
 
-    def test_candidate_0005_audit_events_append_only_isolated_and_aligned(self) -> None:
-        candidate_0005 = ROOT / "backend" / "alembic" / "versions_candidate" / "0005_audit_events_append_only.py"
-        self.assertTrue(candidate_0005.is_file())
-        self.assertFalse((VERSIONS_DIR / "0005_audit_events_append_only.py").exists())
+    def test_promoted_0005_audit_events_append_only_aligned(self) -> None:
+        promoted_0005 = VERSIONS_DIR / "0005_audit_events_append_only.py"
+        candidate_dir = ROOT / "backend" / "alembic" / "versions_candidate"
+        self.assertTrue(promoted_0005.is_file())
+        self.assertFalse((candidate_dir / "0005_audit_events_append_only.py").exists())
 
-        rev, down = _extract_revision_meta(candidate_0005)
+        rev, down = _extract_revision_meta(promoted_0005)
         self.assertEqual(rev, "0005_audit_events_append_only")
         self.assertEqual(down, "0004_abac_clearance")
 
-        src_0005 = candidate_0005.read_text(encoding="utf-8")
+        src_0005 = promoted_0005.read_text(encoding="utf-8")
         for token in (
             "def upgrade() -> None:",
             "def downgrade() -> None:",
@@ -81,25 +81,26 @@ class AlembicChainAndCandidateTest(unittest.TestCase):
         self.assertIn("chk_audit_events_outcome", models_src)
         self.assertIn("outcome IN ('ALLOWED', 'DENIED', 'INFO')", models_src)
 
-    def test_combined_candidate_0005_chain_is_strictly_linear_single_head(self) -> None:
+    def test_promoted_linear_chain_0001_to_0006_single_head(self) -> None:
         candidate_dir = ROOT / "backend" / "alembic" / "versions_candidate"
-        candidate_dossiers = candidate_dir / "0005_dossiers_triage.py"
-        candidate_audit = candidate_dir / "0005_audit_events_append_only.py"
-        self.assertTrue(candidate_audit.is_file())
-        self.assertTrue(candidate_dossiers.is_file())
-        self.assertFalse((VERSIONS_DIR / "0005_audit_events_append_only.py").exists())
-        self.assertFalse((VERSIONS_DIR / "0005_dossiers_triage.py").exists())
+        promoted_audit = VERSIONS_DIR / "0005_audit_events_append_only.py"
+        promoted_dossiers = VERSIONS_DIR / "0006_dossiers_triage.py"
+        self.assertTrue(promoted_audit.is_file())
+        self.assertTrue(promoted_dossiers.is_file())
+        self.assertFalse((candidate_dir / "0005_audit_events_append_only.py").exists())
+        self.assertFalse((candidate_dir / "0005_dossiers_triage.py").exists())
+        self.assertFalse((candidate_dir / "0006_dossiers_triage.py").exists())
+        self.assertEqual(
+            [p for p in candidate_dir.glob("*.py") if not p.name.startswith("__")],
+            [],
+            "versions_candidate/ must have zero leftover migration files after promotion",
+        )
 
-        dossiers_src = candidate_dossiers.read_text(encoding="utf-8")
+        dossiers_src = promoted_dossiers.read_text(encoding="utf-8")
         self.assertIn("Revises: 0005_audit_events_append_only", dossiers_src)
 
-        all_files = sorted(
-            p
-            for directory in (VERSIONS_DIR, candidate_dir)
-            for p in directory.glob("*.py")
-            if not p.name.startswith("__")
-        )
-        self.assertEqual(len(all_files), 6, f"Unexpected combined Alembic files: {[f.name for f in all_files]}")
+        all_files = sorted(p for p in VERSIONS_DIR.glob("*.py") if not p.name.startswith("__"))
+        self.assertEqual(len(all_files), 6, f"Unexpected active Alembic files: {[f.name for f in all_files]}")
 
         revisions: dict[str, str | None] = {}
         for py_file in all_files:
@@ -118,7 +119,7 @@ class AlembicChainAndCandidateTest(unittest.TestCase):
 
         parents = {down for down in revisions.values() if down is not None}
         heads = sorted(set(revisions.keys()) - parents)
-        self.assertEqual(heads, ["0005_dossiers_triage"])
+        self.assertEqual(heads, ["0006_dossiers_triage"])
 
         # Walk from single head back to root and verify zero cycles and exact linear order
         walked: list[str] = []
@@ -139,7 +140,7 @@ class AlembicChainAndCandidateTest(unittest.TestCase):
                 "0003_metadata_ver_append_only",
                 "0004_abac_clearance",
                 "0005_audit_events_append_only",
-                "0005_dossiers_triage",
+                "0006_dossiers_triage",
             ],
         )
 

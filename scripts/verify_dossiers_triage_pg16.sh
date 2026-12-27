@@ -6,8 +6,8 @@ umask 077
 #
 # Valida, numa base efémera isolada (sinse_dossiers_pg16_*):
 #   1. Migrações 0001..0004 via backend/alembic.ini + snapshot do catálogo public.
-#   2. Cadeia linear candidata 0005_audit_events_append_only -> 0005_dossiers_triage
-#      via alembic_0005.ini temporário (head único, sem promover 0005_* para versions/).
+#   2. Cadeia linear promovida 0005_audit_events_append_only -> 0006_dossiers_triage
+#      a partir de backend/alembic/versions/ (head único, sem duplicados em versions_candidate/).
 #   3. Alinhamento dos 8 modelos ORM (backend/app/models.py) com o schema real PG16
 #      (colunas, 17 FKs ON DELETE RESTRICT, 10 índices, 3 UNIQUEs compostos, 0 ARRAY/TEXT[]).
 #   4. Operações reais via SqlAlchemyDossierTriageRepository (CRUD, triagem, promoção,
@@ -115,18 +115,18 @@ ADMIN_DB_NAME="$(validate_disposable_db_url "${EPHEMERAL_ADMIN_DATABASE_URL}" "$
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-CANDIDATE_AUDIT_FILE="${REPO_ROOT}/backend/alembic/versions_candidate/0005_audit_events_append_only.py"
-CANDIDATE_FILE="${REPO_ROOT}/backend/alembic/versions_candidate/0005_dossiers_triage.py"
+PROMOTED_AUDIT_FILE="${REPO_ROOT}/backend/alembic/versions/0005_audit_events_append_only.py"
+PROMOTED_DOSSIERS_FILE="${REPO_ROOT}/backend/alembic/versions/0006_dossiers_triage.py"
 
-for cand in "${CANDIDATE_AUDIT_FILE}" "${CANDIDATE_FILE}"; do
-  if [[ ! -f "${cand}" ]]; then
-    echo "FAIL: Migração candidata não encontrada: ${cand}" >&2
+for promoted in "${PROMOTED_AUDIT_FILE}" "${PROMOTED_DOSSIERS_FILE}"; do
+  if [[ ! -f "${promoted}" ]]; then
+    echo "FAIL: Migração promovida não encontrada: ${promoted}" >&2
     exit 1
   fi
 done
-for promoted in "0005_audit_events_append_only.py" "0005_dossiers_triage.py"; do
-  if [[ -f "${REPO_ROOT}/backend/alembic/versions/${promoted}" ]]; then
-    echo "FAIL: ${promoted} não deve estar em backend/alembic/versions/ nesta fase." >&2
+for leftover in "0005_audit_events_append_only.py" "0005_dossiers_triage.py" "0006_dossiers_triage.py"; do
+  if [[ -f "${REPO_ROOT}/backend/alembic/versions_candidate/${leftover}" ]]; then
+    echo "FAIL: ${leftover} não deve permanecer duplicado em backend/alembic/versions_candidate/." >&2
     exit 1
   fi
 done
@@ -255,14 +255,14 @@ echo "PASS: Base efémera em alembic_version = ${REV_BASE}"
 snapshot_catalog "${TEST_PSQL}" "${TMP_DIR}/catalog_before.txt"
 
 # =============================================================================
-# 2. Aplicar candidata 0005_dossiers_triage em configuração Alembic isolada
+# 2. Aplicar cadeia promovida 0005 -> 0006 a partir de versions/
 # =============================================================================
-CANDIDATE_INI="${TMP_DIR}/alembic_0005.ini"
-cat > "${CANDIDATE_INI}" <<EOF
+PROMOTED_INI="${TMP_DIR}/alembic_promoted.ini"
+cat > "${PROMOTED_INI}" <<EOF
 [alembic]
 script_location = ${REPO_ROOT}/backend/alembic
 version_path_separator = os
-version_locations = ${REPO_ROOT}/backend/alembic/versions:${REPO_ROOT}/backend/alembic/versions_candidate
+version_locations = ${REPO_ROOT}/backend/alembic/versions
 prepend_sys_path = ${REPO_ROOT}/backend
 sqlalchemy.url =
 
@@ -300,20 +300,20 @@ format = %(levelname)-5.5s [%(name)s] %(message)s
 datefmt = %H:%M:%S
 EOF
 
-HEADS_OUT="$(DATABASE_URL="${TEST_SA}" alembic -c "${CANDIDATE_INI}" heads | awk 'NF {print $1}')"
-if [[ "${HEADS_OUT}" != "0005_dossiers_triage" ]]; then
-  echo "FAIL: Grafo Alembic candidato não possui head único '0005_dossiers_triage' (obtido: '${HEADS_OUT}')" >&2
+HEADS_OUT="$(DATABASE_URL="${TEST_SA}" alembic -c "${PROMOTED_INI}" heads | awk 'NF {print $1}')"
+if [[ "${HEADS_OUT}" != "0006_dossiers_triage" ]]; then
+  echo "FAIL: Grafo Alembic activo não possui head único '0006_dossiers_triage' (obtido: '${HEADS_OUT}')" >&2
   exit 1
 fi
-echo "PASS: Grafo Alembic candidato linear com head único = ${HEADS_OUT}"
+echo "PASS: Grafo Alembic activo linear com head único = ${HEADS_OUT}"
 
-DATABASE_URL="${TEST_SA}" alembic -c "${CANDIDATE_INI}" upgrade 0005_dossiers_triage
-REV_0005="$(PGCONNECT_TIMEOUT=5 psql "${TEST_PSQL}" -v ON_ERROR_STOP=1 -tAc "SELECT version_num FROM alembic_version;" | tr -d '[:space:]')"
-if [[ "${REV_0005}" != "0005_dossiers_triage" ]]; then
-  echo "FAIL: Upgrade candidato falhou (alembic_version='${REV_0005}')" >&2
+DATABASE_URL="${TEST_SA}" alembic -c "${PROMOTED_INI}" upgrade 0006_dossiers_triage
+REV_0006="$(PGCONNECT_TIMEOUT=5 psql "${TEST_PSQL}" -v ON_ERROR_STOP=1 -tAc "SELECT version_num FROM alembic_version;" | tr -d '[:space:]')"
+if [[ "${REV_0006}" != "0006_dossiers_triage" ]]; then
+  echo "FAIL: Upgrade promovido falhou (alembic_version='${REV_0006}')" >&2
   exit 1
 fi
-echo "PASS: Cadeia candidata aplicada isoladamente (0004 -> 0005_audit_events_append_only -> 0005_dossiers_triage)"
+echo "PASS: Cadeia promovida aplicada (0004 -> 0005_audit_events_append_only -> 0006_dossiers_triage)"
 
 PGCONNECT_TIMEOUT=5 psql "${TEST_PSQL}" -v ON_ERROR_STOP=1 <<'SQL' >/dev/null
 DO $$
@@ -1071,7 +1071,7 @@ echo "PASS: test_dossiers_triage_phase5_3 PG16 activation verified"
 # =============================================================================
 # 4. Downgrade 0005 -> 0004 (sem resíduos) e confirmação da head 0004
 # =============================================================================
-DATABASE_URL="${TEST_SA}" alembic -c "${CANDIDATE_INI}" downgrade 0004_abac_clearance
+DATABASE_URL="${TEST_SA}" alembic -c "${PROMOTED_INI}" downgrade 0004_abac_clearance
 REV_AFTER="$(PGCONNECT_TIMEOUT=5 psql "${TEST_PSQL}" -v ON_ERROR_STOP=1 -tAc "SELECT version_num FROM alembic_version;" | tr -d '[:space:]')"
 if [[ "${REV_AFTER}" != "0004_abac_clearance" ]]; then
   echo "FAIL: Downgrade 0005->0004 falhou (alembic_version='${REV_AFTER}')" >&2

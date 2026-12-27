@@ -140,8 +140,8 @@ class TaskJob(Base):
 
 
 # ---------------------------------------------------------------------------
-# Candidate schema 0005_dossiers_triage (NOT active in versions/ yet)
-# Strictly aligned with backend/alembic/versions_candidate/0005_dossiers_triage.py
+# Promoted schema 0006_dossiers_triage (active in versions/)
+# Strictly aligned with backend/alembic/versions/0006_dossiers_triage.py
 # All foreign keys use ON DELETE RESTRICT. Zero TEXT[] / ARRAY columns.
 # ---------------------------------------------------------------------------
 

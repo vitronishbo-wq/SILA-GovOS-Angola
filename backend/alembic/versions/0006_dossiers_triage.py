@@ -1,20 +1,19 @@
-"""Candidate Dossiers, Triage, Graph and Temporal schema (isolated in versions_candidate/)
+"""Promoted Dossiers, Triage, Graph and Temporal schema (active in versions/)
 
-Revision ID: 0005_dossiers_triage
+Revision ID: 0006_dossiers_triage
 Revises: 0005_audit_events_append_only
 Create Date: 2026-12-26
 
-STATUS: CANDIDATE ONLY (PHASE 5.2 — PHASE_5_2_MIGRATION_CANDIDATE_ONLY)
-DO NOT move into backend/alembic/versions/ until PostgreSQL 16 verification
-passes and explicit promotion approval is recorded.
+STATUS: PROMOTED LINEAR CHAIN (0004_abac_clearance -> 0005_audit_events_append_only -> 0006_dossiers_triage)
+Verified in PostgreSQL 16 ephemeral CI (GitHub Actions run #70, 7/7 gates passed).
 
 Contract source of truth:
   docs/SPEC_0005_DOSSIERS_TRIAGE.md
   sha256: 326a5102e94cdfecd84d851b7c84c57eb2bc36b998a94ffb3d2ef2fdbd4408d1
 
-Active Alembic head in backend/alembic/versions/ remains: 0004_abac_clearance.
-Candidate linear chain in versions_candidate/:
-  0004_abac_clearance -> 0005_audit_events_append_only -> 0005_dossiers_triage.
+Active Alembic linear chain in backend/alembic/versions/:
+  0001_initial_foundation -> 0002_metadata_crosslink_jobs -> 0003_metadata_ver_append_only ->
+  0004_abac_clearance -> 0005_audit_events_append_only -> 0006_dossiers_triage.
 Target PostgreSQL: 13+ (staging/CI target: postgres:16-alpine) for native
 isfinite(TIMESTAMPTZ) and JSONB operators.
 All foreign keys use ON DELETE RESTRICT. Zero TEXT[] columns. Zero triggers.
@@ -23,7 +22,7 @@ from __future__ import annotations
 
 from alembic import op
 
-revision = "0005_dossiers_triage"
+revision = "0006_dossiers_triage"
 down_revision = "0005_audit_events_append_only"
 branch_labels = None
 depends_on = None

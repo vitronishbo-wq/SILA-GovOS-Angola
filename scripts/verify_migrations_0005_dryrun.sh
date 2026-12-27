@@ -2,16 +2,15 @@
 set -euo pipefail
 umask 077
 
-# SINSE 2.0 — Dry-run efémero PostgreSQL 16 da migração candidata 0005_dossiers_triage.
+# SINSE 2.0 — Dry-run efémero PostgreSQL 16 da cadeia promovida 0005_audit_events_append_only -> 0006_dossiers_triage.
 #
 # INVARIANTES DE SEGURANÇA (FAIL-CLOSED):
 #   - Cria UMA base efémera isolada (sinse_mig_0005_dryrun_*).
-#   - Aplica 0001..0004 via backend/alembic.ini (head activa intacta).
+#   - Aplica 0001..0004 via backend/alembic.ini.
 #   - Faz snapshot do catálogo public em 0004_abac_clearance.
-#   - Aplica a cadeia linear candidata 0005_audit_events_append_only -> 0005_dossiers_triage
-#     a partir de versions_candidate/ usando um alembic_0005.ini TEMPORÁRIO
-#     (sem modificar backend/alembic.ini nem mover 0005_*).
-#   - Garante head único (0005_dossiers_triage), zero merge heads e valida
+#   - Aplica a cadeia linear promovida 0005_audit_events_append_only -> 0006_dossiers_triage
+#     a partir de backend/alembic/versions/ (sem duplicados em versions_candidate/).
+#   - Garante head único (0006_dossiers_triage), zero merge heads e valida
 #     chk_audit_events_outcome + trg_audit_events_append_only (UPDATE/DELETE bloqueados).
 #   - Valida catálogo (8 tabelas, 10 índices, UNIQUEs compostas, FKs RESTRICT, zero TEXT[]),
 #     todos os testes positivos/negativos de CHECKs, segregação is_synthetic,
@@ -58,7 +57,7 @@ if command -v python3 >/dev/null 2>&1; then
 fi
 
 if [[ "${#MISSING_ITEMS[@]}" -gt 0 ]]; then
-  echo "BLOCKED: Pré-requisitos em falta para dry-run 0005_dossiers_triage: ${MISSING_ITEMS[*]}" >&2
+  echo "BLOCKED: Pré-requisitos em falta para dry-run 0006_dossiers_triage: ${MISSING_ITEMS[*]}" >&2
   exit 2
 fi
 
@@ -111,17 +110,17 @@ ADMIN_DB_NAME="$(validate_disposable_db_url "${EPHEMERAL_ADMIN_DATABASE_URL}" "$
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-CANDIDATE_AUDIT_FILE="${REPO_ROOT}/backend/alembic/versions_candidate/0005_audit_events_append_only.py"
-CANDIDATE_FILE="${REPO_ROOT}/backend/alembic/versions_candidate/0005_dossiers_triage.py"
-for cand in "${CANDIDATE_AUDIT_FILE}" "${CANDIDATE_FILE}"; do
-  if [[ ! -f "${cand}" ]]; then
-    echo "FAIL: Migração candidata não encontrada: ${cand}" >&2
+PROMOTED_AUDIT_FILE="${REPO_ROOT}/backend/alembic/versions/0005_audit_events_append_only.py"
+PROMOTED_DOSSIERS_FILE="${REPO_ROOT}/backend/alembic/versions/0006_dossiers_triage.py"
+for promoted in "${PROMOTED_AUDIT_FILE}" "${PROMOTED_DOSSIERS_FILE}"; do
+  if [[ ! -f "${promoted}" ]]; then
+    echo "FAIL: Migração promovida não encontrada: ${promoted}" >&2
     exit 1
   fi
 done
-for promoted in "0005_audit_events_append_only.py" "0005_dossiers_triage.py"; do
-  if [[ -f "${REPO_ROOT}/backend/alembic/versions/${promoted}" ]]; then
-    echo "FAIL: ${promoted} não deve estar em backend/alembic/versions/ nesta fase." >&2
+for leftover in "0005_audit_events_append_only.py" "0005_dossiers_triage.py" "0006_dossiers_triage.py"; do
+  if [[ -f "${REPO_ROOT}/backend/alembic/versions_candidate/${leftover}" ]]; then
+    echo "FAIL: ${leftover} não deve permanecer duplicado em backend/alembic/versions_candidate/." >&2
     exit 1
   fi
 done
@@ -298,14 +297,14 @@ echo "PASS: Base efémera em alembic_version = ${REV_0004}"
 snapshot_catalog "${DRYRUN_PSQL}" "${TMP_DIR}/catalog_before.txt"
 
 # =============================================================================
-# 2. Gerar alembic_0005.ini temporário apontando para versions + versions_candidate
+# 2. Gerar alembic_promoted.ini temporário apontando apenas para versions/
 # =============================================================================
-CANDIDATE_INI="${TMP_DIR}/alembic_0005.ini"
-cat > "${CANDIDATE_INI}" <<EOF
+PROMOTED_INI="${TMP_DIR}/alembic_promoted.ini"
+cat > "${PROMOTED_INI}" <<EOF
 [alembic]
 script_location = ${REPO_ROOT}/backend/alembic
 version_path_separator = os
-version_locations = ${REPO_ROOT}/backend/alembic/versions:${REPO_ROOT}/backend/alembic/versions_candidate
+version_locations = ${REPO_ROOT}/backend/alembic/versions
 prepend_sys_path = ${REPO_ROOT}/backend
 sqlalchemy.url =
 
@@ -343,22 +342,22 @@ format = %(levelname)-5.5s [%(name)s] %(message)s
 datefmt = %H:%M:%S
 EOF
 
-# Validar head único linear (sem merge head nem fork entre candidatas 0005_*)
-HEADS_OUT="$(DATABASE_URL="${DRYRUN_SA}" alembic -c "${CANDIDATE_INI}" heads | awk 'NF {print $1}')"
-if [[ "${HEADS_OUT}" != "0005_dossiers_triage" ]]; then
-  echo "FAIL: Grafo Alembic candidato não possui head único '0005_dossiers_triage' (obtido: '${HEADS_OUT}')" >&2
+# Validar head único linear (0006_dossiers_triage, sem merge head nem fork)
+HEADS_OUT="$(DATABASE_URL="${DRYRUN_SA}" alembic -c "${PROMOTED_INI}" heads | awk 'NF {print $1}')"
+if [[ "${HEADS_OUT}" != "0006_dossiers_triage" ]]; then
+  echo "FAIL: Grafo Alembic activo não possui head único '0006_dossiers_triage' (obtido: '${HEADS_OUT}')" >&2
   exit 1
 fi
-echo "PASS: Grafo Alembic candidato linear com head único = ${HEADS_OUT}"
+echo "PASS: Grafo Alembic activo linear com head único = ${HEADS_OUT}"
 
-# Upgrade 0004 -> 0005_audit_events_append_only -> 0005_dossiers_triage
-DATABASE_URL="${DRYRUN_SA}" alembic -c "${CANDIDATE_INI}" upgrade 0005_dossiers_triage
-REV_0005="$(PGCONNECT_TIMEOUT=5 psql "${DRYRUN_PSQL}" -v ON_ERROR_STOP=1 -tAc "SELECT version_num FROM alembic_version;" | tr -d '[:space:]')"
-if [[ "${REV_0005}" != "0005_dossiers_triage" ]]; then
-  echo "FAIL: Upgrade candidato falhou (revisão='${REV_0005}')" >&2
+# Upgrade 0004 -> 0005_audit_events_append_only -> 0006_dossiers_triage
+DATABASE_URL="${DRYRUN_SA}" alembic -c "${PROMOTED_INI}" upgrade 0006_dossiers_triage
+REV_0006="$(PGCONNECT_TIMEOUT=5 psql "${DRYRUN_PSQL}" -v ON_ERROR_STOP=1 -tAc "SELECT version_num FROM alembic_version;" | tr -d '[:space:]')"
+if [[ "${REV_0006}" != "0006_dossiers_triage" ]]; then
+  echo "FAIL: Upgrade promovido falhou (revisão='${REV_0006}')" >&2
   exit 1
 fi
-echo "PASS: Upgrade isolado 0004 -> 0005_audit_events_append_only -> 0005_dossiers_triage"
+echo "PASS: Upgrade linear 0004 -> 0005_audit_events_append_only -> 0006_dossiers_triage"
 
 # Validar chk_audit_events_outcome e trg_audit_events_append_only sem deixar resíduos em audit_events
 PGCONNECT_TIMEOUT=5 psql "${DRYRUN_PSQL}" -v ON_ERROR_STOP=1 <<'SQL' >/dev/null
@@ -850,7 +849,7 @@ echo "PASS: Todos os testes positivos e negativos de integridade da 0005 passara
 # =============================================================================
 # 5. Downgrade 0005 -> 0004 (sem CASCADE) + diff de catálogo + trigger 0003
 # =============================================================================
-DATABASE_URL="${DRYRUN_SA}" alembic -c "${CANDIDATE_INI}" downgrade 0004_abac_clearance
+DATABASE_URL="${DRYRUN_SA}" alembic -c "${PROMOTED_INI}" downgrade 0004_abac_clearance
 REV_AFTER_DOWN="$(PGCONNECT_TIMEOUT=5 psql "${DRYRUN_PSQL}" -v ON_ERROR_STOP=1 -tAc "SELECT version_num FROM alembic_version;" | tr -d '[:space:]')"
 if [[ "${REV_AFTER_DOWN}" != "0004_abac_clearance" ]]; then
   echo "FAIL: Downgrade 0005->0004 falhou (revisão='${REV_AFTER_DOWN}')" >&2

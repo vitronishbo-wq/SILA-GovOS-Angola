@@ -1,4 +1,4 @@
-"""Fail-closed runtime gating & startup precondition checks for schema 0005.
+"""Fail-closed runtime gating & startup precondition checks for schema 0006.
 
 Mirrors the ADR-0001 ``CLEARANCE_PROVIDER_ENABLED`` pattern:
 - ``DOSSIERS_STORAGE_ENABLED`` defaults to ``False`` (absent or ``"false"``).
@@ -6,8 +6,8 @@ Mirrors the ADR-0001 ``CLEARANCE_PROVIDER_ENABLED`` pattern:
   ``DossiersStorageActivationError``.
 - ``"true"`` requires verified preconditions before serving traffic:
   1. Non-None SQLAlchemy ``session_factory``.
-  2. Alembic revision strictly equal to ``'0005_dossiers_triage'``.
-  3. All 8 tables created by ``0005_dossiers_triage`` present in ``public``.
+  2. Alembic revision strictly equal to ``'0006_dossiers_triage'``.
+  3. All 8 tables created by ``0006_dossiers_triage`` present in ``public``.
   4. ``public.audit_events`` present with ``INSERT`` privilege for ``current_user``.
 """
 from __future__ import annotations
@@ -19,7 +19,7 @@ from typing import Any, Final
 from .dossiers_triage_ports import DOSSIER_TRIAGE_PAGE_DEFAULT
 
 ENV_DOSSIERS_STORAGE_ENABLED: Final[str] = "DOSSIERS_STORAGE_ENABLED"
-REQUIRED_DOSSIERS_ALEMBIC_REVISION: Final[str] = "0005_dossiers_triage"
+REQUIRED_DOSSIERS_ALEMBIC_REVISION: Final[str] = "0006_dossiers_triage"
 REQUIRED_DOSSIERS_TABLES: Final[tuple[str, ...]] = (
     "dossiers",
     "triage_items",
@@ -98,7 +98,7 @@ def verify_dossiers_storage_preconditions(
     *,
     session_factory: Any | None,
 ) -> None:
-    """Fail-fast precondition check before enabling durable 0005 routes."""
+    """Fail-fast precondition check before enabling durable 0006 routes."""
     if session_factory is None:
         raise DossiersStorageActivationError(
             f"{ENV_DOSSIERS_STORAGE_ENABLED}=true exige DATABASE_URL / session_factory configurada."
@@ -152,7 +152,7 @@ def verify_dossiers_storage_preconditions(
         raise
     except Exception as exc:
         raise DossiersStorageActivationError(
-            f"{ENV_DOSSIERS_STORAGE_ENABLED}=true bloqueado: falha ao validar schema 0005/audit_events."
+            f"{ENV_DOSSIERS_STORAGE_ENABLED}=true bloqueado: falha ao validar schema 0006/audit_events."
         ) from exc
     finally:
         if session is not None:
