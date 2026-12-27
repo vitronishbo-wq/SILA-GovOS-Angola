@@ -936,14 +936,52 @@ def list_audit(
     }
 
 
+def _serialize_effective_roles(rows: list[tuple[object, object]]) -> list[dict[str, object]]:
+    """Project DB role rows strictly through canonical ROLE_MATRIX (fail-closed)."""
+    out: list[dict[str, object]] = []
+    seen: set[str] = set()
+    for role_id, db_perms in rows:
+        if not isinstance(role_id, str) or not role_id.strip():
+            raise ValueError("INVALID_ROLE_MATRIX_ROW")
+        clean_role_id = role_id.strip()
+        if db_perms is None or isinstance(db_perms, (str, bytes)) or not isinstance(db_perms, (list, tuple, set)):
+            raise ValueError("INVALID_ROLE_PERMISSIONS_ROW")
+        if any(not isinstance(p, str) or not p.strip() for p in db_perms):
+            raise ValueError("INVALID_ROLE_PERMISSION_ENTRY")
+        effective = build_effective_role_matrix(clean_role_id, db_perms)
+        entry = effective.get(clean_role_id)
+        if entry is None:
+            continue
+        if clean_role_id in seen:
+            raise ValueError("DUPLICATE_ROLE_MATRIX_ROW")
+        seen.add(clean_role_id)
+        canonical_label, canonical_perms = entry
+        out.append(
+            {
+                "id": clean_role_id,
+                "label": canonical_label,
+                "permissions": list(canonical_perms),
+            }
+        )
+    out.sort(key=lambda item: str(item["id"]))
+    return out
+
+
 @app.get("/api/access/roles")
 def list_roles(ctx=Depends(_require_permission("access:read")), db: Session = Depends(get_db)):
     _ = ctx
     roles = list(db.scalars(select(Role)))
-    out = []
+    rows: list[tuple[object, object]] = []
     for role in roles:
         perms = list(db.scalars(select(RolePermission.permission).where(RolePermission.role_id == role.id)))
-        out.append({"id": role.id, "label": role.label, "permissions": perms})
+        rows.append((role.id, perms))
+    try:
+        out = _serialize_effective_roles(rows)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Matriz de perfis indisponível ou corrompida no servidor.",
+        ) from exc
     return {"roles": out}
 
 

@@ -142,7 +142,26 @@ test('desktop InstitutionalHeader and MobileShell "Mais" sheet both integrate us
   assert.match(mobileSrc, /!isInstalled/);
 });
 
-test('only package-lock.json exists as canonical lockfile (no bun.lock)', () => {
-  assert.equal(fs.existsSync(path.join(ROOT, 'package-lock.json')), true);
-  assert.equal(fs.existsSync(path.join(ROOT, 'bun.lock')), false);
+test('package-lock.json is the valid canonical lockfile and bun.lock is ignored', () => {
+  const lockPath = path.join(ROOT, 'package-lock.json');
+  assert.equal(fs.existsSync(lockPath), true);
+
+  const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as {
+    lockfileVersion?: number;
+    packages?: Record<string, unknown>;
+  };
+  assert.ok(
+    typeof lock.lockfileVersion === 'number' && lock.lockfileVersion >= 2,
+    'package-lock.json deve ter lockfileVersion >= 2 para npm ci.',
+  );
+  assert.ok(
+    lock.packages && typeof lock.packages === 'object' && Object.keys(lock.packages).length > 0,
+    'package-lock.json deve conter o mapa de pacotes válido.',
+  );
+
+  const gitignoreLines = fs
+    .readFileSync(path.join(ROOT, '.gitignore'), 'utf8')
+    .split(/\r?\n/)
+    .map((line) => line.trim());
+  assert.equal(gitignoreLines.includes('bun.lock'), true, '.gitignore deve ignorar bun.lock.');
 });

@@ -83,6 +83,7 @@ function AuthorizationPoliciesPanel() {
   const loadPolicies = useCallback(async () => {
     if (!authenticated || !hasPermission('access:read')) {
       setRoles([]);
+      setError(null);
       return;
     }
     setLoading(true);

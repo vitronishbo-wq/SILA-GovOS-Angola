@@ -664,6 +664,81 @@ class PepIntegrationTests(unittest.TestCase):
                 allowed_fields=("id",),
             )
 
+    def test_list_roles_intersects_canonical_matrix_and_fails_closed(self) -> None:
+        tree = _load_main_ast()
+        fns = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+        self.assertIn("_serialize_effective_roles", fns)
+        self.assertIn("list_roles", fns)
+
+        # Verify list_roles delegates to _serialize_effective_roles and fails closed with 503.
+        list_roles_src = ast.unparse(fns["list_roles"])
+        self.assertIn("_serialize_effective_roles(", list_roles_src)
+        self.assertIn("status_code=503", list_roles_src)
+
+        # Compile and execute the exact helper from backend/app/main.py.
+        helper_mod = ast.Module(body=[fns["_serialize_effective_roles"]], type_ignores=[])
+        ns: dict[str, Any] = {"build_effective_role_matrix": build_effective_role_matrix}
+        exec(compile(helper_mod, "backend/app/main.py", "exec"), ns)
+        serialize = ns["_serialize_effective_roles"]
+
+        # 1. Valid intersection + canonical labels + deterministic sorting (roles & permissions).
+        result = serialize(
+            [
+                ("auditor", ["jobs:read", "access:read", "audit:read"]),
+                ("administrator", ["shell:access", "access:read", "audit:read"]),
+            ]
+        )
+        self.assertEqual(
+            result,
+            [
+                {
+                    "id": "administrator",
+                    "label": "Administrador do Sistema",
+                    "permissions": ["access:read", "audit:read", "shell:access"],
+                },
+                {
+                    "id": "auditor",
+                    "label": "Auditor de Segurança",
+                    "permissions": ["access:read", "audit:read", "jobs:read"],
+                },
+            ],
+        )
+
+        # 2. Tampered extra permissions stripped; unknown role filtered out.
+        sanitized = serialize(
+            [
+                ("auditor", ["audit:read", "metadata:write", "super:root"]),
+                ("superadmin", ["*", "audit:read"]),
+            ]
+        )
+        self.assertEqual(
+            sanitized,
+            [
+                {
+                    "id": "auditor",
+                    "label": "Auditor de Segurança",
+                    "permissions": ["audit:read"],
+                }
+            ],
+        )
+
+        # 3. Malformed / duplicate DB rows fail closed with ValueError (-> HTTP 503).
+        malformed_cases = [
+            [(None, ["audit:read"])],
+            [("   ", ["audit:read"])],
+            [(123, ["audit:read"])],
+            [("auditor", None)],
+            [("auditor", "audit:read")],
+            [("auditor", b"audit:read")],
+            [("auditor", ["audit:read", None])],
+            [("auditor", ["audit:read", "   "])],
+            [("auditor", ["audit:read", 42])],
+            [("auditor", ["audit:read"]), ("auditor", ["access:read"])],
+        ]
+        for bad_rows in malformed_cases:
+            with self.assertRaises(ValueError, msg=f"Esperava fail-closed para {bad_rows!r}"):
+                serialize(bad_rows)
+
 
 if __name__ == "__main__":
     unittest.main()
