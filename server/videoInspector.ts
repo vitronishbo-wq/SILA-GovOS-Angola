@@ -221,21 +221,27 @@ function parseMp4Boxes(
   while (pos + 8 <= end && boxes < MAX_BOXES) {
     checkDeadline(deadlineMs);
     boxes += 1;
-    let boxSize = data.readUInt32BE(pos);
+    const maxSafeBig = BigInt(Number.MAX_SAFE_INTEGER);
+    let boxSizeBig = BigInt(data.readUInt32BE(pos));
     const boxType = data.subarray(pos + 4, pos + 8).toString('ascii');
     let headerSize = 8;
-    if (boxSize === 1) {
+    if (boxSizeBig === 1n) {
       if (pos + 16 > end) {
         throw new VideoValidationError('MALFORMED_VIDEO', 'Box MP4/MOV 64-bit truncado.', 422);
       }
-      boxSize = Number(data.readBigUInt64BE(pos + 8));
+      boxSizeBig = data.readBigUInt64BE(pos + 8);
       headerSize = 16;
-    } else if (boxSize === 0) {
-      boxSize = end - pos;
+    } else if (boxSizeBig === 0n) {
+      boxSizeBig = BigInt(end - pos);
     }
-    if (boxSize < headerSize || pos + boxSize > end) {
+    if (
+      boxSizeBig > maxSafeBig ||
+      boxSizeBig < BigInt(headerSize) ||
+      BigInt(pos) + boxSizeBig > BigInt(end)
+    ) {
       throw new VideoValidationError('MALFORMED_VIDEO', 'Box MP4/MOV com tamanho inválido.', 422);
     }
+    const boxSize = Number(boxSizeBig);
     const payloadStart = pos + headerSize;
     const payloadEnd = pos + boxSize;
     const payloadLen = payloadEnd - payloadStart;
@@ -385,7 +391,11 @@ function readEbmlSize(data: Buffer, pos: number, end: number): { size: number | 
   for (let i = 1; i < length; i += 1) val = (val << 8n) | BigInt(data[pos + i]);
   const sentinel = (1n << BigInt(7 * length)) - 1n;
   if (val === sentinel) return { size: null, dataStart: pos + length };
-  return { size: Number(val), dataStart: pos + length };
+  const dataStart = pos + length;
+  if (val > BigInt(Number.MAX_SAFE_INTEGER) || BigInt(dataStart) + val > BigInt(end)) {
+    throw new VideoValidationError('MALFORMED_VIDEO', 'Tamanho EBML inválido ou fora dos limites.', 422);
+  }
+  return { size: Number(val), dataStart };
 }
 
 function readEbmlUint(payload: Buffer): number | null {
@@ -676,6 +686,9 @@ export async function inspectVideoBytes(
     streamCount: state.streamCount > 0 ? state.streamCount : null,
   };
 
+  // Pre-gate: reject excessive native headers immediately BEFORE spawning ffprobe.
+  validateVideoLimits(meta, limits);
+
   if (
     limits.enableFfprobe &&
     (meta.durationSeconds === null ||
@@ -700,6 +713,7 @@ export async function inspectVideoBytes(
     }
   }
 
+  // Post-validation: re-verify bounds after optional ffprobe enrichment.
   validateVideoLimits(meta, limits);
   return meta;
 }

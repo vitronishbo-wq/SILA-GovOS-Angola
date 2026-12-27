@@ -574,6 +574,17 @@ class BoundedVideoMetadataExtractor:
         else:
             meta = _parse_ebml(video_bytes, fmt, deadline, self._max_streams)
 
+        # Pre-gate: reject excessive native headers immediately BEFORE spawning ffprobe.
+        validate_video_dimensions(
+            width=meta.width,
+            height=meta.height,
+            max_width=self._max_width,
+            max_height=self._max_height,
+            max_total_pixels=self._max_total_pixels,
+        )
+        validate_video_stream_count(meta.stream_count, max_streams=self._max_streams)
+        validate_video_duration(meta.duration_seconds, max_duration_seconds=self._max_duration_seconds)
+
         if self._enable_ffprobe and (
             meta.duration_seconds is None
             or meta.width is None
@@ -600,6 +611,7 @@ class BoundedVideoMetadataExtractor:
                     stream_count=meta.stream_count if meta.stream_count is not None else probed["stream_count"],
                 )
 
+        # Post-validation: re-verify bounds after optional ffprobe enrichment.
         validate_video_dimensions(
             width=meta.width,
             height=meta.height,

@@ -515,6 +515,53 @@ class MediaVideoVerticalSliceTests(unittest.TestCase):
             )
         self.assertEqual(ctx.exception.code, "SHA256_MISMATCH")
 
+    def test_native_limits_block_before_ffprobe_spawn(self) -> None:
+        extractor = BoundedVideoMetadataExtractor(
+            max_width=1920,
+            max_height=1080,
+            max_total_pixels=1920 * 1080,
+            max_duration_seconds=60.0,
+            enable_ffprobe=True,
+        )
+        # Strip stts / DefaultDuration so frame_rate is None (ffprobe WOULD run without the pre-gate).
+        bomb_mp4 = _make_isobmff_video(width=4096, height=2160, duration_seconds=2.0, audio_codec=None).replace(b"stts", b"free", 1)
+        long_webm = _make_ebml_video(width=640, height=360, duration_ms=120_000.0, audio_codec_id=None).replace(b"\x23\xe3\x83", b"\x20\x40\x40", 1)
+
+        with mock.patch(
+            "backend.app.media.infrastructure.adapters.video_metadata_extractor._probe_video_with_ffprobe"
+        ) as mock_probe:
+            with self.assertRaises(InvalidVideoError) as bomb_ctx:
+                extractor.inspect_video(
+                    asset_id="asset-pre-gate-bomb",
+                    video_bytes=bomb_mp4,
+                    expected_sha256=hashlib.sha256(bomb_mp4).hexdigest(),
+                )
+            self.assertEqual(bomb_ctx.exception.code, "VIDEO_BOMB_DETECTED")
+            mock_probe.assert_not_called()
+
+            with self.assertRaises(InvalidVideoError) as dur_ctx:
+                extractor.inspect_video(
+                    asset_id="asset-pre-gate-dur",
+                    video_bytes=long_webm,
+                    expected_sha256=hashlib.sha256(long_webm).hexdigest(),
+                )
+            self.assertEqual(dur_ctx.exception.code, "VIDEO_TOO_LONG")
+            mock_probe.assert_not_called()
+
+    def test_64bit_extended_box_size_overflow_rejected(self) -> None:
+        ftyp = _box(b"ftyp", b"isom" + struct.pack(">I", 0) + b"isom")
+        huge_size = (1 << 60) + 12345
+        overflow_box = struct.pack(">I", 1) + b"moov" + struct.pack(">Q", huge_size)
+        raw = ftyp + overflow_box
+        extractor = BoundedVideoMetadataExtractor(enable_ffprobe=False)
+        with self.assertRaises(InvalidVideoError) as ctx:
+            extractor.inspect_video(
+                asset_id="asset-64bit-overflow",
+                video_bytes=raw,
+                expected_sha256=hashlib.sha256(raw).hexdigest(),
+            )
+        self.assertEqual(ctx.exception.code, "MALFORMED_VIDEO")
+
 
 if __name__ == "__main__":
     unittest.main()

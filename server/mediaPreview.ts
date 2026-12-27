@@ -1566,13 +1566,13 @@ export function registerMediaPreviewRoutes(
         }
         if (err instanceof Error && err.message === 'MEDIA_INGEST_TIMEOUT') {
           res.status(503).json({
-            error: 'Tempo limite excedido a aguardar processamento concorrente do mesmo PDF.',
+            error: 'Tempo limite excedido a aguardar processamento multimédia concorrente.',
             code: 'MEDIA_INGEST_TIMEOUT',
           });
           return;
         }
         res.status(503).json({
-          error: 'Falha ao armazenar ou processar o PDF de forma efémera.',
+          error: 'Falha ao armazenar ou processar o ficheiro multimédia de forma efémera.',
           code: 'MEDIA_INGEST_FAILED',
         });
       }

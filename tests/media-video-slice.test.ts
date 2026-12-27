@@ -19,6 +19,7 @@ import {
   MediaPreviewService,
 } from '../server/mediaPreview.ts';
 import { MemoryCoreRepository } from '../server/repositories.ts';
+import { inspectVideoBytes, VideoValidationError } from '../server/videoInspector.ts';
 
 function box(type: string, payload: Buffer): Buffer {
   const hdr = Buffer.alloc(8);
@@ -511,4 +512,88 @@ test('UI contract: WindowManager exposes video accept types and honest OCR + tra
   assert.match(wm, /video\/webm/);
   assert.match(wm, /video\/x-matroska/);
   assert.match(wm, /video\/quicktime/);
+});
+
+test('Hardening video: native bomb/duration headers abort before ffprobe is invoked', async (t) => {
+  const statCalls: string[] = [];
+  const origStat = fs.statSync;
+  t.mock.method(fs, 'statSync', ((target: fs.PathLike, opts?: fs.StatSyncOptions) => {
+    statCalls.push(String(target));
+    return origStat(target, opts as fs.StatSyncOptions);
+  }) as typeof fs.statSync);
+  const origWrite = fs.writeFileSync;
+  let probeTmpWrites = 0;
+  t.mock.method(fs, 'writeFileSync', ((target: fs.PathOrFileDescriptor, data: unknown, opts?: unknown) => {
+    if (String(target).includes('sinse-video-probe-')) probeTmpWrites += 1;
+    return origWrite(target, data as Parameters<typeof fs.writeFileSync>[1], opts as Parameters<typeof fs.writeFileSync>[2]);
+  }) as typeof fs.writeFileSync);
+
+  // Strip stts / DefaultDuration so frameRate is null (ffprobe WOULD run without the pre-gate).
+  const bombMp4 = makeIsobmffVideo({ width: 4096, height: 2160, durationSeconds: 2.0, audioCodec: null });
+  const sttsIdx = bombMp4.indexOf(Buffer.from('stts', 'ascii'));
+  assert.ok(sttsIdx >= 0);
+  bombMp4.write('free', sttsIdx, 'ascii');
+  await assert.rejects(
+    () =>
+      inspectVideoBytes(bombMp4, {
+        maxWidth: 1920,
+        maxHeight: 1080,
+        maxTotalPixels: 1920 * 1080,
+        maxDurationSeconds: 60,
+        enableFfprobe: true,
+      }),
+    (err: unknown) => err instanceof VideoValidationError && err.code === 'VIDEO_BOMB_DETECTED' && err.status === 422,
+  );
+
+  const longWebm = makeEbmlVideo({ width: 640, height: 360, durationMs: 120_000, audioCodecId: null });
+  const defDurIdx = longWebm.indexOf(Buffer.from('23e383', 'hex'));
+  assert.ok(defDurIdx >= 0);
+  Buffer.from('204040', 'hex').copy(longWebm, defDurIdx);
+  await assert.rejects(
+    () =>
+      inspectVideoBytes(longWebm, {
+        maxWidth: 1920,
+        maxHeight: 1080,
+        maxTotalPixels: 1920 * 1080,
+        maxDurationSeconds: 60,
+        enableFfprobe: true,
+      }),
+    (err: unknown) => err instanceof VideoValidationError && err.code === 'VIDEO_TOO_LONG' && err.status === 422,
+  );
+
+  assert.equal(statCalls.filter((p) => p.includes('ffprobe')).length, 0);
+  assert.equal(probeTmpWrites, 0);
+});
+
+test('Hardening video: 64-bit ISO BMFF & EBML sizes above MAX_SAFE_INTEGER rejected via BigInt', async () => {
+  const ftyp = box('ftyp', Buffer.concat([Buffer.from('isom', 'ascii'), Buffer.alloc(4), Buffer.from('isom', 'ascii')]));
+  const extHdr = Buffer.alloc(16);
+  extHdr.writeUInt32BE(1, 0); // size == 1 -> 64-bit extended size
+  extHdr.write('moov', 4, 'ascii');
+  // Value > Number.MAX_SAFE_INTEGER (2^53 - 1)
+  extHdr.writeBigUInt64BE((1n << 60n) + 12345n, 8);
+  const mp4Overflow = Buffer.concat([ftyp, extHdr]);
+
+  await assert.rejects(
+    () => inspectVideoBytes(mp4Overflow, { enableFfprobe: false }),
+    (err: unknown) => err instanceof VideoValidationError && err.code === 'MALFORMED_VIDEO' && err.status === 422,
+  );
+
+  // 8-byte EBML VINT size > MAX_SAFE_INTEGER (0x01 followed by 7 bytes representing 2^55 + 9)
+  const ebmlHdr = ebmlElem('1a45dfa3', ebmlElem('4282', Buffer.from('webm', 'ascii')));
+  const hugeEbmlSize = Buffer.from([0x01, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09]);
+  const ebmlOverflow = Buffer.concat([ebmlHdr, Buffer.from('18538067', 'hex'), hugeEbmlSize, Buffer.alloc(4)]);
+
+  await assert.rejects(
+    () => inspectVideoBytes(ebmlOverflow, { enableFfprobe: false }),
+    (err: unknown) => err instanceof VideoValidationError && err.code === 'MALFORMED_VIDEO' && err.status === 422,
+  );
+});
+
+test('Hardening video: mediaPreview timeout and 503 messages use generic multimedia terminology', () => {
+  const src = fs.readFileSync(path.join(process.cwd(), 'server/mediaPreview.ts'), 'utf8');
+  assert.match(src, /Tempo limite excedido a aguardar processamento multimédia concorrente\./);
+  assert.match(src, /Falha ao armazenar ou processar o ficheiro multimédia de forma efémera\./);
+  assert.doesNotMatch(src, /aguardar processamento concorrente do mesmo PDF/);
+  assert.doesNotMatch(src, /Falha ao armazenar ou processar o PDF de forma efémera/);
 });
