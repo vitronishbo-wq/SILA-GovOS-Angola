@@ -362,40 +362,78 @@ run_psql_as() {
     "$@"
 }
 
+ALLOW_GH_ACTIONS_DOCKER_BRIDGE="false"
+if [[ "${APP_ENV_NORM}" == "ci" && "${GITHUB_ACTIONS:-false}" == "true" ]]; then
+  ALLOW_GH_ACTIONS_DOCKER_BRIDGE="true"
+fi
+PINNED_SERVER_ADDR=""
+
 verify_effective_loopback_session() {
   local pgpass_file="$1"
   local user="$2"
   local db_name="$3"
   local label="$4"
+  local observed_addr
 
-  run_psql_as "${pgpass_file}" "${user}" "${db_name}" \
+  observed_addr="$(run_psql_as "${pgpass_file}" "${user}" "${db_name}" \
     -v ON_ERROR_STOP=1 \
     -v expected_host="${PG_HOST_VAL}" \
-    -v expected_port="${PG_PORT_VAL}" <<'SQL' >/dev/null
+    -v expected_port="${PG_PORT_VAL}" \
+    -v allow_ci_bridge="${ALLOW_GH_ACTIONS_DOCKER_BRIDGE}" \
+    -v pinned_addr="${PINNED_SERVER_ADDR}" -tA <<'SQL' | tail -n 1 | tr -d '[:space:]'
 SELECT set_config('sinse.expected_host', :'expected_host', false);
 SELECT set_config('sinse.expected_port', :'expected_port', false);
+SELECT set_config('sinse.allow_ci_bridge', :'allow_ci_bridge', false);
+SELECT set_config('sinse.pinned_addr', :'pinned_addr', false);
 DO $$
 DECLARE
   v_addr INET := inet_server_addr();
   v_port INT := inet_server_port();
   v_exp_addr INET := current_setting('sinse.expected_host')::inet;
   v_exp_port INT := current_setting('sinse.expected_port')::int;
+  v_allow_bridge BOOLEAN := current_setting('sinse.allow_ci_bridge') = 'true';
+  v_pinned TEXT := current_setting('sinse.pinned_addr');
+  v_is_loopback BOOLEAN;
+  v_is_ci_bridge BOOLEAN;
 BEGIN
   IF v_addr IS NULL THEN
     RAISE EXCEPTION 'FAIL: Socket Unix rejeitado — exigido TCP loopback (127.0.0.0/8 ou ::1)';
   END IF;
-  IF NOT (v_addr <<= '127.0.0.0/8'::inet OR v_addr = '::1'::inet) THEN
+  v_is_loopback := (v_addr <<= '127.0.0.0/8'::inet OR v_addr = '::1'::inet);
+  v_is_ci_bridge := (v_allow_bridge AND v_addr <<= '172.16.0.0/12'::inet);
+  IF NOT (v_is_loopback OR v_is_ci_bridge) THEN
     RAISE EXCEPTION 'FAIL: Destino efectivo da sessão não é TCP loopback (inet_server_addr=%)', v_addr;
   END IF;
   IF v_port IS NULL OR v_port < 1 OR v_port > 65535 THEN
     RAISE EXCEPTION 'FAIL: Porto efectivo inválido (inet_server_port=%)', v_port;
   END IF;
-  IF v_addr IS DISTINCT FROM v_exp_addr OR v_port IS DISTINCT FROM v_exp_port THEN
-    RAISE EXCEPTION 'FAIL: Destino efectivo (%:%) diverge da URL (:%:%)', v_addr, v_port, v_exp_addr, v_exp_port;
+  IF v_port IS DISTINCT FROM v_exp_port THEN
+    RAISE EXCEPTION 'FAIL: Porto efectivo (%) diverge da URL (%)', v_port, v_exp_port;
+  END IF;
+  IF v_is_loopback AND v_addr IS DISTINCT FROM v_exp_addr THEN
+    RAISE EXCEPTION 'FAIL: Destino efectivo (%:%) diverge da URL (%:%)', v_addr, v_port, v_exp_addr, v_exp_port;
+  END IF;
+  IF v_pinned <> '' AND v_addr IS DISTINCT FROM v_pinned::inet THEN
+    RAISE EXCEPTION 'FAIL: Destino efectivo (%:%) diverge da sessão inicial (%:%)', v_addr, v_port, v_pinned, v_exp_port;
   END IF;
 END $$;
+SELECT host(inet_server_addr());
 SQL
-  echo "PASS: Destino efectivo (${label}) validado em TCP loopback idêntico à URL (${PG_HOST_VAL}:${PG_PORT_VAL})"
+)"
+
+  if [[ -z "${observed_addr}" ]]; then
+    echo "FAIL: Não foi possível obter inet_server_addr() da sessão (${label})." >&2
+    exit 1
+  fi
+  if [[ -z "${PINNED_SERVER_ADDR}" ]]; then
+    PINNED_SERVER_ADDR="${observed_addr}"
+  fi
+
+  if [[ "${observed_addr}" == "${PG_HOST_VAL}" ]]; then
+    echo "PASS: Destino efectivo (${label}) validado em TCP loopback idêntico à URL (${PG_HOST_VAL}:${PG_PORT_VAL})"
+  else
+    echo "PASS: Destino efectivo (${label}) validado via bridge Docker CI (URL=${PG_HOST_VAL}:${PG_PORT_VAL}, inet_server_addr=${observed_addr}:${PG_PORT_VAL})"
+  fi
 }
 
 drop_ephemeral_resources() {

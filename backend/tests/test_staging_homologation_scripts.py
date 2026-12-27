@@ -334,7 +334,12 @@ kill -TERM $$
         self.assertIn("Socket Unix rejeitado", content)
         self.assertIn("inet_server_addr()", content)
         self.assertIn("inet_server_port()", content)
-        self.assertIn("v_addr IS DISTINCT FROM v_exp_addr OR v_port IS DISTINCT FROM v_exp_port", content)
+        self.assertIn("v_is_loopback AND v_addr IS DISTINCT FROM v_exp_addr", content)
+        self.assertIn("v_port IS DISTINCT FROM v_exp_port", content)
+        self.assertIn('[[ "${APP_ENV_NORM}" == "ci" && "${GITHUB_ACTIONS:-false}" == "true" ]]', content)
+        self.assertIn("172.16.0.0/12", content)
+        self.assertIn("PINNED_SERVER_ADDR", content)
+        self.assertIn("v_pinned <> '' AND v_addr IS DISTINCT FROM v_pinned::inet", content)
 
         # Execute real validate_disposable_db_url against positive and negative cases
         val_start = content.index("validate_disposable_db_url() {\n")
