@@ -461,6 +461,40 @@ kill -TERM $$
             self.assertEqual(empty_fields[9], "postgresql+psycopg://adm@127.0.0.1:5432/sinse_append_role_2_2")
             self.assertEqual(pgpass_empty.stat().st_mode & 0o777, 0o600)
 
+            # Execute real write_pgpass_entries via bash pipe (guards against heredoc-stomps-stdin regression)
+            role_pgpass = Path(td) / "pgpass_role"
+            w_start = content.index("write_pgpass_entries() {\n")
+            w_end = content.index("\n}\n", w_start) + 3
+            w_fn = content[w_start:w_end]
+            w_proc = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f'set -euo pipefail\n{w_fn}\nprintf "%s\\t%s\\t%s\\t%s\\t%s\\n" "::1" "5432" "sinse_db" "ro_user" "pw:1" | write_pgpass_entries "$1"',
+                    "_",
+                    str(role_pgpass),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(w_proc.returncode, 0, w_proc.stderr)
+            self.assertEqual(role_pgpass.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(
+                role_pgpass.read_text(encoding="utf-8").splitlines(),
+                [r"\:\:1:5432:sinse_db:ro_user:pw\:1"],
+            )
+            # Empty stdin must fail-closed
+            role_pgpass_empty = Path(td) / "pgpass_role_empty"
+            w_empty = subprocess.run(
+                ["bash", "-c", f'set -euo pipefail\n{w_fn}\nprintf "" | write_pgpass_entries "$1"', "_", str(role_pgpass_empty)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(w_empty.returncode, 1, w_empty.stdout + w_empty.stderr)
+            self.assertIn("Nenhuma entrada .pgpass", w_empty.stderr)
+
         # (3) All 5 TLS env vars forwarded
         for env_name in ("PGSSLMODE=", "PGSSLROOTCERT=", "PGSSLCERT=", "PGSSLKEY=", "PGCHANNELBINDING="):
             self.assertIn(env_name, content)

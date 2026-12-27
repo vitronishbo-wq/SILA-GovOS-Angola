@@ -219,12 +219,15 @@ CLEANUP_DONE=0
 
 write_pgpass_entries() {
   local target_file="$1"
-  python3 - "${target_file}" <<'PY'
+  python3 -c '
 import os
 import sys
 
 target_file = sys.argv[1]
-raw_lines = sys.stdin.read().splitlines()
+raw_lines = [line for line in sys.stdin.read().splitlines() if line]
+if not raw_lines:
+    sys.stderr.write("FAIL: Nenhuma entrada .pgpass recebida em stdin.\n")
+    sys.exit(1)
 
 def _esc(val: str) -> str:
     return val.replace("\\", "\\\\").replace(":", "\\:")
@@ -232,7 +235,7 @@ def _esc(val: str) -> str:
 encoded_lines = []
 for raw in raw_lines:
     parts = raw.split("\t")
-    if len(parts) != 5:
+    if len(parts) != 5 or any(p == "" for p in parts):
         sys.stderr.write("FAIL: Entrada .pgpass inválida.\n")
         sys.exit(1)
     encoded_lines.append(":".join(_esc(p) for p in parts))
@@ -244,7 +247,7 @@ try:
 finally:
     os.close(fd)
 os.chmod(target_file, 0o600)
-PY
+' "${target_file}"
 }
 
 prepare_admin_credentials_and_meta() {
