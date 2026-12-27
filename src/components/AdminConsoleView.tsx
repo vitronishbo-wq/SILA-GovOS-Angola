@@ -23,49 +23,80 @@ interface AdminSkeletonRow {
   id: AdminSectionId;
   label: string;
   status: AdminRowStatus;
+  substatus?: 'UNAVAILABLE';
+  note?: string;
 }
 
 interface AdminSkeletonGroup {
-  group: 'OPERACIONAL' | 'GOVERNAÇÃO' | 'SEPARADO';
+  group:
+    | '1. Controlo de Acesso'
+    | '2. Auditoria'
+    | '3. Governação'
+    | '4. Estado do Sistema';
   rows: readonly AdminSkeletonRow[];
 }
 
-// Esqueleto congelado — exactamente 8 linhas agrupadas (zero botões falsos)
-const ADMIN_SKELETON_GROUPS: readonly AdminSkeletonGroup[] = [
+// Menu admin principal — 4 áreas (7 módulos; zero botões falsos)
+const ADMIN_MAIN_GROUPS: readonly AdminSkeletonGroup[] = [
   {
-    group: 'OPERACIONAL',
+    group: '1. Controlo de Acesso',
     rows: [
       { id: 'access-control', label: 'Access Control', status: 'ACTIVO' },
-      { id: 'audit', label: 'Audit', status: 'ACTIVO' },
-      { id: 'system-status', label: 'System Status', status: 'ACTIVO' },
+      {
+        id: 'session-management',
+        label: 'Session Management',
+        status: 'N/D',
+        substatus: 'UNAVAILABLE',
+        note: 'multi-sessão',
+      },
     ],
   },
   {
-    group: 'GOVERNAÇÃO',
+    group: '2. Auditoria',
+    rows: [{ id: 'audit', label: 'Audit', status: 'ACTIVO' }],
+  },
+  {
+    group: '3. Governação',
     rows: [
       { id: 'authorization-policies', label: 'Authorization Policies', status: 'RO' },
+      {
+        id: 'operator-accounts',
+        label: 'Operator Accounts',
+        status: 'N/D',
+        substatus: 'UNAVAILABLE',
+        note: 'CRUD',
+      },
       { id: 'system-configuration', label: 'System Configuration', status: 'RO' },
-      { id: 'operator-accounts', label: 'Operator Accounts', status: 'N/D' },
-      { id: 'session-management', label: 'Session Management', status: 'N/D' },
     ],
   },
   {
-    group: 'SEPARADO',
-    rows: [{ id: 'tear-line-abac', label: 'Tear-Line & ABAC', status: 'ISOLADO' }],
+    group: '4. Estado do Sistema',
+    rows: [{ id: 'system-status', label: 'System Status', status: 'ACTIVO' }],
   },
 ];
+
+// Domínio isolado — fora do menu admin principal (8.º módulo, separação deliberada)
+const ADMIN_ISOLATED_ROW: AdminSkeletonRow = {
+  id: 'tear-line-abac',
+  label: 'Tear-Line & ABAC',
+  status: 'ISOLADO',
+};
 
 function statusTone(status: AdminRowStatus): string {
   switch (status) {
     case 'ACTIVO':
       return 'text-emerald-400';
     case 'RO':
-      return 'text-zinc-400';
+      return 'text-zinc-300';
     case 'N/D':
-      return 'text-amber-300';
+      return 'text-amber-300/70';
     case 'ISOLADO':
       return 'text-[#e0bd6d]';
   }
+}
+
+function isPrimaryStatus(status: AdminRowStatus): boolean {
+  return status === 'ACTIVO' || status === 'RO';
 }
 
 function maskSessionId(sessionId: string): string {
@@ -261,7 +292,7 @@ function UnavailablePanel({ title, detail }: { title: string; detail: string }) 
     <div className="h-full flex flex-col text-xs text-zinc-200 overflow-hidden">
       <div className="flex items-center justify-between px-4 py-2 border-b border-[#23262c] bg-[#111215] shrink-0">
         <span className="font-medium text-zinc-200">{title}</span>
-        <span className="font-mono text-[10px] text-amber-300">UNAVAILABLE / 503</span>
+        <span className="font-mono text-[10px] text-amber-300/80">N/D · UNAVAILABLE / 503</span>
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto sinse-scroll p-4 space-y-2 text-[11px]">
         <p className="font-medium text-amber-300">Capacidade não disponível no servidor</p>
@@ -278,7 +309,7 @@ function SessionManagementPanel() {
     <div className="h-full flex flex-col text-xs text-zinc-200 overflow-hidden">
       <div className="flex items-center justify-between px-4 py-2 border-b border-[#23262c] bg-[#111215] shrink-0">
         <span className="font-medium text-zinc-200">Session Management</span>
-        <span className="font-mono text-[10px] text-amber-300">UNAVAILABLE (MULTI-SESSÃO)</span>
+        <span className="font-mono text-[10px] text-amber-300/80">N/D · UNAVAILABLE</span>
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto sinse-scroll p-4 space-y-5 text-[11px]">
@@ -363,26 +394,27 @@ export function AdminConsoleView({ onExitAdmin }: { onExitAdmin: () => void }) {
       </header>
 
       <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
-        {/* Tabela compacta agrupada — 8 linhas congeladas */}
+        {/* Navegação lateral: 4 áreas principais + domínio isolado separado */}
         <aside
           aria-label="Navegação administrativa"
-          className="shrink-0 w-full md:w-64 border-b md:border-b-0 md:border-r border-[#23262c] bg-[#0f1013] overflow-y-auto sinse-scroll"
+          className="shrink-0 w-full md:w-64 border-b md:border-b-0 md:border-r border-[#23262c] bg-[#0f1013] flex flex-col justify-between overflow-y-auto sinse-scroll"
         >
-          <table className="w-full border-collapse text-left text-[11px]">
+          <table aria-label="Menu principal de administração" className="w-full border-collapse text-left text-[11px]">
             <tbody>
-              {ADMIN_SKELETON_GROUPS.map((grp) => (
+              {ADMIN_MAIN_GROUPS.map((grp) => (
                 <Fragment key={grp.group}>
                   <tr className="bg-[#111215] border-y border-[#23262c] first:border-t-0">
                     <th
                       colSpan={2}
                       scope="colgroup"
-                      className="px-3 py-1 font-mono text-[9px] font-medium tracking-wider uppercase text-zinc-500"
+                      className="px-3 py-1 font-mono text-[9px] font-medium tracking-wider uppercase text-zinc-400"
                     >
                       {grp.group}
                     </th>
                   </tr>
                   {grp.rows.map((row) => {
                     const active = section === row.id;
+                    const primary = isPrimaryStatus(row.status);
                     return (
                       <tr
                         key={row.id}
@@ -396,14 +428,26 @@ export function AdminConsoleView({ onExitAdmin }: { onExitAdmin: () => void }) {
                             onClick={() => setSection(row.id)}
                             aria-current={active ? 'page' : undefined}
                             className={`w-full px-3 py-1.5 text-left cursor-pointer ${
-                              active ? 'text-zinc-100 font-medium' : 'text-zinc-300'
+                              active
+                                ? primary
+                                  ? 'text-zinc-100 font-medium'
+                                  : 'text-zinc-300 font-medium'
+                                : primary
+                                  ? 'text-zinc-200'
+                                  : 'text-zinc-500 hover:text-zinc-400'
                             }`}
                           >
-                            {row.label}
+                            <span className="block">{row.label}</span>
+                            {row.substatus && (
+                              <span className="block font-mono text-[9px] tracking-wide text-zinc-500/90 mt-0.5">
+                                {row.substatus}
+                                {row.note ? ` · ${row.note}` : ''}
+                              </span>
+                            )}
                           </button>
                         </td>
                         <td
-                          className={`px-3 py-1.5 text-right font-mono text-[10px] whitespace-nowrap ${statusTone(
+                          className={`px-3 py-1.5 text-right font-mono text-[10px] whitespace-nowrap align-top ${statusTone(
                             row.status,
                           )}`}
                         >
@@ -416,6 +460,35 @@ export function AdminConsoleView({ onExitAdmin }: { onExitAdmin: () => void }) {
               ))}
             </tbody>
           </table>
+
+          {/* Domínio isolado — explicitamente fora do menu admin principal */}
+          <div
+            role="region"
+            aria-label="Domínio isolado"
+            className="mt-4 md:mt-auto border-t border-[#2c3038] bg-[#0c0d10] shrink-0"
+          >
+            <div className="px-3 py-1 border-b border-[#1f2229] flex items-center justify-between">
+              <span className="font-mono text-[9px] font-medium tracking-wider uppercase text-[#e0bd6d]/90">
+                Domínio Isolado
+              </span>
+              <span className="font-mono text-[9px] text-zinc-500">separado</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSection(ADMIN_ISOLATED_ROW.id)}
+              aria-current={section === ADMIN_ISOLATED_ROW.id ? 'page' : undefined}
+              className={`w-full px-3 py-2 flex items-center justify-between gap-2 text-left text-[11px] transition-colors cursor-pointer ${
+                section === ADMIN_ISOLATED_ROW.id
+                  ? 'bg-zinc-800/80 text-zinc-100 font-medium'
+                  : 'text-zinc-300 hover:bg-zinc-800/35'
+              }`}
+            >
+              <span>{ADMIN_ISOLATED_ROW.label}</span>
+              <span className={`font-mono text-[10px] whitespace-nowrap ${statusTone('ISOLADO')}`}>
+                {ADMIN_ISOLATED_ROW.status}
+              </span>
+            </button>
+          </div>
         </aside>
 
         {/* Superfície do módulo seleccionado */}

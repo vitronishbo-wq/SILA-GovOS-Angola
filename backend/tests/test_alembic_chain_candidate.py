@@ -30,16 +30,15 @@ def _extract_revision_meta(py_file: Path) -> tuple[str | None, str | None]:
 
 
 class AlembicChainAndCandidateTest(unittest.TestCase):
-    def test_active_alembic_head_is_strictly_0005_audit_append_only(self) -> None:
+    def test_active_alembic_head_is_strictly_0004(self) -> None:
         files = sorted(p for p in VERSIONS_DIR.glob("*.py") if not p.name.startswith("__"))
-        self.assertEqual(len(files), 5, f"Unexpected active Alembic revisions: {[f.name for f in files]}")
+        self.assertEqual(len(files), 4, f"Unexpected active Alembic revisions: {[f.name for f in files]}")
 
         revisions: dict[str, str | None] = {}
         for py_file in files:
-            self.assertNotEqual(
-                py_file.name,
-                "0005_dossiers_triage.py",
-                "0005_dossiers_triage must remain isolated in versions_candidate/",
+            self.assertFalse(
+                py_file.name.startswith("0005"),
+                f"Candidate 0005 revision must remain isolated in versions_candidate/: {py_file.name}",
             )
             rev, down = _extract_revision_meta(py_file)
             self.assertIsNotNone(rev, f"Missing revision in {py_file.name}")
@@ -47,15 +46,22 @@ class AlembicChainAndCandidateTest(unittest.TestCase):
 
         parents = {down for down in revisions.values() if down is not None}
         heads = sorted(set(revisions.keys()) - parents)
-        self.assertEqual(heads, ["0005_audit_events_append_only"])
-        self.assertEqual(revisions["0005_audit_events_append_only"], "0004_abac_clearance")
+        self.assertEqual(heads, ["0004_abac_clearance"])
         self.assertEqual(revisions["0004_abac_clearance"], "0003_metadata_ver_append_only")
         self.assertEqual(revisions["0003_metadata_ver_append_only"], "0002_metadata_crosslink_jobs")
         self.assertEqual(revisions["0002_metadata_crosslink_jobs"], "0001_initial_foundation")
         self.assertIsNone(revisions["0001_initial_foundation"])
 
-        active_0005 = VERSIONS_DIR / "0005_audit_events_append_only.py"
-        src_0005 = active_0005.read_text(encoding="utf-8")
+    def test_candidate_0005_audit_events_append_only_isolated_and_aligned(self) -> None:
+        candidate_0005 = ROOT / "backend" / "alembic" / "versions_candidate" / "0005_audit_events_append_only.py"
+        self.assertTrue(candidate_0005.is_file())
+        self.assertFalse((VERSIONS_DIR / "0005_audit_events_append_only.py").exists())
+
+        rev, down = _extract_revision_meta(candidate_0005)
+        self.assertEqual(rev, "0005_audit_events_append_only")
+        self.assertEqual(down, "0004_abac_clearance")
+
+        src_0005 = candidate_0005.read_text(encoding="utf-8")
         for token in (
             "def upgrade() -> None:",
             "def downgrade() -> None:",
