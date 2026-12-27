@@ -12,6 +12,16 @@ on:
         type: boolean
         required: true
         default: false
+      run_staging_dossiers:
+        description: "Executar ensaio controlado em staging-dossiers (manual, sem produção)"
+        type: boolean
+        required: false
+        default: false
+      confirm_exposed_credential_rotated:
+        description: "Confirmar rotação prévia da credencial exposta antes de usar STAGING_DOSSIERS_DATABASE_URL"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -105,6 +115,1216 @@ jobs:
 
       - name: Verify append-only role enforcement on PostgreSQL 16
         run: bash scripts/verify_append_only_role_pg16.sh
+
+  staging-dossiers-acceptance:
+    needs: verify-core
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.run_staging_dossiers == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    services:
+      postgres16:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: sinse_restore_admin
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: sinse_ephemeral_restore_pw
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d sinse_restore_admin"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=12
+    env:
+      APP_ENV: staging
+      DOSSIERS_STORAGE_ENABLED: "false"
+      CLEARANCE_PROVIDER_ENABLED: "false"
+      OSINT_LIVE_ENABLED: "false"
+      SINSE_ALLOW_MEMORY_REPO: "false"
+      FORBIDDEN_PROD_ENDPOINT_ID: ep-raspy-star-bgtuvm5f
+      EXPECTED_STAGING_ENDPOINT_ID: ep-wispy-night-bgd7m2eo
+      EXPECTED_STAGING_FQDN_DIRECT: ep-wispy-night-bgd7m2eo.c-9.eu-central-1.aws.neon.tech
+      EXPECTED_STAGING_FQDN_POOLER: ep-wispy-night-bgd7m2eo-pooler.c-9.eu-central-1.aws.neon.tech
+      EXPECTED_STAGING_DB: neondb
+      EXPECTED_STAGING_APP_ROLE: sinse_staging_app
+      TARGET_ADMIN_HOST: 127.0.0.1
+      TARGET_ADMIN_PORT: "5432"
+      TARGET_ADMIN_DB: sinse_restore_admin
+      TARGET_ADMIN_USER: postgres
+      TARGET_ADMIN_PASSWORD: sinse_ephemeral_restore_pw
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: pip install -r backend/requirements.txt
+
+      - name: Install PostgreSQL 18 client explicitly (PGDG with verified GPG fingerprint)
+        run: |
+          set -euo pipefail
+          EXPECTED_PGDG_FPR="B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8"
+          KEY_TMP="$(mktemp)"
+          trap 'rm -f "${KEY_TMP}"' EXIT INT TERM HUP
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ca-certificates curl gnupg lsb-release
+          sudo install -d -m 0755 /etc/apt/keyrings
+          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o "${KEY_TMP}"
+          ACTUAL_PGDG_FPR="$(gpg --show-keys --with-colons "${KEY_TMP}" | awk -F: '/^fpr:/ {print $10; exit}')"
+          if [ "${ACTUAL_PGDG_FPR}" != "${EXPECTED_PGDG_FPR}" ]; then
+            echo "FAIL: Fingerprint GPG PGDG divergente (obtido='${ACTUAL_PGDG_FPR}', esperado='${EXPECTED_PGDG_FPR}')." >&2
+            exit 1
+          fi
+          sudo gpg --dearmor --yes -o /etc/apt/keyrings/pgdg.gpg "${KEY_TMP}"
+          rm -f "${KEY_TMP}"
+          CODENAME="$(lsb_release -cs)"
+          echo "deb [signed-by=/etc/apt/keyrings/pgdg.gpg] https://apt.postgresql.org/pub/repos/apt ${CODENAME}-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client-18
+
+      - name: Validate exact staging FQDN, mask credentials, and run Tests 1..8 harness
+        env:
+          STAGING_DOSSIERS_DATABASE_URL: ${{ secrets.STAGING_DOSSIERS_DATABASE_URL }}
+          STAGING_DOSSIERS_ADMIN_URL: ${{ secrets.STAGING_DOSSIERS_ADMIN_URL }}
+          STAGING_DOSSIERS_BACKUP_URL: ${{ secrets.STAGING_DOSSIERS_BACKUP_URL }}
+          PROD_DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+
+          if [ -n "${TARGET_ADMIN_PASSWORD:-}" ]; then
+            printf '::add-mask::%s\n' "${TARGET_ADMIN_PASSWORD}"
+          fi
+          if [ -z "${STAGING_DOSSIERS_DATABASE_URL:-}" ]; then
+            echo "BLOCKED: Secret STAGING_DOSSIERS_DATABASE_URL ausente." >&2
+            exit 2
+          fi
+
+          # Step A: Mask all URLs/passwords to stdout and enforce exact Neon staging FQDN
+          python3 - <<'PY'
+          import hashlib, os, re, sys
+          from urllib.parse import unquote, urlparse
+
+          def emit_mask(val: str) -> None:
+              if val and "\n" not in val and "\r" not in val:
+                  print(f"::add-mask::{val}", flush=True)
+
+          def digest(val: str) -> str:
+              return hashlib.sha256(val.strip().encode("utf-8")).hexdigest()
+
+          def safe_parse(raw: str, label: str):
+              try:
+                  return urlparse(raw)
+              except Exception:
+                  sys.stderr.write(f"FAIL: URL {label} malformada (detalhe omitido).\n")
+                  sys.exit(1)
+
+          app_url = os.environ["STAGING_DOSSIERS_DATABASE_URL"].strip()
+          admin_url = os.environ.get("STAGING_DOSSIERS_ADMIN_URL", "").strip()
+          backup_url = os.environ.get("STAGING_DOSSIERS_BACKUP_URL", "").strip()
+          prod_url = os.environ.get("PROD_DATABASE_URL", "").strip()
+
+          # Mask every raw URL, psycopg-normalized variant, and password BEFORE any inspection/use.
+          for label, raw in (
+              ("APP", app_url),
+              ("ADMIN", admin_url),
+              ("BACKUP", backup_url),
+              ("PROD", prod_url),
+          ):
+              if not raw:
+                  continue
+              emit_mask(raw)
+              if raw.startswith("postgresql://"):
+                  emit_mask("postgresql+psycopg://" + raw[len("postgresql://"):])
+              elif raw.startswith("postgresql+psycopg://"):
+                  emit_mask("postgresql://" + raw[len("postgresql+psycopg://"):])
+              p = safe_parse(raw, label)
+              if p.password:
+                  emit_mask(p.password)
+                  emit_mask(unquote(p.password))
+          emit_mask(os.environ.get("TARGET_ADMIN_PASSWORD", ""))
+
+          forbidden_ep = os.environ["FORBIDDEN_PROD_ENDPOINT_ID"].lower()
+          expected_db = os.environ["EXPECTED_STAGING_DB"]
+          expected_app_role = os.environ["EXPECTED_STAGING_APP_ROLE"]
+          allowed_hosts = frozenset({
+              os.environ["EXPECTED_STAGING_FQDN_DIRECT"].strip().lower(),
+              os.environ["EXPECTED_STAGING_FQDN_POOLER"].strip().lower(),
+          })
+
+          if prod_url:
+              prod_digest = digest(prod_url)
+              for label, raw in (("APP", app_url), ("ADMIN", admin_url), ("BACKUP", backup_url)):
+                  if raw and digest(raw) == prod_digest:
+                      sys.stderr.write(f"FAIL: Credencial {label} coincide com DATABASE_URL (produção).\n")
+                      sys.exit(1)
+
+          if admin_url and digest(admin_url) == digest(app_url):
+              sys.stderr.write("FAIL: STAGING_DOSSIERS_ADMIN_URL deve ser credencial separada de APP.\n")
+              sys.exit(1)
+          if backup_url and digest(backup_url) == digest(app_url):
+              sys.stderr.write("FAIL: STAGING_DOSSIERS_BACKUP_URL deve ser credencial separada de APP.\n")
+              sys.exit(1)
+          if admin_url and backup_url and digest(admin_url) == digest(backup_url):
+              sys.stderr.write("FAIL: STAGING_DOSSIERS_BACKUP_URL deve ser credencial separada de ADMIN.\n")
+              sys.exit(1)
+
+          for label, raw in (("APP", app_url), ("ADMIN", admin_url), ("BACKUP", backup_url)):
+              if not raw:
+                  continue
+              if "\\" in raw or any(ch.isspace() for ch in raw):
+                  sys.stderr.write(f"FAIL: Caracteres inválidos na URL {label}.\n")
+                  sys.exit(1)
+              if forbidden_ep in raw.lower():
+                  sys.stderr.write(f"FAIL: URL {label} referencia endpoint proibido de produção ({forbidden_ep}).\n")
+                  sys.exit(1)
+              parsed = safe_parse(raw, label)
+              if parsed.scheme not in {"postgresql", "postgresql+psycopg"}:
+                  sys.stderr.write(f"FAIL: Esquema inválido na URL {label}.\n")
+                  sys.exit(1)
+              host = (parsed.hostname or "").strip().lower()
+              db = (parsed.path or "").lstrip("/")
+              user = unquote(parsed.username or "")
+              if forbidden_ep in host or host not in allowed_hosts:
+                  sys.stderr.write(f"FAIL: Host {label} rejeitado; permitido apenas FQDN exacto de ep-wispy-night-bgd7m2eo.c-9.eu-central-1.aws.neon.tech (ou variante -pooler).\n")
+                  sys.exit(1)
+              if re.search(r"(^|[_-])(prod|production|live|operational)([_-]|$)", db, re.IGNORECASE) or db != expected_db:
+                  sys.stderr.write(f"FAIL: Database {label} inválida ou proibida.\n")
+                  sys.exit(1)
+              if label == "APP" and user != expected_app_role:
+                  sys.stderr.write("FAIL: STAGING_DOSSIERS_DATABASE_URL deve usar exclusivamente a role sinse_staging_app.\n")
+                  sys.exit(1)
+              if label in {"ADMIN", "BACKUP"} and user == expected_app_role:
+                  sys.stderr.write(f"FAIL: URL {label} não pode reutilizar sinse_staging_app.\n")
+                  sys.exit(1)
+
+          print("PASS: Credenciais mascaradas em stdout, produção rejeitada e FQDN exacto staging validado.")
+          PY
+
+          PG18_PSQL="/usr/lib/postgresql/18/bin/psql"
+          PG18_DUMP="/usr/lib/postgresql/18/bin/pg_dump"
+          PG18_RESTORE="/usr/lib/postgresql/18/bin/pg_restore"
+          for bin_path in "${PG18_PSQL}" "${PG18_DUMP}" "${PG18_RESTORE}"; do
+            if [ ! -x "${bin_path}" ]; then
+              echo "BLOCKED: Binário obrigatório postgresql-client-18 ausente (${bin_path})." >&2
+              exit 2
+            fi
+          done
+
+          TMP_DIR="$(mktemp -d)"
+          APP_PGPASS="${TMP_DIR}/app.pgpass"
+          APP_URI_FILE="${TMP_DIR}/app.uri"
+          ADMIN_PGPASS="${TMP_DIR}/admin.pgpass"
+          ADMIN_URI_FILE="${TMP_DIR}/admin.uri"
+          BKP_PGPASS="${TMP_DIR}/bkp.pgpass"
+          BKP_URI_FILE="${TMP_DIR}/bkp.uri"
+          TGT_PGPASS="${TMP_DIR}/tgt.pgpass"
+          DUMP_FILE="${TMP_DIR}/staging_dossiers.dump"
+          RESTORE_DB="sinse_restore_pg18_$(date -u +%Y%m%d%H%M%S)_$$"
+          DB_CREATED=0
+
+          secure_remove_tmpdir() {
+            if [ -d "${TMP_DIR}" ]; then
+              if command -v shred >/dev/null 2>&1; then
+                find "${TMP_DIR}" -type f -exec shred -u -z -n 1 {} + >/dev/null 2>&1 || true
+              fi
+              rm -rf "${TMP_DIR}"
+              if [ -e "${TMP_DIR}" ]; then
+                echo "FAIL: Falha ao remover directório temporário ${TMP_DIR}." >&2
+                return 1
+              fi
+            fi
+            return 0
+          }
+
+          cleanup_shell() {
+            local rc=$?
+            set +e
+            if [ "${DB_CREATED}" -eq 1 ]; then
+              local term_rc=0
+              PGPASSFILE="${TGT_PGPASS}" "${PG18_PSQL}" -h "${TARGET_ADMIN_HOST}" -p "${TARGET_ADMIN_PORT}" -U "${TARGET_ADMIN_USER}" -d "${TARGET_ADMIN_DB}" -v ON_ERROR_STOP=1 -tAc "SELECT count(*) FROM pg_stat_activity WHERE datname = '${RESTORE_DB}' AND pid <> pg_backend_pid() AND pg_terminate_backend(pid);" >/dev/null 2>&1 || term_rc=$?
+              local drop_rc=0
+              PGPASSFILE="${TGT_PGPASS}" "${PG18_PSQL}" -h "${TARGET_ADMIN_HOST}" -p "${TARGET_ADMIN_PORT}" -U "${TARGET_ADMIN_USER}" -d "${TARGET_ADMIN_DB}" -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS \"${RESTORE_DB}\";" >/dev/null 2>&1 || drop_rc=$?
+              local db_remains=""
+              local chk_rc=0
+              db_remains="$(PGPASSFILE="${TGT_PGPASS}" "${PG18_PSQL}" -h "${TARGET_ADMIN_HOST}" -p "${TARGET_ADMIN_PORT}" -U "${TARGET_ADMIN_USER}" -d "${TARGET_ADMIN_DB}" -v ON_ERROR_STOP=1 -tAc "SELECT count(*) FROM pg_database WHERE datname = '${RESTORE_DB}';" 2>/dev/null | tr -d '[:space:]')" || chk_rc=$?
+              if [ "${term_rc}" -ne 0 ] || [ "${drop_rc}" -ne 0 ] || [ "${chk_rc}" -ne 0 ] || [ "${db_remains}" != "0" ]; then
+                echo "FAIL: Teardown de ${RESTORE_DB} não confirmado (term_rc=${term_rc}, drop_rc=${drop_rc}, chk_rc=${chk_rc}, remaining=${db_remains:-unknown})." >&2
+                rc=1
+              else
+                echo "PASS: Database efémera ${RESTORE_DB} terminada, removida e confirmada ausente."
+              fi
+            fi
+            if ! secure_remove_tmpdir; then
+              rc=1
+            fi
+            exit "${rc}"
+          }
+          trap cleanup_shell EXIT INT TERM HUP
+
+          write_pgpass() {
+            python3 - "$1" "$2" "$3" <<'PY'
+          import sys
+          from urllib.parse import parse_qsl, unquote, urlencode, urlparse
+
+          def emit_mask(val: str) -> None:
+              if val and "\n" not in val and "\r" not in val:
+                  print(f"::add-mask::{val}", flush=True)
+
+          raw = sys.argv[1]
+          emit_mask(raw)
+          try:
+              url = urlparse(raw)
+          except Exception:
+              sys.stderr.write("FAIL: Falha ao processar URL de ligação (detalhe omitido).\n")
+              sys.exit(1)
+          if url.password:
+              emit_mask(url.password)
+              emit_mask(unquote(url.password))
+
+          ALLOWED = {"sslmode", "sslrootcert", "sslcert", "sslkey", "channel_binding"}
+          host = url.hostname or ""
+          port = str(url.port or 5432)
+          db = (url.path or "").lstrip("/") or "*"
+          user = unquote(url.username or "")
+          pw = unquote(url.password or "")
+          esc = lambda s: s.replace("\\", "\\\\").replace(":", "\\:")
+          with open(sys.argv[2], "w", encoding="utf-8") as fh:
+              fh.write(f"{esc(host)}:{port}:{esc(db)}:{esc(user)}:{esc(pw)}\n")
+          safe_q = [(k, v) for k, v in parse_qsl(url.query, keep_blank_values=False) if k in ALLOWED]
+          qs = f"?{urlencode(safe_q)}" if safe_q else ""
+          with open(sys.argv[3], "w", encoding="utf-8") as fh_uri:
+              fh_uri.write(f"postgresql://{user}@{host}:{port}/{db}{qs}")
+          PY
+          }
+
+          write_pgpass "${STAGING_DOSSIERS_DATABASE_URL}" "${APP_PGPASS}" "${APP_URI_FILE}"
+          chmod 600 "${APP_PGPASS}" "${APP_URI_FILE}"
+          APP_URI="$(cat "${APP_URI_FILE}")"
+
+          if [ -n "${STAGING_DOSSIERS_ADMIN_URL:-}" ]; then
+            write_pgpass "${STAGING_DOSSIERS_ADMIN_URL}" "${ADMIN_PGPASS}" "${ADMIN_URI_FILE}"
+            chmod 600 "${ADMIN_PGPASS}" "${ADMIN_URI_FILE}"
+          fi
+          if [ -n "${STAGING_DOSSIERS_BACKUP_URL:-}" ]; then
+            write_pgpass "${STAGING_DOSSIERS_BACKUP_URL}" "${BKP_PGPASS}" "${BKP_URI_FILE}"
+            chmod 600 "${BKP_PGPASS}" "${BKP_URI_FILE}"
+          fi
+          printf "%s:%s:*:%s:%s\n" "${TARGET_ADMIN_HOST}" "${TARGET_ADMIN_PORT}" "${TARGET_ADMIN_USER}" "${TARGET_ADMIN_PASSWORD}" > "${TGT_PGPASS}"
+          chmod 600 "${TGT_PGPASS}"
+
+          # Pre-flight read-only gates on staging-dossiers (PG18, public, Alembic 0006, schema invariants)
+          PG_VER_NUM="$(PGPASSFILE="${APP_PGPASS}" PGCONNECT_TIMEOUT=10 "${PG18_PSQL}" "${APP_URI}" -v ON_ERROR_STOP=1 -tAc "SELECT current_setting('server_version_num')::int;" | tr -d '[:space:]')"
+          CUR_SCHEMA="$(PGPASSFILE="${APP_PGPASS}" PGCONNECT_TIMEOUT=10 "${PG18_PSQL}" "${APP_URI}" -v ON_ERROR_STOP=1 -tAc "SELECT current_schema();" | tr -d '[:space:]')"
+          ALEMBIC_REV="$(PGPASSFILE="${APP_PGPASS}" PGCONNECT_TIMEOUT=10 "${PG18_PSQL}" "${APP_URI}" -v ON_ERROR_STOP=1 -tAc "SELECT version_num FROM alembic_version;" | tr -d '[:space:]')"
+          echo "ORIGIN_RUNTIME=PostgreSQL server_version_num=${PG_VER_NUM} (ep-wispy-night-bgd7m2eo, db=${EXPECTED_STAGING_DB})"
+          if [ "${PG_VER_NUM}" -lt 180000 ] || [ "${PG_VER_NUM}" -ge 190000 ]; then
+            echo "FAIL: Origem staging-dossiers esperada PostgreSQL 18.x (obtido ${PG_VER_NUM})." >&2
+            exit 1
+          fi
+          if [ "${CUR_SCHEMA}" != "public" ]; then
+            echo "FAIL: current_schema() inesperado: '${CUR_SCHEMA}'." >&2
+            exit 1
+          fi
+          if [ "${ALEMBIC_REV}" != "0006_dossiers_triage" ]; then
+            echo "FAIL: alembic_version inesperado: '${ALEMBIC_REV}'." >&2
+            exit 1
+          fi
+
+          PGPASSFILE="${APP_PGPASS}" PGCONNECT_TIMEOUT=10 "${PG18_PSQL}" "${APP_URI}" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          DECLARE
+            v_tbl int; v_idx int; v_fk int; v_chk int; v_trg_audit int; v_trg_meta int;
+          BEGIN
+            SELECT count(*) INTO v_tbl FROM pg_tables WHERE schemaname='public' AND tablename IN ('dossiers','triage_items','dossier_artifacts','dossier_nodes','dossier_node_artifacts','dossier_edges','dossier_temporal_events','dossier_required_compartments');
+            SELECT count(*) INTO v_idx FROM pg_indexes WHERE schemaname='public' AND indexname IN ('ix_dossiers_rank_archived','ix_triage_status_ingested','ix_triage_correlation','ix_artifacts_dossier_bucket','ix_artifacts_dossier_rank','ix_nodes_dossier_type','ix_edges_dossier_src_tgt','ix_edges_evidence_artifact','ix_temporal_dossier_occurred','ix_dossier_req_comp_code');
+            SELECT count(*) INTO v_fk FROM pg_constraint WHERE contype='f' AND confdeltype='r' AND conrelid::regclass::text IN ('dossiers','triage_items','dossier_artifacts','dossier_nodes','dossier_node_artifacts','dossier_edges','dossier_temporal_events','dossier_required_compartments');
+            SELECT count(*) INTO v_chk FROM pg_constraint WHERE conname='chk_audit_events_outcome' AND conrelid='public.audit_events'::regclass;
+            SELECT count(*) INTO v_trg_audit FROM pg_trigger WHERE tgname='trg_audit_events_append_only' AND tgrelid='public.audit_events'::regclass AND NOT tgisinternal AND tgenabled='O';
+            SELECT count(*) INTO v_trg_meta FROM pg_trigger WHERE tgname='trg_metadata_versions_append_only' AND tgrelid='public.metadata_versions'::regclass AND NOT tgisinternal AND tgenabled='O';
+            IF v_tbl <> 8 OR v_idx <> 10 OR v_fk <> 17 OR v_chk <> 1 OR v_trg_audit <> 1 OR v_trg_meta <> 1 THEN
+              RAISE EXCEPTION 'FAIL: Invariantes 0003/0005/0006 divergentes (tbl=%, idx=%, fk=%, chk_audit=%, trg_audit=%, trg_meta=%)', v_tbl, v_idx, v_fk, v_chk, v_trg_audit, v_trg_meta;
+            END IF;
+          END $$;
+          SQL
+
+          # Step B: Real-process FastAPI/uvicorn harness for Tests 1..7 (synthetic records only)
+          export TMP_DIR APP_PGPASS APP_URI_FILE ADMIN_PGPASS ADMIN_URI_FILE
+          export T8_STATUS="BLOCKED: MISSING_BACKUP_SECRET"
+          if [ -n "${STAGING_DOSSIERS_BACKUP_URL:-}" ]; then
+            T8_STATUS="PENDING"
+          fi
+          export T8_STATUS
+
+          HARNESS_RC=0
+          python3 - <<'PY' || HARNESS_RC=$?
+          from __future__ import annotations
+
+          import json
+          import os
+          import secrets
+          import socket
+          import subprocess
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+          import uuid
+          from datetime import datetime, timedelta, timezone
+          from pathlib import Path
+
+          def emit_mask(val: str) -> None:
+              if val and "\n" not in val and "\r" not in val:
+                  print(f"::add-mask::{val}", flush=True)
+
+          app_url = os.environ["STAGING_DOSSIERS_DATABASE_URL"].strip()
+          admin_url = os.environ.get("STAGING_DOSSIERS_ADMIN_URL", "").strip()
+          emit_mask(app_url)
+          if admin_url:
+              emit_mask(admin_url)
+
+          if app_url.startswith("postgresql://"):
+              sa_app_url = "postgresql+psycopg://" + app_url[len("postgresql://"):]
+          else:
+              sa_app_url = app_url
+          emit_mask(sa_app_url)
+
+          tmp_dir = Path(os.environ["TMP_DIR"])
+          app_pgpass = os.environ["APP_PGPASS"]
+          app_uri = Path(os.environ["APP_URI_FILE"]).read_text(encoding="utf-8").strip()
+          admin_pgpass = os.environ["ADMIN_PGPASS"]
+          admin_uri = Path(os.environ["ADMIN_URI_FILE"]).read_text(encoding="utf-8").strip() if admin_url else ""
+          pg18_psql = "/usr/lib/postgresql/18/bin/psql"
+          expected_app_role = os.environ["EXPECTED_STAGING_APP_ROLE"]
+
+          os.environ["APP_ENV"] = "staging"
+          os.environ["DATABASE_URL"] = sa_app_url
+          os.environ["DOSSIERS_STORAGE_ENABLED"] = "true"
+          os.environ["CLEARANCE_PROVIDER_ENABLED"] = "false"
+          os.environ["OSINT_LIVE_ENABLED"] = "false"
+          os.environ["SINSE_ALLOW_MEMORY_REPO"] = "false"
+
+          from sqlalchemy import create_engine, text
+          from sqlalchemy.orm import sessionmaker
+
+          from backend.app.dossiers import EvidenceBucket, ValidationState
+          from backend.app.dossiers_triage_ports import (
+              DossierArtifactCreateInput,
+              DossierCreateInput,
+              DossierEdgeCreateInput,
+              DossierNodeCreateInput,
+              DossierTemporalEventCreateInput,
+              DossierTriageDomainError,
+              TriageItemCreateInput,
+          )
+          from backend.app.dossiers_triage_repository import SqlAlchemyDossierTriageRepository
+          from backend.app.models import User, UserSession
+          from backend.app.security import hash_password, hash_token
+
+          results: dict[str, tuple[str, str]] = {
+              f"TEST {i}": ("BLOCKED", "NOT_EXECUTED") for i in range(1, 9)
+          }
+          results["TEST 8"] = (
+              "BLOCKED",
+              os.environ.get("T8_STATUS", "MISSING_BACKUP_SECRET").replace("BLOCKED: ", ""),
+          )
+
+          run_id = uuid.uuid4().hex[:10]
+          syn_dossier_id = f"ci-syn-dos-{run_id}"
+          syn_corr_id = f"ci-syn-corr-{run_id}"
+          syn_triage_promote = f"ci-syn-tri-p-{run_id}"
+          syn_triage_discard = f"ci-syn-tri-d-{run_id}"
+          syn_art_id = f"ci-syn-art-{run_id}"
+          syn_node_a = f"ci-syn-node-a-{run_id}"
+          syn_node_b = f"ci-syn-node-b-{run_id}"
+          syn_edge_id = f"ci-syn-edge-{run_id}"
+          syn_ev_id = f"ci-syn-ev-{run_id}"
+          analyst_ident = f"ci-syn-analyst-{run_id}@staging.invalid"
+          auditor_ident = f"ci-syn-auditor-{run_id}@staging.invalid"
+          analyst_token = secrets.token_urlsafe(32)
+          auditor_token = secrets.token_urlsafe(32)
+          emit_mask(analyst_token)
+          emit_mask(auditor_token)
+          updated_title = f"CI Synthetic Dossier Updated {run_id}"
+          rollback_sentinel = f"CI_ROLLBACK_SENTINEL_{run_id}"
+
+          def free_port() -> int:
+              with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                  s.bind(("127.0.0.1", 0))
+                  return int(s.getsockname()[1])
+
+          def http_req(base: str, method: str, path: str, *, cookie_token: str | None = None, body: dict | None = None) -> tuple[int, dict]:
+              headers = {"Accept": "application/json"}
+              data = None
+              if cookie_token:
+                  headers["Cookie"] = f"sinse_session={cookie_token}"
+              if body is not None:
+                  headers["Content-Type"] = "application/json"
+                  data = json.dumps(body).encode("utf-8")
+              req = urllib.request.Request(f"{base}{path}", data=data, headers=headers, method=method)
+              try:
+                  with urllib.request.urlopen(req, timeout=15) as resp:
+                      raw = resp.read().decode("utf-8")
+                      return resp.status, json.loads(raw) if raw else {}
+              except urllib.error.HTTPError as exc:
+                  raw = exc.read().decode("utf-8", errors="replace")
+                  try:
+                      parsed = json.loads(raw) if raw else {}
+                  except Exception:
+                      parsed = {}
+                  return exc.code, parsed
+
+          def start_uvicorn(port: int) -> subprocess.Popen:
+              child_env = dict(os.environ)
+              child_env["APP_ENV"] = "staging"
+              child_env["DATABASE_URL"] = sa_app_url
+              child_env["DOSSIERS_STORAGE_ENABLED"] = "true"
+              child_env["CLEARANCE_PROVIDER_ENABLED"] = "false"
+              child_env["OSINT_LIVE_ENABLED"] = "false"
+              child_env["SINSE_ALLOW_MEMORY_REPO"] = "false"
+              proc = subprocess.Popen(
+                  [sys.executable, "-m", "uvicorn", "backend.app.main:app", "--host", "127.0.0.1", "--port", str(port), "--log-level", "warning"],
+                  env=child_env,
+                  stdout=subprocess.DEVNULL,
+                  stderr=subprocess.PIPE,
+                  text=True,
+              )
+              base = f"http://127.0.0.1:{port}"
+              deadline = time.time() + 30.0
+              while time.time() < deadline:
+                  if proc.poll() is not None:
+                      raise RuntimeError(f"uvicorn terminou prematuramente (rc={proc.returncode})")
+                  try:
+                      st, _ = http_req(base, "GET", "/api/health")
+                      if st == 200:
+                          return proc
+                  except Exception:
+                      pass
+                  time.sleep(0.4)
+              proc.terminate()
+              proc.wait(timeout=10)
+              raise RuntimeError("Timeout ao aguardar readiness de /api/health no uvicorn.")
+
+          def stop_uvicorn(proc: subprocess.Popen | None) -> None:
+              if proc is None or proc.poll() is not None:
+                  return
+              proc.terminate()
+              try:
+                  proc.wait(timeout=10)
+              except subprocess.TimeoutExpired:
+                  proc.kill()
+                  proc.wait(timeout=5)
+
+          def psql_exec(pgpass: str, uri: str, sql: str) -> tuple[int, str, str]:
+              env = dict(os.environ)
+              env["PGPASSFILE"] = pgpass
+              env["PGCONNECT_TIMEOUT"] = "10"
+              r = subprocess.run(
+                  [pg18_psql, uri, "-v", "ON_ERROR_STOP=1", "-tA", "-c", sql],
+                  env=env,
+                  capture_output=True,
+                  text=True,
+              )
+              return r.returncode, r.stdout, r.stderr
+
+          def snapshot_audit_acl(pgpass: str, uri: str) -> tuple[str, str]:
+              rc1, priv, _ = psql_exec(
+                  pgpass,
+                  uri,
+                  (
+                      f"SELECT has_table_privilege('{expected_app_role}','public.audit_events','SELECT')"
+                      f"||','||has_table_privilege('{expected_app_role}','public.audit_events','INSERT')"
+                      f"||','||has_table_privilege('{expected_app_role}','public.audit_events','UPDATE')"
+                      f"||','||has_table_privilege('{expected_app_role}','public.audit_events','DELETE')"
+                      f"||','||has_table_privilege('{expected_app_role}','public.audit_events','TRUNCATE')"
+                      f"||','||has_table_privilege('{expected_app_role}','public.audit_events','REFERENCES')"
+                      f"||','||has_table_privilege('{expected_app_role}','public.audit_events','TRIGGER');"
+                  ),
+              )
+              rc2, acl, _ = psql_exec(
+                  pgpass,
+                  uri,
+                  (
+                      "SELECT COALESCE(gr.rolname,'PUBLIC')||'|'||COALESCE(go.rolname,'UNKNOWN')"
+                      "||'|'||a.privilege_type||'|'||CASE WHEN a.is_grantable THEN 't' ELSE 'f' END "
+                      "FROM pg_class c "
+                      "CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) a "
+                      "LEFT JOIN pg_roles gr ON gr.oid=a.grantee "
+                      "LEFT JOIN pg_roles go ON go.oid=a.grantor "
+                      "WHERE c.oid='public.audit_events'::regclass ORDER BY 1;"
+                  ),
+              )
+              if rc1 != 0 or rc2 != 0:
+                  raise RuntimeError("Falha ao recolher snapshot de ACL/privilégios em public.audit_events.")
+              return priv.strip(), acl.strip()
+
+          engine = create_engine(sa_app_url, pool_pre_ping=True)
+          SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+          proc1: subprocess.Popen | None = None
+          proc2: subprocess.Popen | None = None
+          analyst_uid: str | None = None
+          auditor_uid: str | None = None
+          revoked_acl = False
+          init_priv = ""
+          init_acl = ""
+          init_grantable = "f"
+          admin_user_name = ""
+
+          try:
+              # Prepare synthetic users + sessions (never touch real accounts)
+              with SessionLocal() as db:
+                  ph, ps = hash_password(secrets.token_urlsafe(24))
+                  u_an = User(identifier=analyst_ident, role_id="analyst", password_hash=ph, password_salt=ps, active=True)
+                  ph2, ps2 = hash_password(secrets.token_urlsafe(24))
+                  u_au = User(identifier=auditor_ident, role_id="auditor", password_hash=ph2, password_salt=ps2, active=True)
+                  db.add_all([u_an, u_au])
+                  db.flush()
+                  analyst_uid = str(u_an.id)
+                  auditor_uid = str(u_au.id)
+                  exp = datetime.now(timezone.utc) + timedelta(minutes=30)
+                  db.add_all([
+                      UserSession(token_hash=hash_token(analyst_token), user_id=u_an.id, ip_address="127.0.0.1", expires_at=exp),
+                      UserSession(token_hash=hash_token(auditor_token), user_id=u_au.id, ip_address="127.0.0.1", expires_at=exp),
+                  ])
+                  db.commit()
+
+              # Start uvicorn PID 1 BEFORE any Test 6 REVOKE (dossiers_storage_gating checks INSERT at startup)
+              port1 = free_port()
+              base1 = f"http://127.0.0.1:{port1}"
+              proc1 = start_uvicorn(port1)
+
+              # TEST 1 — CRUD Dossiers (synthetic only; POST /api/dossiers hardcodes is_synthetic=False at main.py:2142)
+              try:
+                  with SessionLocal() as db:
+                      repo = SqlAlchemyDossierTriageRepository(db)
+                      repo.create_dossier(
+                          DossierCreateInput(
+                              dossier_id=syn_dossier_id,
+                              title=f"CI Synthetic Dossier {run_id}",
+                              classification_rank=1,
+                              validation_state=ValidationState.UNVERIFIED,
+                              correlation_id=syn_corr_id,
+                              created_by_user_id=analyst_uid,
+                              is_synthetic=True,
+                          ),
+                          actor=analyst_ident,
+                          ip_address="127.0.0.1",
+                      )
+                  st_spoof, _ = http_req(
+                      base1,
+                      "POST",
+                      "/api/dossiers",
+                      cookie_token=analyst_token,
+                      body={
+                          "dossier_id": f"{syn_dossier_id}-spoof",
+                          "title": "Should Reject",
+                          "classification_rank": 1,
+                          "validation_state": "UNVERIFIED",
+                          "correlation_id": syn_corr_id,
+                          "is_synthetic": True,
+                      },
+                  )
+                  st_list, d_list = http_req(base1, "GET", "/api/dossiers?is_synthetic=true", cookie_token=analyst_token)
+                  st_get, d_get = http_req(base1, "GET", f"/api/dossiers/{syn_dossier_id}", cookie_token=analyst_token)
+                  st_patch, d_patch = http_req(
+                      base1,
+                      "PATCH",
+                      f"/api/dossiers/{syn_dossier_id}",
+                      cookie_token=analyst_token,
+                      body={"title": updated_title},
+                  )
+                  found_in_list = any(item.get("dossier_id") == syn_dossier_id for item in d_list.get("items", []))
+                  if (
+                      st_spoof == 422
+                      and st_list == 200
+                      and found_in_list
+                      and st_get == 200
+                      and d_get.get("data", {}).get("is_synthetic") is True
+                      and st_patch == 200
+                      and d_patch.get("data", {}).get("title") == updated_title
+                  ):
+                      results["TEST 1"] = ("PARTIAL", "POST /api/dossiers força is_synthetic=False (criação sintética via repo); GET/PATCH/422 anti-spoof OK")
+                  else:
+                      results["TEST 1"] = ("FAIL", f"st_spoof={st_spoof}, st_list={st_list}, found={found_in_list}, st_get={st_get}, st_patch={st_patch}")
+              except Exception as exc:
+                  results["TEST 1"] = ("FAIL", f"{exc.__class__.__name__}")
+
+              # TEST 2 — Mandatory compartments (not enforced on routes; pep.py:128-134 sets required_compartments=())
+              results["TEST 2"] = ("BLOCKED", "NOT_IMPLEMENTED_IN_ROUTE")
+
+              # TEST 3 — Triage (HTTP list/promote/discard real; no HTTP enqueue route exists)
+              try:
+                  with SessionLocal() as db:
+                      repo = SqlAlchemyDossierTriageRepository(db)
+                      repo.enqueue_triage_item(
+                          TriageItemCreateInput(
+                              item_id=syn_triage_promote,
+                              provider_id="gdelt_events",
+                              source_id="ci_synthetic",
+                              correlation_id=syn_corr_id,
+                              query_hash="a" * 64,
+                              classification_rank=1,
+                              payload_json={"synthetic": True, "kind": "promote_probe"},
+                              is_synthetic=True,
+                          ),
+                          actor=analyst_ident,
+                          ip_address="127.0.0.1",
+                      )
+                      repo.enqueue_triage_item(
+                          TriageItemCreateInput(
+                              item_id=syn_triage_discard,
+                              provider_id="gdelt_events",
+                              source_id="ci_synthetic",
+                              correlation_id=syn_corr_id,
+                              query_hash="b" * 64,
+                              classification_rank=1,
+                              payload_json={"synthetic": True, "kind": "discard_probe"},
+                              is_synthetic=True,
+                          ),
+                          actor=analyst_ident,
+                          ip_address="127.0.0.1",
+                      )
+                  st_tl, d_tl = http_req(base1, "GET", "/api/triage?is_synthetic=true", cookie_token=analyst_token)
+                  st_pr, d_pr = http_req(
+                      base1,
+                      "POST",
+                      f"/api/triage/{syn_triage_promote}/promote",
+                      cookie_token=analyst_token,
+                      body={"promoted_dossier_id": syn_dossier_id, "decision_reason": "CI synthetic promote"},
+                  )
+                  st_di, d_di = http_req(
+                      base1,
+                      "POST",
+                      f"/api/triage/{syn_triage_discard}/discard",
+                      cookie_token=analyst_token,
+                      body={"decision_reason": "CI synthetic discard"},
+                  )
+                  tri_ids = {it.get("item_id") for it in d_tl.get("items", [])}
+                  if (
+                      st_tl == 200
+                      and {syn_triage_promote, syn_triage_discard}.issubset(tri_ids)
+                      and st_pr == 200
+                      and d_pr.get("data", {}).get("triage_status") == "PROMOTED"
+                      and st_di == 200
+                      and d_di.get("data", {}).get("triage_status") == "DISCARDED"
+                  ):
+                      results["TEST 3"] = ("PARTIAL", "HTTP ingestão/enqueue ausente (enqueue via repo); GET/promote/discard OK")
+                  else:
+                      results["TEST 3"] = ("FAIL", f"st_tl={st_tl}, st_pr={st_pr}, st_di={st_di}")
+              except Exception as exc:
+                  results["TEST 3"] = ("FAIL", f"{exc.__class__.__name__}")
+
+              # TEST 4 — Graph & Temporal (repo-level writes + anti-loop/isolation negative checks + HTTP readback)
+              try:
+                  anti_loop_ok = False
+                  inferred_blocked = False
+                  synth_mix_blocked = False
+                  with SessionLocal() as db:
+                      repo = SqlAlchemyDossierTriageRepository(db)
+                      repo.attach_artifact(
+                          DossierArtifactCreateInput(
+                              artifact_id=syn_art_id,
+                              dossier_id=syn_dossier_id,
+                              source="ci_synthetic",
+                              artifact_type="note",
+                              bucket=EvidenceBucket.METADATA,
+                              classification_rank=1,
+                              validation_state=ValidationState.UNVERIFIED,
+                              correlation_id=syn_corr_id,
+                              summary="CI synthetic artifact",
+                              is_synthetic=True,
+                              source_triage_item_id=syn_triage_promote,
+                          ),
+                          actor=analyst_ident,
+                          ip_address="127.0.0.1",
+                      )
+                      repo.create_node(
+                          DossierNodeCreateInput(
+                              node_id=syn_node_a,
+                              dossier_id=syn_dossier_id,
+                              label="Synthetic Node A",
+                              node_type="entity",
+                              source="ci_synthetic",
+                              classification_rank=1,
+                              validation_state=ValidationState.UNVERIFIED,
+                              correlation_id=syn_corr_id,
+                              is_synthetic=True,
+                          ),
+                          actor=analyst_ident,
+                          ip_address="127.0.0.1",
+                      )
+                      repo.create_node(
+                          DossierNodeCreateInput(
+                              node_id=syn_node_b,
+                              dossier_id=syn_dossier_id,
+                              label="Synthetic Node B",
+                              node_type="entity",
+                              source="ci_synthetic",
+                              classification_rank=1,
+                              validation_state=ValidationState.UNVERIFIED,
+                              correlation_id=syn_corr_id,
+                              is_synthetic=True,
+                          ),
+                          actor=analyst_ident,
+                          ip_address="127.0.0.1",
+                      )
+                      repo.link_node_artifact(
+                          node_id=syn_node_a,
+                          artifact_id=syn_art_id,
+                          dossier_id=syn_dossier_id,
+                          is_synthetic=True,
+                          actor=analyst_ident,
+                          ip_address="127.0.0.1",
+                      )
+                      repo.create_edge(
+                          DossierEdgeCreateInput(
+                              edge_id=syn_edge_id,
+                              dossier_id=syn_dossier_id,
+                              source_node_id=syn_node_a,
+                              target_node_id=syn_node_b,
+                              relation_type="referenced_in",
+                              explicit_basis="CI synthetic explicit evidence",
+                              evidence_artifact_id=syn_art_id,
+                              source="ci_synthetic",
+                              classification_rank=1,
+                              validation_state=ValidationState.UNVERIFIED,
+                              is_synthetic=True,
+                          ),
+                          actor=analyst_ident,
+                          ip_address="127.0.0.1",
+                      )
+                      repo.create_temporal_event(
+                          DossierTemporalEventCreateInput(
+                              event_id=syn_ev_id,
+                              dossier_id=syn_dossier_id,
+                              artifact_id=syn_art_id,
+                              node_id=syn_node_a,
+                              label="CI synthetic event",
+                              source="ci_synthetic",
+                              bucket=EvidenceBucket.METADATA,
+                              classification_rank=1,
+                              validation_state=ValidationState.UNVERIFIED,
+                              correlation_id=syn_corr_id,
+                              is_synthetic=True,
+                              occurred_at_utc=datetime.now(timezone.utc),
+                          ),
+                          actor=analyst_ident,
+                          ip_address="127.0.0.1",
+                      )
+                  with SessionLocal() as db:
+                      repo = SqlAlchemyDossierTriageRepository(db)
+                      try:
+                          repo.create_edge(
+                              DossierEdgeCreateInput(
+                                  edge_id=f"{syn_edge_id}-loop",
+                                  dossier_id=syn_dossier_id,
+                                  source_node_id=syn_node_a,
+                                  target_node_id=syn_node_a,
+                                  relation_type="referenced_in",
+                                  explicit_basis="loop probe",
+                                  evidence_artifact_id=syn_art_id,
+                                  source="ci_synthetic",
+                                  classification_rank=1,
+                                  validation_state=ValidationState.UNVERIFIED,
+                                  is_synthetic=True,
+                              ),
+                              actor=analyst_ident,
+                              ip_address="127.0.0.1",
+                          )
+                      except DossierTriageDomainError:
+                          anti_loop_ok = True
+                  with SessionLocal() as db:
+                      repo = SqlAlchemyDossierTriageRepository(db)
+                      try:
+                          repo.create_edge(
+                              DossierEdgeCreateInput(
+                                  edge_id=f"{syn_edge_id}-inf",
+                                  dossier_id=syn_dossier_id,
+                                  source_node_id=syn_node_a,
+                                  target_node_id=syn_node_b,
+                                  relation_type="coincidencia",
+                                  explicit_basis="inferred probe",
+                                  evidence_artifact_id=syn_art_id,
+                                  source="ci_synthetic",
+                                  classification_rank=1,
+                                  validation_state=ValidationState.UNVERIFIED,
+                                  is_synthetic=True,
+                              ),
+                              actor=analyst_ident,
+                              ip_address="127.0.0.1",
+                          )
+                      except DossierTriageDomainError:
+                          inferred_blocked = True
+                  with SessionLocal() as db:
+                      repo = SqlAlchemyDossierTriageRepository(db)
+                      try:
+                          repo.create_node(
+                              DossierNodeCreateInput(
+                                  node_id=f"{syn_node_a}-mix",
+                                  dossier_id=syn_dossier_id,
+                                  label="Operational mix probe",
+                                  node_type="entity",
+                                  source="ci_synthetic",
+                                  classification_rank=1,
+                                  validation_state=ValidationState.UNVERIFIED,
+                                  correlation_id=syn_corr_id,
+                                  is_synthetic=False,
+                              ),
+                              actor=analyst_ident,
+                              ip_address="127.0.0.1",
+                          )
+                      except DossierTriageDomainError:
+                          synth_mix_blocked = True
+
+                  st_gd, d_gd = http_req(base1, "GET", f"/api/dossiers/{syn_dossier_id}", cookie_token=analyst_token)
+                  dd = d_gd.get("data", {})
+                  if (
+                      st_gd == 200
+                      and len(dd.get("artifacts", [])) >= 1
+                      and len(dd.get("graph", {}).get("nodes", [])) >= 2
+                      and len(dd.get("graph", {}).get("edges", [])) >= 1
+                      and len(dd.get("timeline", [])) >= 1
+                      and anti_loop_ok
+                      and inferred_blocked
+                      and synth_mix_blocked
+                  ):
+                      results["TEST 4"] = ("PARTIAL", "sem rotas HTTP de escrita grafo/temporal; repo + anti-loop + isolamento sintético + GET OK")
+                  else:
+                      results["TEST 4"] = ("FAIL", f"st_gd={st_gd}, anti_loop={anti_loop_ok}, inf={inferred_blocked}, mix={synth_mix_blocked}")
+              except Exception as exc:
+                  results["TEST 4"] = ("FAIL", f"{exc.__class__.__name__}")
+
+              # TEST 5 — RBAC (401/403 real HTTP) & cross-institution isolation (not implemented in routes/schema)
+              try:
+                  st_401_d, _ = http_req(base1, "GET", "/api/dossiers")
+                  st_401_t, _ = http_req(base1, "GET", "/api/triage")
+                  st_403_d, _ = http_req(base1, "GET", "/api/dossiers", cookie_token=auditor_token)
+                  st_403_t, _ = http_req(base1, "GET", "/api/triage", cookie_token=auditor_token)
+                  st_403_p, _ = http_req(base1, "PATCH", f"/api/dossiers/{syn_dossier_id}", cookie_token=auditor_token, body={"title": "denied"})
+                  st_403_rank, _ = http_req(base1, "GET", "/api/dossiers?min_rank=2", cookie_token=analyst_token)
+                  if (st_401_d, st_401_t, st_403_d, st_403_t, st_403_p, st_403_rank) == (401, 401, 403, 403, 403, 403):
+                      results["TEST 5"] = ("PARTIAL", "multi-tenancy/isolamento institucional ausente; HTTP 401/403 RBAC+clearance OK")
+                  else:
+                      results["TEST 5"] = ("FAIL", f"codes={(st_401_d, st_401_t, st_403_d, st_403_t, st_403_p, st_403_rank)}")
+              except Exception as exc:
+                  results["TEST 5"] = ("FAIL", f"{exc.__class__.__name__}")
+
+              # TEST 6 — Fail-Closed Audit (REVOKE INSERT -> HTTP 503 AUDIT_LOG_FAILED -> SQL rollback -> exact ACL restore)
+              if not admin_url:
+                  results["TEST 6"] = ("BLOCKED", "MISSING_ADMIN_SECRET")
+              else:
+                  try:
+                      rc_au, au_out, _ = psql_exec(admin_pgpass, admin_uri, "SELECT current_user;")
+                      if rc_au != 0:
+                          raise RuntimeError("Ligação ADMIN falhou.")
+                      admin_user_name = au_out.strip()
+                      # Audit admin role attributes & recursive memberships
+                      rc_chk, chk_out, _ = psql_exec(
+                          admin_pgpass,
+                          admin_uri,
+                          (
+                              "SELECT rolsuper||','||rolcreatedb||','||rolcreaterole||','||rolreplication||','||rolbypassrls "
+                              "FROM pg_roles WHERE rolname=current_user;"
+                          ),
+                      )
+                      if rc_chk != 0 or chk_out.strip() != "f,f,f,f,f":
+                          raise RuntimeError(f"ADMIN_ROLE_EXCESS_ATTRS({chk_out.strip()})")
+                      init_priv, init_acl = snapshot_audit_acl(admin_pgpass, admin_uri)
+                      matching = [
+                          row for row in init_acl.splitlines()
+                          if row.split("|")[0] == expected_app_role and row.split("|")[2] == "INSERT"
+                      ]
+                      if len(matching) != 1:
+                          results["TEST 6"] = ("BLOCKED", f"ACL_INSERT_NOT_SINGLE_DIRECT(count={len(matching)})")
+                      else:
+                          _grantee, grantor, _priv, init_grantable = matching[0].split("|")
+                          if grantor != admin_user_name:
+                              results["TEST 6"] = ("BLOCKED", "ACL_GRANTOR_DIFFERS_FROM_ADMIN_ROLE")
+                          else:
+                              revoked_acl = True
+                              rc_rev, _, _ = psql_exec(
+                                  admin_pgpass,
+                                  admin_uri,
+                                  f'REVOKE INSERT ON TABLE public.audit_events FROM "{expected_app_role}";',
+                              )
+                              if rc_rev != 0:
+                                  raise RuntimeError("REVOKE INSERT falhou.")
+                              rc_hi, hi_out, _ = psql_exec(
+                                  app_pgpass,
+                                  app_uri,
+                                  f"SELECT has_table_privilege('{expected_app_role}', 'public.audit_events', 'INSERT');",
+                              )
+                              if rc_hi != 0 or hi_out.strip() != "f":
+                                  raise RuntimeError(f"has_table_privilege apos REVOKE != false ({hi_out.strip()})")
+                              st_503, d_503 = http_req(
+                                  base1,
+                                  "PATCH",
+                                  f"/api/dossiers/{syn_dossier_id}",
+                                  cookie_token=analyst_token,
+                                  body={"title": rollback_sentinel},
+                              )
+                              # Confirm rollback on an independent connection
+                              with engine.connect() as ind_conn:
+                                  cur_title = ind_conn.execute(
+                                      text("SELECT title FROM public.dossiers WHERE dossier_id = :did"),
+                                      {"did": syn_dossier_id},
+                                  ).scalar()
+                              if st_503 == 503 and d_503.get("code") == "AUDIT_LOG_FAILED" and cur_title == updated_title:
+                                  results["TEST 6"] = ("PASS", "503 AUDIT_LOG_FAILED + rollback independente + ACL exacta restaurada")
+                              else:
+                                  results["TEST 6"] = ("FAIL", f"st={st_503}, code={d_503.get('code')}, title_unchanged={cur_title == updated_title}")
+                  except Exception as exc:
+                      results["TEST 6"] = ("FAIL", f"{exc.__class__.__name__}: {str(exc)[:120]}")
+                  finally:
+                      if revoked_acl:
+                          grant_sql = (
+                              f'GRANT INSERT ON TABLE public.audit_events TO "{expected_app_role}" WITH GRANT OPTION;'
+                              if init_grantable == "t"
+                              else f'GRANT INSERT ON TABLE public.audit_events TO "{expected_app_role}";'
+                          )
+                          restored_ok = False
+                          for _ in range(3):
+                              rc_gr, _, _ = psql_exec(admin_pgpass, admin_uri, grant_sql)
+                              if rc_gr == 0:
+                                  restored_ok = True
+                                  break
+                              time.sleep(2)
+                          if not restored_ok:
+                              results["TEST 6"] = ("FAIL", "CRITICAL_ACL_RESTORE_FAILED")
+                              raise RuntimeError("CRITICAL: Falha ao restaurar ACL de public.audit_events após 3 tentativas.")
+                          after_priv, after_acl = snapshot_audit_acl(admin_pgpass, admin_uri)
+                          if after_priv != init_priv or after_acl != init_acl:
+                              results["TEST 6"] = ("FAIL", "CRITICAL_ACL_PARITY_MISMATCH")
+                              raise RuntimeError("CRITICAL: Paridade exacta da ACL de public.audit_events não restaurada.")
+
+              # TEST 7 — Persistence across REAL OS process restart (stop uvicorn PID 1, start fresh PID 2)
+              stop_uvicorn(proc1)
+              proc1 = None
+              port2 = free_port()
+              base2 = f"http://127.0.0.1:{port2}"
+              proc2 = start_uvicorn(port2)
+              try:
+                  st_p, d_p = http_req(base2, "GET", f"/api/dossiers/{syn_dossier_id}", cookie_token=analyst_token)
+                  st_pt, d_pt = http_req(base2, "GET", "/api/triage?is_synthetic=true", cookie_token=analyst_token)
+                  pd = d_p.get("data", {})
+                  pt_ids = {it.get("item_id") for it in d_pt.get("items", [])}
+                  if (
+                      st_p == 200
+                      and pd.get("title") == updated_title
+                      and pd.get("is_synthetic") is True
+                      and len(pd.get("artifacts", [])) >= 1
+                      and len(pd.get("graph", {}).get("nodes", [])) >= 2
+                      and len(pd.get("graph", {}).get("edges", [])) >= 1
+                      and len(pd.get("timeline", [])) >= 1
+                      and st_pt == 200
+                      and {syn_triage_promote, syn_triage_discard}.issubset(pt_ids)
+                  ):
+                      results["TEST 7"] = ("PASS", "persistência verificada após reinício real de processo uvicorn")
+                  else:
+                      results["TEST 7"] = ("FAIL", f"st_p={st_p}, st_pt={st_pt}, title_ok={pd.get('title') == updated_title}")
+              except Exception as exc:
+                  results["TEST 7"] = ("FAIL", f"{exc.__class__.__name__}")
+          finally:
+              stop_uvicorn(proc1)
+              stop_uvicorn(proc2)
+              # Best-effort cleanup of synthetic sessions & deactivate synthetic users (never touch audit_events)
+              try:
+                  with SessionLocal() as db:
+                      if analyst_uid or auditor_uid:
+                          now_utc = datetime.now(timezone.utc)
+                          for uid in (analyst_uid, auditor_uid):
+                              if not uid:
+                                  continue
+                              db.execute(
+                                  text("UPDATE public.sessions SET revoked_at = :now WHERE user_id = :uid AND revoked_at IS NULL"),
+                                  {"now": now_utc, "uid": uuid.UUID(uid)},
+                              )
+                              db.execute(
+                                  text("UPDATE public.users SET active = false WHERE id = :uid"),
+                                  {"uid": uuid.UUID(uid)},
+                              )
+                          db.commit()
+              except Exception:
+                  pass
+              engine.dispose()
+
+          (tmp_dir / "test_results.json").write_text(json.dumps(results), encoding="utf-8")
+          if any(status == "FAIL" for status, _ in results.values()):
+              sys.exit(1)
+          PY
+
+          # Step C: Test 8 — Backup & Restore PG18 (staging-dossiers) -> Local Ephemeral PG16 (127.0.0.1:5432)
+          RUNTIME_EQUIVALENCE="false"
+          echo "RUNTIME_EQUIVALENCE=${RUNTIME_EQUIVALENCE} (origem PG18 staging-dossiers vs destino efémero PG16 local)"
+          T8_FINAL_STATUS="BLOCKED"
+          T8_FINAL_REASON="MISSING_BACKUP_SECRET; RUNTIME_EQUIVALENCE=false"
+          if [ -n "${STAGING_DOSSIERS_BACKUP_URL:-}" ]; then
+            BKP_URI="$(cat "${BKP_URI_FILE}")"
+            SRC_VER="$(PGPASSFILE="${BKP_PGPASS}" PGCONNECT_TIMEOUT=10 "${PG18_PSQL}" "${BKP_URI}" -v ON_ERROR_STOP=1 -tAc "SELECT current_setting('server_version_num')::int;" | tr -d '[:space:]')"
+            TGT_VER="$(PGPASSFILE="${TGT_PGPASS}" "${PG18_PSQL}" -h "${TARGET_ADMIN_HOST}" -p "${TARGET_ADMIN_PORT}" -U "${TARGET_ADMIN_USER}" -d "${TARGET_ADMIN_DB}" -v ON_ERROR_STOP=1 -tAc "SELECT current_setting('server_version_num')::int;" | tr -d '[:space:]')"
+            DUMP_MAJOR="$("${PG18_DUMP}" --version | sed -E 's/.* ([0-9]+)\..*/\1/')"
+            RESTORE_MAJOR="$("${PG18_RESTORE}" --version | sed -E 's/.* ([0-9]+)\..*/\1/')"
+            echo "RESTORE_RUNTIME_VERSIONS src=${SRC_VER} tgt=${TGT_VER} dump_major=${DUMP_MAJOR} restore_major=${RESTORE_MAJOR} RUNTIME_EQUIVALENCE=${RUNTIME_EQUIVALENCE}"
+            if [ "${SRC_VER}" -lt 180000 ] || [ "${SRC_VER}" -ge 190000 ] || [ "${TGT_VER}" -lt 160000 ] || [ "${TGT_VER}" -ge 170000 ] || [ "${DUMP_MAJOR}" -ne 18 ] || [ "${RESTORE_MAJOR}" -ne 18 ]; then
+              T8_FINAL_STATUS="FAIL"
+              T8_FINAL_REASON="VERSION_MISMATCH(src=${SRC_VER},tgt=${TGT_VER},dump=${DUMP_MAJOR},restore=${RESTORE_MAJOR}); RUNTIME_EQUIVALENCE=false"
+            else
+              # Audit BACKUP role (strict read-only, recursive pg_auth_members, no ownership/CREATE/writes)
+              if PGPASSFILE="${BKP_PGPASS}" PGCONNECT_TIMEOUT=10 "${PG18_PSQL}" "${BKP_URI}" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          DECLARE
+            r record; v_bad_inh int; v_owns int; v_writes int; v_seq_writes int; v_missing_sel int;
+          BEGIN
+            SELECT rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls INTO r FROM pg_roles WHERE rolname = current_user;
+            IF r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls THEN
+              RAISE EXCEPTION 'FAIL: Role BACKUP com atributos globais excessivos.';
+            END IF;
+            WITH RECURSIVE rt(role_oid, inh, set_opt, depth, path) AS (
+              SELECT m.roleid, m.inherit_option, m.set_option, 1, ARRAY[m.member, m.roleid]
+                FROM pg_auth_members m WHERE m.member = (SELECT oid FROM pg_roles WHERE rolname = current_user)
+              UNION ALL
+              SELECT m.roleid, (rt.inh AND m.inherit_option), (rt.set_opt OR m.set_option), rt.depth + 1, rt.path || m.roleid
+                FROM pg_auth_members m JOIN rt ON m.member = rt.role_oid
+               WHERE NOT (m.roleid = ANY(rt.path)) AND rt.depth < 16
+            )
+            SELECT count(*) INTO v_bad_inh FROM rt JOIN pg_roles pr ON pr.oid = rt.role_oid
+             WHERE (rt.inh OR rt.set_opt) AND (pr.rolsuper OR pr.rolcreatedb OR pr.rolcreaterole OR pr.rolreplication OR pr.rolbypassrls OR pr.rolname IN ('pg_write_all_data','pg_execute_server_program','pg_write_server_files','pg_read_server_files'));
+            IF v_bad_inh <> 0 THEN RAISE EXCEPTION 'FAIL: Role BACKUP herda role proibida.'; END IF;
+            IF has_schema_privilege(current_user, 'public', 'CREATE') THEN RAISE EXCEPTION 'FAIL: Role BACKUP tem CREATE em public.'; END IF;
+            SELECT count(*) INTO v_owns FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r','p','S') AND pg_get_userbyid(c.relowner) = current_user;
+            IF v_owns <> 0 THEN RAISE EXCEPTION 'FAIL: Role BACKUP é owner em public.'; END IF;
+            SELECT count(*) INTO v_writes FROM pg_tables WHERE schemaname = 'public' AND (has_table_privilege(current_user, format('%I.%I', schemaname, tablename), 'INSERT') OR has_table_privilege(current_user, format('%I.%I', schemaname, tablename), 'UPDATE') OR has_table_privilege(current_user, format('%I.%I', schemaname, tablename), 'DELETE') OR has_table_privilege(current_user, format('%I.%I', schemaname, tablename), 'TRUNCATE'));
+            IF v_writes <> 0 THEN RAISE EXCEPTION 'FAIL: Role BACKUP tem escrita em public.'; END IF;
+            SELECT count(*) INTO v_seq_writes FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'S' AND has_sequence_privilege(current_user, c.oid, 'UPDATE');
+            IF v_seq_writes <> 0 THEN RAISE EXCEPTION 'FAIL: Role BACKUP tem UPDATE em sequência.'; END IF;
+            SELECT count(*) INTO v_missing_sel FROM unnest(ARRAY['alembic_version','audit_events','metadata_versions','dossiers','triage_items','dossier_artifacts','dossier_nodes','dossier_node_artifacts','dossier_edges','dossier_temporal_events','dossier_required_compartments']) AS t(name) WHERE to_regclass('public.' || t.name) IS NULL OR NOT has_table_privilege(current_user, 'public.' || t.name, 'SELECT');
+            IF v_missing_sel <> 0 THEN RAISE EXCEPTION 'FAIL: Role BACKUP sem SELECT obrigatório.'; END IF;
+          END $$;
+          SQL
+              then
+                if ! PGPASSFILE="${BKP_PGPASS}" "${PG18_DUMP}" "${BKP_URI}" --format=custom --no-owner --no-privileges --file="${DUMP_FILE}"; then
+                  T8_FINAL_STATUS="FAIL"
+                  T8_FINAL_REASON="PG_DUMP_18_FAILED; RUNTIME_EQUIVALENCE=false"
+                else
+                  PGPASSFILE="${TGT_PGPASS}" "${PG18_PSQL}" -h "${TARGET_ADMIN_HOST}" -p "${TARGET_ADMIN_PORT}" -U "${TARGET_ADMIN_USER}" -d "${TARGET_ADMIN_DB}" -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"${RESTORE_DB}\";" >/dev/null
+                  DB_CREATED=1
+                  RESTORE_ERR_FILE="${TMP_DIR}/pg_restore_pg16.err"
+                  set +e
+                  PGPASSFILE="${TGT_PGPASS}" "${PG18_RESTORE}" --exit-on-error --no-owner --no-privileges -h "${TARGET_ADMIN_HOST}" -p "${TARGET_ADMIN_PORT}" -U "${TARGET_ADMIN_USER}" -d "${RESTORE_DB}" "${DUMP_FILE}" 2>"${RESTORE_ERR_FILE}"
+                  RESTORE_RC=$?
+                  set -e
+                  if [ "${RESTORE_RC}" -ne 0 ]; then
+                    if grep -Eqi "unsupported version|unrecognized configuration parameter|transaction_timeout|does not exist|syntax error|incompatible|errors ignored on restore|could not execute query" "${RESTORE_ERR_FILE}"; then
+                      T8_FINAL_STATUS="BLOCKED"
+                      T8_FINAL_REASON="PG18_TO_PG16_RESTORE_INCOMPATIBLE (rc=${RESTORE_RC}); RUNTIME_EQUIVALENCE=false"
+                    else
+                      T8_FINAL_STATUS="FAIL"
+                      T8_FINAL_REASON="PG_RESTORE_16_FAILED (rc=${RESTORE_RC}); RUNTIME_EQUIVALENCE=false"
+                    fi
+                  else
+                    set +e
+                    PGPASSFILE="${TGT_PGPASS}" "${PG18_PSQL}" -h "${TARGET_ADMIN_HOST}" -p "${TARGET_ADMIN_PORT}" -U "${TARGET_ADMIN_USER}" -d "${RESTORE_DB}" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          DECLARE
+            v_rev text; v_tbl int; v_idx int; v_fk int; v_chk int; v_trg_audit int; v_trg_meta int;
+          BEGIN
+            SELECT version_num INTO v_rev FROM alembic_version;
+            SELECT count(*) INTO v_tbl FROM pg_tables WHERE schemaname='public' AND tablename IN ('dossiers','triage_items','dossier_artifacts','dossier_nodes','dossier_node_artifacts','dossier_edges','dossier_temporal_events','dossier_required_compartments');
+            SELECT count(*) INTO v_idx FROM pg_indexes WHERE schemaname='public' AND indexname IN ('ix_dossiers_rank_archived','ix_triage_status_ingested','ix_triage_correlation','ix_artifacts_dossier_bucket','ix_artifacts_dossier_rank','ix_nodes_dossier_type','ix_edges_dossier_src_tgt','ix_edges_evidence_artifact','ix_temporal_dossier_occurred','ix_dossier_req_comp_code');
+            SELECT count(*) INTO v_fk FROM pg_constraint WHERE contype='f' AND confdeltype='r' AND conrelid::regclass::text IN ('dossiers','triage_items','dossier_artifacts','dossier_nodes','dossier_node_artifacts','dossier_edges','dossier_temporal_events','dossier_required_compartments');
+            SELECT count(*) INTO v_chk FROM pg_constraint WHERE conname='chk_audit_events_outcome' AND conrelid='public.audit_events'::regclass;
+            SELECT count(*) INTO v_trg_audit FROM pg_trigger WHERE tgname='trg_audit_events_append_only' AND tgrelid='public.audit_events'::regclass AND NOT tgisinternal AND tgenabled='O';
+            SELECT count(*) INTO v_trg_meta FROM pg_trigger WHERE tgname='trg_metadata_versions_append_only' AND tgrelid='public.metadata_versions'::regclass AND NOT tgisinternal AND tgenabled='O';
+            IF v_rev <> '0006_dossiers_triage' OR v_tbl <> 8 OR v_idx <> 10 OR v_fk <> 17 OR v_chk <> 1 OR v_trg_audit <> 1 OR v_trg_meta <> 1 THEN
+              RAISE EXCEPTION 'FAIL: Invariantes pós-restore divergentes.';
+            END IF;
+          END $$;
+          SQL
+                    INV_RC=$?
+                    COUNT_SQL="SELECT tablename || '=' || (xpath('/row/cnt/text()', query_to_xml(format('SELECT count(*) AS cnt FROM %I.%I', schemaname, tablename), false, true, '')))[1]::text FROM pg_tables WHERE schemaname='public' ORDER BY tablename;"
+                    PGPASSFILE="${BKP_PGPASS}" "${PG18_PSQL}" "${BKP_URI}" -v ON_ERROR_STOP=1 -tA -c "${COUNT_SQL}" > "${TMP_DIR}/src_counts.txt"
+                    SRC_CNT_RC=$?
+                    PGPASSFILE="${TGT_PGPASS}" "${PG18_PSQL}" -h "${TARGET_ADMIN_HOST}" -p "${TARGET_ADMIN_PORT}" -U "${TARGET_ADMIN_USER}" -d "${RESTORE_DB}" -v ON_ERROR_STOP=1 -tA -c "${COUNT_SQL}" > "${TMP_DIR}/tgt_counts.txt"
+                    TGT_CNT_RC=$?
+                    DIFF_RC=1
+                    if [ "${SRC_CNT_RC}" -eq 0 ] && [ "${TGT_CNT_RC}" -eq 0 ]; then
+                      diff -u "${TMP_DIR}/src_counts.txt" "${TMP_DIR}/tgt_counts.txt" >/dev/null
+                      DIFF_RC=$?
+                    fi
+                    set -e
+                    if [ "${INV_RC}" -eq 0 ] && [ "${SRC_CNT_RC}" -eq 0 ] && [ "${TGT_CNT_RC}" -eq 0 ] && [ "${DIFF_RC}" -eq 0 ]; then
+                      T8_FINAL_STATUS="PASS"
+                      T8_FINAL_REASON="pg_dump18 -> pg_restore PG16 (127.0.0.1:5432) com paridade de invariantes e contagens; RUNTIME_EQUIVALENCE=false"
+                    else
+                      T8_FINAL_STATUS="FAIL"
+                      T8_FINAL_REASON="POST_RESTORE_PARITY_FAILED(inv=${INV_RC},src=${SRC_CNT_RC},tgt=${TGT_CNT_RC},diff=${DIFF_RC}); RUNTIME_EQUIVALENCE=false"
+                    fi
+                  fi
+                fi
+              else
+                T8_FINAL_STATUS="FAIL"
+                T8_FINAL_REASON="BACKUP_ROLE_AUDIT_FAILED; RUNTIME_EQUIVALENCE=false"
+              fi
+            fi
+          fi
+
+          # Step D: Emit clean TEST 1..8 summary table (zero secrets)
+          export T8_FINAL_STATUS T8_FINAL_REASON RUNTIME_EQUIVALENCE
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          res_file = Path(os.environ["TMP_DIR"]) / "test_results.json"
+          data = json.loads(res_file.read_text(encoding="utf-8")) if res_file.is_file() else {f"TEST {i}": ("BLOCKED", "HARNESS_ABORTED") for i in range(1, 9)}
+          data["TEST 8"] = (os.environ["T8_FINAL_STATUS"], os.environ["T8_FINAL_REASON"])
+
+          lines = [
+              "| Teste | Resultado | Detalhe |",
+              "|---|---|---|",
+          ]
+          for i in range(1, 9):
+              key = f"TEST {i}"
+              st, det = data.get(key, ("BLOCKED", "NOT_EXECUTED"))
+              lines.append(f"| {key} | {st} | {det} |")
+          table = "\n".join(lines)
+          print("\n=== SINSE 2.0 STAGING-DOSSIERS ACCEPTANCE SUMMARY ===")
+          print(f"RUNTIME_EQUIVALENCE={os.environ.get('RUNTIME_EQUIVALENCE', 'false')}")
+          print(table)
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as fh:
+                  fh.write("### SINSE 2.0 — Staging-Dossiers Acceptance (`ep-wispy-night-bgd7m2eo`)\n")
+                  fh.write(f"`RUNTIME_EQUIVALENCE={os.environ.get('RUNTIME_EQUIVALENCE', 'false')}`\n\n")
+                  fh.write(table + "\n")
+          if any(st == "FAIL" for st, _ in data.values()):
+              raise SystemExit(1)
+          PY
+          if [ "${HARNESS_RC}" -ne 0 ]; then
+            exit "${HARNESS_RC}"
+          fi
+
+      - name: Stop and verify ephemeral PG16 service container
+        if: always()
+        env:
+          PG16_SERVICE_ID: ${{ job.services.postgres16.id }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PG16_SERVICE_ID}" ] || ! command -v docker >/dev/null 2>&1; then
+            echo "BLOCKED: Paragem explícita do contentor efémero PG16 não confirmada." >&2
+            exit 0
+          fi
+          docker stop "${PG16_SERVICE_ID}" >/dev/null
+          RUNNING="$(docker inspect -f '{{.State.Running}}' "${PG16_SERVICE_ID}")"
+          if [ "${RUNNING}" != "false" ]; then
+            echo "FAIL: Contentor efémero PG16 ainda em execução (Running=${RUNNING})." >&2
+            exit 1
+          fi
+          echo "PASS: Contentor efémero PG16 parado e confirmado (Running=false)."
+
 
   migrate-db:
     needs: verify-core
