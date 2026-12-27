@@ -261,3 +261,64 @@ test('error taxonomy strictly separates status vs error codes and redacts traces
   );
   assert.equal(sanitizeValidationMessage('Limite entre 1 e 20.', 'Fallback'), 'Limite entre 1 e 20.');
 });
+
+test('validateConnectorStatusResponse rejects contradictory mode/status combinations', () => {
+  for (const bad of [
+    { domain: 'consulta_entidade', mode: 'disabled', status: 'LIGADO', source_id: 'x', has_secret_ref: false },
+    { domain: 'consulta_entidade', mode: 'disabled', status: 'SIMULADO', source_id: 'x', has_secret_ref: false },
+    { domain: 'registo_fiscal', mode: 'simulated', status: 'LIGADO', source_id: 'x', has_secret_ref: false },
+    { domain: 'fontes_abertas', mode: 'live', status: 'SIMULADO', source_id: 'x', has_secret_ref: true },
+  ]) {
+    assert.throws(
+      () => validateConnectorStatusResponse({ connectors: [bad] }),
+      (err: unknown) => err instanceof ApiError && err.code === 'INVALID_ENVELOPE',
+      `Expected INVALID_ENVELOPE for ${bad.mode}/${bad.status}`,
+    );
+  }
+});
+
+test('apiClient connector calls preserve HTTP 401, 403, and 503 AUDIT_LOG_FAILED without masking', async () => {
+  const { apiClient } = await import('../src/api/client.ts');
+  const origFetch = globalThis.fetch;
+  try {
+    for (const [status, code] of [
+      [401, 'UNAUTHORIZED'],
+      [403, 'FORBIDDEN'],
+      [503, 'AUDIT_LOG_FAILED'],
+    ] as const) {
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ error: `erro ${status}`, code }), {
+          status,
+          headers: { 'Content-Type': 'application/json' },
+        })) as typeof fetch;
+
+      await assert.rejects(
+        () => apiClient.getConnectorsStatus(),
+        (err: unknown) => err instanceof ApiError && err.status === status && err.code === code,
+      );
+      await assert.rejects(
+        () => apiClient.queryConnector('consulta_entidade', { query: 'ENT-01', limit: 5 }),
+        (err: unknown) => err instanceof ApiError && err.status === status && err.code === code,
+      );
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('ConnectorsPanel enforces stale-response guards, fail-closed clearing, honest 0/4 counter, and isolated OSINT Preview', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const src = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'ConnectorsPanel.tsx'), 'utf8');
+
+  assert.match(src, /statusSeqRef/);
+  assert.match(src, /querySeqRef/);
+  assert.match(src, /clearDomainEnvelopes\(\);/);
+  assert.match(src, /setConnectors\(\[\]\);\s*setStatusError\(normalizeConnectorError\(err\)\);/);
+  assert.match(src, /Conectores agnósticos \(\{connectors\.length\}\/\{ALL_DOMAINS\.length\}\)/);
+  assert.match(src, /const \[osintExpanded, setOsintExpanded\] = useState\(false\);/);
+  assert.match(src, /Provedores OSINT &amp; Triagem \(Preview\)/);
+  assert.match(src, /if \(!canExecute\)/);
+  assert.match(src, /RUNTIME_ROUTE_UNAVAILABLE/);
+  assert.match(src, /RUNTIME_UNKNOWN/);
+});

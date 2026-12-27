@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { ChevronDown, ChevronRight, Lock, RefreshCw, ShieldAlert } from 'lucide-react';
 import { apiClient, ApiError } from '../api/client';
 import {
@@ -240,17 +240,65 @@ export function ConnectorsPanel() {
   const [triageUnavailable, setTriageUnavailable] = useState<NormalizedConnectorError | null>(null);
   const [triageError, setTriageError] = useState<NormalizedConnectorError | null>(null);
 
+  const statusSeqRef = useRef(0);
+  const querySeqRef = useRef<Record<ConnectorDomain, number>>({
+    consulta_entidade: 0,
+    registo_fiscal: 0,
+    registo_automovel: 0,
+    fontes_abertas: 0,
+  });
+
+  const clearDomainEnvelopes = useCallback(() => {
+    setDomainStates((prev) => ({
+      consulta_entidade: { ...prev.consulta_entidade, loading: false, envelope: null },
+      registo_fiscal: { ...prev.registo_fiscal, loading: false, envelope: null },
+      registo_automovel: { ...prev.registo_automovel, loading: false, envelope: null },
+      fontes_abertas: { ...prev.fontes_abertas, loading: false, envelope: null },
+    }));
+  }, []);
+
+  useEffect(() => {
+    if (!canExecute) {
+      statusSeqRef.current += 1;
+      for (const domain of ALL_DOMAINS) {
+        querySeqRef.current[domain] += 1;
+      }
+      setConnectors([]);
+      setStatusError(null);
+      setStatusLoading(false);
+      setConnectorRuntimeNotice(null);
+      setDomainStates(createInitialStateMap());
+      setOsintStatus(null);
+      setOsintLastQuery(null);
+      setOsintError(null);
+      setOsintQueryError(null);
+      setOsintRuntimeNotice(null);
+      setTriageState(null);
+      setTriageUnavailable(null);
+      setTriageError(null);
+    }
+    return () => {
+      statusSeqRef.current += 1;
+      for (const domain of ALL_DOMAINS) {
+        querySeqRef.current[domain] += 1;
+      }
+    };
+  }, [canExecute]);
+
   const loadStatus = useCallback(
     async (forceRefresh = false) => {
       if (!canExecute) return;
+      const seq = ++statusSeqRef.current;
       setStatusLoading(true);
       setStatusError(null);
       setConnectorRuntimeNotice(null);
       try {
         const activeRuntime = await fetchBackendRuntime({ forceRefresh });
+        if (seq !== statusSeqRef.current) return;
         setRuntime(activeRuntime);
         if (!resolveRouteSupport(activeRuntime).fastapiConnectors) {
           setConnectors([]);
+          clearDomainEnvelopes();
           setConnectorRuntimeNotice(
             activeRuntime === 'node-preview'
               ? 'RUNTIME_ROUTE_UNAVAILABLE — As rotas /api/connectors/* pertencem exclusivamente ao backend FastAPI/PostgreSQL. Nenhuma chamada foi disparada neste runtime (node-preview).'
@@ -259,14 +307,20 @@ export function ConnectorsPanel() {
           return;
         }
         const res = await apiClient.getConnectorsStatus();
+        if (seq !== statusSeqRef.current) return;
         setConnectors(res.connectors);
       } catch (err) {
+        if (seq !== statusSeqRef.current) return;
+        // Fail-closed: never retain stale LIGADO/SIMULADO statuses after a failed fetch
+        setConnectors([]);
         setStatusError(normalizeConnectorError(err));
       } finally {
-        setStatusLoading(false);
+        if (seq === statusSeqRef.current) {
+          setStatusLoading(false);
+        }
       }
     },
-    [canExecute],
+    [canExecute, clearDomainEnvelopes],
   );
 
   useEffect(() => {
@@ -407,10 +461,14 @@ export function ConnectorsPanel() {
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     const targetDomain = selectedDomain;
+    const seq = ++querySeqRef.current[targetDomain];
     const activeRuntime = await fetchBackendRuntime();
+    if (seq !== querySeqRef.current[targetDomain]) return;
     setRuntime(activeRuntime);
     if (!resolveRouteSupport(activeRuntime).fastapiConnectors) {
       updateDomainState(targetDomain, {
+        loading: false,
+        envelope: null,
         error: {
           code: activeRuntime === 'node-preview' ? 'RUNTIME_ROUTE_UNAVAILABLE' : 'RUNTIME_UNKNOWN',
           message: 'Consulta /api/connectors/* indisponível neste runtime (exclusiva de fastapi-postgresql).',
@@ -469,12 +527,14 @@ export function ConnectorsPanel() {
         limit: parsedLimit,
         correlation_id: corrId,
       });
+      if (seq !== querySeqRef.current[targetDomain]) return;
       updateDomainState(targetDomain, {
         loading: false,
         envelope,
         error: null,
       });
     } catch (err) {
+      if (seq !== querySeqRef.current[targetDomain]) return;
       updateDomainState(targetDomain, {
         loading: false,
         envelope: null,
@@ -488,7 +548,7 @@ export function ConnectorsPanel() {
       {/* Header / Refresh */}
       <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-[#23262c] bg-[#111215] shrink-0">
         <span className="font-mono text-zinc-400">
-          Conectores agnósticos ({connectors.length || ALL_DOMAINS.length})
+          Conectores agnósticos ({connectors.length}/{ALL_DOMAINS.length})
         </span>
         <button
           type="button"

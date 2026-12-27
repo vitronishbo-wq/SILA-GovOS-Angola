@@ -172,6 +172,16 @@ export function validateConnectorStatusResponse(raw: unknown): ConnectorStatusRe
         code: 'INVALID_ENVELOPE',
       });
     }
+    // Fail-closed: reject contradictory mode/status pairs matching backend/app/connectors/service.py
+    if (
+      (entry.mode === 'disabled' && (entry.status === 'LIGADO' || entry.status === 'SIMULADO')) ||
+      (entry.mode === 'simulated' && entry.status === 'LIGADO') ||
+      (entry.mode === 'live' && entry.status === 'SIMULADO')
+    ) {
+      throw new ApiError('Combinação mode/status inválida no estado do conector.', 502, {
+        code: 'INVALID_ENVELOPE',
+      });
+    }
     const item: ConnectorStatusItem = {
       domain: entry.domain as ConnectorDomain,
       mode: entry.mode as ConnectorMode,
