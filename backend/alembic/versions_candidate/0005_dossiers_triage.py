@@ -1,7 +1,7 @@
 """Candidate Dossiers, Triage, Graph and Temporal schema (isolated in versions_candidate/)
 
 Revision ID: 0005_dossiers_triage
-Revises: 0004_abac_clearance
+Revises: 0005_audit_events_append_only
 Create Date: 2026-12-26
 
 STATUS: CANDIDATE ONLY (PHASE 5.2 — PHASE_5_2_MIGRATION_CANDIDATE_ONLY)
@@ -13,6 +13,8 @@ Contract source of truth:
   sha256: 326a5102e94cdfecd84d851b7c84c57eb2bc36b998a94ffb3d2ef2fdbd4408d1
 
 Active Alembic head in backend/alembic/versions/ remains: 0004_abac_clearance.
+Candidate linear chain in versions_candidate/:
+  0004_abac_clearance -> 0005_audit_events_append_only -> 0005_dossiers_triage.
 Target PostgreSQL: 13+ (staging/CI target: postgres:16-alpine) for native
 isfinite(TIMESTAMPTZ) and JSONB operators.
 All foreign keys use ON DELETE RESTRICT. Zero TEXT[] columns. Zero triggers.
@@ -22,7 +24,7 @@ from __future__ import annotations
 from alembic import op
 
 revision = "0005_dossiers_triage"
-down_revision = "0004_abac_clearance"
+down_revision = "0005_audit_events_append_only"
 branch_labels = None
 depends_on = None
 

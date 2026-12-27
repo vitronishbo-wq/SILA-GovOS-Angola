@@ -81,6 +81,68 @@ class AlembicChainAndCandidateTest(unittest.TestCase):
         self.assertIn("chk_audit_events_outcome", models_src)
         self.assertIn("outcome IN ('ALLOWED', 'DENIED', 'INFO')", models_src)
 
+    def test_combined_candidate_0005_chain_is_strictly_linear_single_head(self) -> None:
+        candidate_dir = ROOT / "backend" / "alembic" / "versions_candidate"
+        candidate_dossiers = candidate_dir / "0005_dossiers_triage.py"
+        candidate_audit = candidate_dir / "0005_audit_events_append_only.py"
+        self.assertTrue(candidate_audit.is_file())
+        self.assertTrue(candidate_dossiers.is_file())
+        self.assertFalse((VERSIONS_DIR / "0005_audit_events_append_only.py").exists())
+        self.assertFalse((VERSIONS_DIR / "0005_dossiers_triage.py").exists())
+
+        dossiers_src = candidate_dossiers.read_text(encoding="utf-8")
+        self.assertIn("Revises: 0005_audit_events_append_only", dossiers_src)
+
+        all_files = sorted(
+            p
+            for directory in (VERSIONS_DIR, candidate_dir)
+            for p in directory.glob("*.py")
+            if not p.name.startswith("__")
+        )
+        self.assertEqual(len(all_files), 6, f"Unexpected combined Alembic files: {[f.name for f in all_files]}")
+
+        revisions: dict[str, str | None] = {}
+        for py_file in all_files:
+            rev, down = _extract_revision_meta(py_file)
+            self.assertIsInstance(rev, str, f"Invalid revision ID in {py_file.name}")
+            self.assertNotIn(rev, revisions, f"Duplicate Alembic revision ID: {rev}")
+            self.assertTrue(
+                down is None or isinstance(down, str),
+                f"Merge head / non-linear down_revision forbidden in {py_file.name}: {down!r}",
+            )
+            revisions[rev] = down  # type: ignore[index]
+
+        for rev, down in revisions.items():
+            if down is not None:
+                self.assertIn(down, revisions, f"Missing parent revision '{down}' referenced by '{rev}'")
+
+        parents = {down for down in revisions.values() if down is not None}
+        heads = sorted(set(revisions.keys()) - parents)
+        self.assertEqual(heads, ["0005_dossiers_triage"])
+
+        # Walk from single head back to root and verify zero cycles and exact linear order
+        walked: list[str] = []
+        seen: set[str] = set()
+        cursor: str | None = heads[0]
+        while cursor is not None:
+            self.assertNotIn(cursor, seen, f"Cycle detected at revision '{cursor}'")
+            seen.add(cursor)
+            walked.append(cursor)
+            cursor = revisions[cursor]
+        walked.reverse()
+
+        self.assertEqual(
+            walked,
+            [
+                "0001_initial_foundation",
+                "0002_metadata_crosslink_jobs",
+                "0003_metadata_ver_append_only",
+                "0004_abac_clearance",
+                "0005_audit_events_append_only",
+                "0005_dossiers_triage",
+            ],
+        )
+
     def test_promoted_0004_matches_draft_sql_and_links_to_0003(self) -> None:
         self.assertTrue(ACTIVE_0004.is_file())
         self.assertFalse(CANDIDATE_0004.exists(), "0004 must not remain duplicated in versions_candidate/")

@@ -6,8 +6,8 @@ umask 077
 #
 # Valida, numa base efémera isolada (sinse_dossiers_pg16_*):
 #   1. Migrações 0001..0004 via backend/alembic.ini + snapshot do catálogo public.
-#   2. Migração candidata 0005_dossiers_triage via alembic_0005.ini temporário
-#      (sem promover 0005 para backend/alembic/versions/).
+#   2. Cadeia linear candidata 0005_audit_events_append_only -> 0005_dossiers_triage
+#      via alembic_0005.ini temporário (head único, sem promover 0005_* para versions/).
 #   3. Alinhamento dos 8 modelos ORM (backend/app/models.py) com o schema real PG16
 #      (colunas, 17 FKs ON DELETE RESTRICT, 10 índices, 3 UNIQUEs compostos, 0 ARRAY/TEXT[]).
 #   4. Operações reais via SqlAlchemyDossierTriageRepository (CRUD, triagem, promoção,
@@ -115,16 +115,21 @@ ADMIN_DB_NAME="$(validate_disposable_db_url "${EPHEMERAL_ADMIN_DATABASE_URL}" "$
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+CANDIDATE_AUDIT_FILE="${REPO_ROOT}/backend/alembic/versions_candidate/0005_audit_events_append_only.py"
 CANDIDATE_FILE="${REPO_ROOT}/backend/alembic/versions_candidate/0005_dossiers_triage.py"
 
-if [[ ! -f "${CANDIDATE_FILE}" ]]; then
-  echo "FAIL: Migração candidata não encontrada: ${CANDIDATE_FILE}" >&2
-  exit 1
-fi
-if [[ -f "${REPO_ROOT}/backend/alembic/versions/0005_dossiers_triage.py" ]]; then
-  echo "FAIL: 0005_dossiers_triage.py não deve estar em backend/alembic/versions/ nesta fase." >&2
-  exit 1
-fi
+for cand in "${CANDIDATE_AUDIT_FILE}" "${CANDIDATE_FILE}"; do
+  if [[ ! -f "${cand}" ]]; then
+    echo "FAIL: Migração candidata não encontrada: ${cand}" >&2
+    exit 1
+  fi
+done
+for promoted in "0005_audit_events_append_only.py" "0005_dossiers_triage.py"; do
+  if [[ -f "${REPO_ROOT}/backend/alembic/versions/${promoted}" ]]; then
+    echo "FAIL: ${promoted} não deve estar em backend/alembic/versions/ nesta fase." >&2
+    exit 1
+  fi
+done
 
 RUN_TS="$(date -u +%Y%m%d%H%M%S)"
 DB_TEST="sinse_dossiers_pg16_${RUN_TS}_$$"
@@ -295,13 +300,73 @@ format = %(levelname)-5.5s [%(name)s] %(message)s
 datefmt = %H:%M:%S
 EOF
 
+HEADS_OUT="$(DATABASE_URL="${TEST_SA}" alembic -c "${CANDIDATE_INI}" heads | awk 'NF {print $1}')"
+if [[ "${HEADS_OUT}" != "0005_dossiers_triage" ]]; then
+  echo "FAIL: Grafo Alembic candidato não possui head único '0005_dossiers_triage' (obtido: '${HEADS_OUT}')" >&2
+  exit 1
+fi
+echo "PASS: Grafo Alembic candidato linear com head único = ${HEADS_OUT}"
+
 DATABASE_URL="${TEST_SA}" alembic -c "${CANDIDATE_INI}" upgrade 0005_dossiers_triage
 REV_0005="$(PGCONNECT_TIMEOUT=5 psql "${TEST_PSQL}" -v ON_ERROR_STOP=1 -tAc "SELECT version_num FROM alembic_version;" | tr -d '[:space:]')"
 if [[ "${REV_0005}" != "0005_dossiers_triage" ]]; then
   echo "FAIL: Upgrade candidato falhou (alembic_version='${REV_0005}')" >&2
   exit 1
 fi
-echo "PASS: Migração candidata aplicada isoladamente (alembic_version = ${REV_0005})"
+echo "PASS: Cadeia candidata aplicada isoladamente (0004 -> 0005_audit_events_append_only -> 0005_dossiers_triage)"
+
+PGCONNECT_TIMEOUT=5 psql "${TEST_PSQL}" -v ON_ERROR_STOP=1 <<'SQL' >/dev/null
+DO $$
+DECLARE
+  v_bad_outcome_blocked BOOLEAN := FALSE;
+  v_upd_blocked BOOLEAN := FALSE;
+  v_del_blocked BOOLEAN := FALSE;
+  v_event_id UUID;
+BEGIN
+  BEGIN
+    BEGIN
+      INSERT INTO public.audit_events (id, timestamp, event, actor, outcome, ip_address, detail)
+      VALUES (gen_random_uuid(), now(), 'pg16.invalid_outcome', 'pg16', 'INVALID', '127.0.0.1', '{}');
+    EXCEPTION WHEN check_violation THEN
+      v_bad_outcome_blocked := TRUE;
+    END;
+    IF NOT v_bad_outcome_blocked THEN
+      RAISE EXCEPTION 'FAIL: chk_audit_events_outcome nao bloqueou outcome INVALID';
+    END IF;
+
+    INSERT INTO public.audit_events (id, timestamp, event, actor, outcome, ip_address, detail)
+    VALUES (gen_random_uuid(), now(), 'pg16.append_only', 'pg16', 'INFO', '127.0.0.1', '{}')
+    RETURNING id INTO v_event_id;
+
+    BEGIN
+      UPDATE public.audit_events SET outcome = 'DENIED' WHERE id = v_event_id;
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM LIKE '%append-only%' THEN
+        v_upd_blocked := TRUE;
+      END IF;
+    END;
+
+    BEGIN
+      DELETE FROM public.audit_events WHERE id = v_event_id;
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM LIKE '%append-only%' THEN
+        v_del_blocked := TRUE;
+      END IF;
+    END;
+
+    IF NOT v_upd_blocked OR NOT v_del_blocked THEN
+      RAISE EXCEPTION 'FAIL: trg_audit_events_append_only falhou (upd=%, del=%)', v_upd_blocked, v_del_blocked;
+    END IF;
+
+    RAISE EXCEPTION 'PG16_ROLLBACK_OK' USING ERRCODE = 'P0001';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    IF SQLERRM <> 'PG16_ROLLBACK_OK' THEN
+      RAISE;
+    END IF;
+  END;
+END $$;
+SQL
+echo "PASS: public.audit_events chk_audit_events_outcome + trg_audit_events_append_only activos"
 
 # =============================================================================
 # 3. Validar 8 modelos ORM, Adapter real, FKs RESTRICT, is_synthetic,

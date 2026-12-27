@@ -8,8 +8,11 @@ umask 077
 #   - Cria UMA base efémera isolada (sinse_mig_0005_dryrun_*).
 #   - Aplica 0001..0004 via backend/alembic.ini (head activa intacta).
 #   - Faz snapshot do catálogo public em 0004_abac_clearance.
-#   - Aplica 0005_dossiers_triage a partir de versions_candidate/ usando um
-#     alembic_0005.ini TEMPORÁRIO (sem modificar backend/alembic.ini nem mover 0005).
+#   - Aplica a cadeia linear candidata 0005_audit_events_append_only -> 0005_dossiers_triage
+#     a partir de versions_candidate/ usando um alembic_0005.ini TEMPORÁRIO
+#     (sem modificar backend/alembic.ini nem mover 0005_*).
+#   - Garante head único (0005_dossiers_triage), zero merge heads e valida
+#     chk_audit_events_outcome + trg_audit_events_append_only (UPDATE/DELETE bloqueados).
 #   - Valida catálogo (8 tabelas, 10 índices, UNIQUEs compostas, FKs RESTRICT, zero TEXT[]),
 #     todos os testes positivos/negativos de CHECKs, segregação is_synthetic,
 #     integridade intra-dossier, ciclo de vida e anonimização DISCARDED, anti-loop,
@@ -108,15 +111,20 @@ ADMIN_DB_NAME="$(validate_disposable_db_url "${EPHEMERAL_ADMIN_DATABASE_URL}" "$
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+CANDIDATE_AUDIT_FILE="${REPO_ROOT}/backend/alembic/versions_candidate/0005_audit_events_append_only.py"
 CANDIDATE_FILE="${REPO_ROOT}/backend/alembic/versions_candidate/0005_dossiers_triage.py"
-if [[ ! -f "${CANDIDATE_FILE}" ]]; then
-  echo "FAIL: Migração candidata não encontrada: ${CANDIDATE_FILE}" >&2
-  exit 1
-fi
-if [[ -f "${REPO_ROOT}/backend/alembic/versions/0005_dossiers_triage.py" ]]; then
-  echo "FAIL: 0005_dossiers_triage.py não deve estar em backend/alembic/versions/ nesta fase." >&2
-  exit 1
-fi
+for cand in "${CANDIDATE_AUDIT_FILE}" "${CANDIDATE_FILE}"; do
+  if [[ ! -f "${cand}" ]]; then
+    echo "FAIL: Migração candidata não encontrada: ${cand}" >&2
+    exit 1
+  fi
+done
+for promoted in "0005_audit_events_append_only.py" "0005_dossiers_triage.py"; do
+  if [[ -f "${REPO_ROOT}/backend/alembic/versions/${promoted}" ]]; then
+    echo "FAIL: ${promoted} não deve estar em backend/alembic/versions/ nesta fase." >&2
+    exit 1
+  fi
+done
 
 RUN_TS="$(date -u +%Y%m%d%H%M%S)"
 DB_DRYRUN="sinse_mig_0005_dryrun_${RUN_TS}_$$"
@@ -335,14 +343,76 @@ format = %(levelname)-5.5s [%(name)s] %(message)s
 datefmt = %H:%M:%S
 EOF
 
-# Upgrade 0004 -> 0005
+# Validar head único linear (sem merge head nem fork entre candidatas 0005_*)
+HEADS_OUT="$(DATABASE_URL="${DRYRUN_SA}" alembic -c "${CANDIDATE_INI}" heads | awk 'NF {print $1}')"
+if [[ "${HEADS_OUT}" != "0005_dossiers_triage" ]]; then
+  echo "FAIL: Grafo Alembic candidato não possui head único '0005_dossiers_triage' (obtido: '${HEADS_OUT}')" >&2
+  exit 1
+fi
+echo "PASS: Grafo Alembic candidato linear com head único = ${HEADS_OUT}"
+
+# Upgrade 0004 -> 0005_audit_events_append_only -> 0005_dossiers_triage
 DATABASE_URL="${DRYRUN_SA}" alembic -c "${CANDIDATE_INI}" upgrade 0005_dossiers_triage
 REV_0005="$(PGCONNECT_TIMEOUT=5 psql "${DRYRUN_PSQL}" -v ON_ERROR_STOP=1 -tAc "SELECT version_num FROM alembic_version;" | tr -d '[:space:]')"
 if [[ "${REV_0005}" != "0005_dossiers_triage" ]]; then
   echo "FAIL: Upgrade candidato falhou (revisão='${REV_0005}')" >&2
   exit 1
 fi
-echo "PASS: Upgrade isolado 0004_abac_clearance -> 0005_dossiers_triage"
+echo "PASS: Upgrade isolado 0004 -> 0005_audit_events_append_only -> 0005_dossiers_triage"
+
+# Validar chk_audit_events_outcome e trg_audit_events_append_only sem deixar resíduos em audit_events
+PGCONNECT_TIMEOUT=5 psql "${DRYRUN_PSQL}" -v ON_ERROR_STOP=1 <<'SQL' >/dev/null
+DO $$
+DECLARE
+  v_bad_outcome_blocked BOOLEAN := FALSE;
+  v_upd_blocked BOOLEAN := FALSE;
+  v_del_blocked BOOLEAN := FALSE;
+  v_event_id UUID;
+BEGIN
+  BEGIN
+    BEGIN
+      INSERT INTO public.audit_events (id, timestamp, event, actor, outcome, ip_address, detail)
+      VALUES (gen_random_uuid(), now(), 'dryrun.invalid_outcome', 'dryrun', 'INVALID', '127.0.0.1', '{}');
+    EXCEPTION WHEN check_violation THEN
+      v_bad_outcome_blocked := TRUE;
+    END;
+    IF NOT v_bad_outcome_blocked THEN
+      RAISE EXCEPTION 'FAIL: chk_audit_events_outcome nao bloqueou outcome INVALID';
+    END IF;
+
+    INSERT INTO public.audit_events (id, timestamp, event, actor, outcome, ip_address, detail)
+    VALUES (gen_random_uuid(), now(), 'dryrun.append_only', 'dryrun', 'INFO', '127.0.0.1', '{}')
+    RETURNING id INTO v_event_id;
+
+    BEGIN
+      UPDATE public.audit_events SET outcome = 'DENIED' WHERE id = v_event_id;
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM LIKE '%append-only%' THEN
+        v_upd_blocked := TRUE;
+      END IF;
+    END;
+
+    BEGIN
+      DELETE FROM public.audit_events WHERE id = v_event_id;
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM LIKE '%append-only%' THEN
+        v_del_blocked := TRUE;
+      END IF;
+    END;
+
+    IF NOT v_upd_blocked OR NOT v_del_blocked THEN
+      RAISE EXCEPTION 'FAIL: trg_audit_events_append_only falhou (upd=%, del=%)', v_upd_blocked, v_del_blocked;
+    END IF;
+
+    RAISE EXCEPTION 'DRYRUN_ROLLBACK_OK' USING ERRCODE = 'P0001';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    IF SQLERRM <> 'DRYRUN_ROLLBACK_OK' THEN
+      RAISE;
+    END IF;
+  END;
+END $$;
+SQL
+echo "PASS: public.audit_events chk_audit_events_outcome + trg_audit_events_append_only activos"
 
 # =============================================================================
 # 3. Validar catálogo: 8 tabelas, 10 índices, UNIQUEs compostas, FKs RESTRICT, zero TEXT[]
