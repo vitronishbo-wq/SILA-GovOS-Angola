@@ -269,10 +269,10 @@ engine.dispose()
 print("PASS: [PG16] Gating fail-closed bloqueou flag inválida e schema 0003")
 PY
 
-# 2b. Aplicar migrações 0001..0004 (upgrade head) apenas na DB efémera
+# 2b. Aplicar migrações 0001..0004 apenas na DB efémera
 (
   cd "${REPO_ROOT}/backend"
-  DATABASE_URL="${EPHEMERAL_ADMIN_SA}" alembic -c alembic.ini upgrade head
+  DATABASE_URL="${EPHEMERAL_ADMIN_SA}" alembic -c alembic.ini upgrade 0004_abac_clearance
 )
 HEAD_REV="$(PGCONNECT_TIMEOUT=5 psql "${EPHEMERAL_ADMIN_PSQL}" -v ON_ERROR_STOP=1 -tAc "SELECT version_num FROM alembic_version;" | tr -d '[:space:]')"
 if [[ "${HEAD_REV}" != "0004_abac_clearance" ]]; then
@@ -281,10 +281,10 @@ if [[ "${HEAD_REV}" != "0004_abac_clearance" ]]; then
 fi
 SC_EXISTS="$(PGCONNECT_TIMEOUT=5 psql "${EPHEMERAL_ADMIN_PSQL}" -v ON_ERROR_STOP=1 -tAc "SELECT to_regclass('public.subject_clearances') IS NOT NULL;" | tr -d '[:space:]')"
 if [[ "${SC_EXISTS}" != "t" ]]; then
-  echo "FAIL: Tabela public.subject_clearances ausente após upgrade head" >&2
+  echo "FAIL: Tabela public.subject_clearances ausente após upgrade 0004_abac_clearance" >&2
   exit 1
 fi
-echo "PASS: Migrações 0001..0004 aplicadas em ${EPHEMERAL_DB} (head=${HEAD_REV})"
+echo "PASS: Migrações 0001..0004 aplicadas em ${EPHEMERAL_DB} (revisão=${HEAD_REV})"
 
 # 3. Privilégios mínimos à role não-proprietária (permite REVOKE INSERT em audit_events)
 psql_admin_exec "${EPHEMERAL_ADMIN_PSQL}" -v role_name="${EPHEMERAL_ROLE}" <<'SQL' >/dev/null

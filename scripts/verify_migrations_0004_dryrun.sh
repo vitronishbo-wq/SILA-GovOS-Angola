@@ -321,10 +321,10 @@ if [[ "${HEAD_REV_AFTER}" != "0003_metadata_ver_append_only" ]]; then
 fi
 verify_append_only_trigger "${COMPAT_PSQL}" "DB A (pós round-trip 0002->0003)"
 
-# Round-trip real da revisão promovida 0004 via Alembic (0003 -> head 0004 -> 0003)
+# Round-trip real da revisão promovida 0004 via Alembic (0003 -> 0004 -> 0003)
 (
   cd "${REPO_ROOT}/backend"
-  DATABASE_URL="${COMPAT_SA}" alembic -c alembic.ini upgrade head
+  DATABASE_URL="${COMPAT_SA}" alembic -c alembic.ini upgrade 0004_abac_clearance
 )
 HEAD_REV_0004="$(PGCONNECT_TIMEOUT=5 psql "${COMPAT_PSQL}" -v ON_ERROR_STOP=1 -tAc "SELECT version_num FROM alembic_version;" | tr -d '[:space:]')"
 if [[ "${HEAD_REV_0004}" != "0004_abac_clearance" ]]; then
@@ -333,10 +333,10 @@ if [[ "${HEAD_REV_0004}" != "0004_abac_clearance" ]]; then
 fi
 sc_exists_0004="$(PGCONNECT_TIMEOUT=5 psql "${COMPAT_PSQL}" -v ON_ERROR_STOP=1 -tAc "SELECT to_regclass('public.subject_clearances') IS NOT NULL;" | tr -d '[:space:]')"
 if [[ "${sc_exists_0004}" != "t" ]]; then
-  echo "FAIL: subject_clearances ausente após alembic upgrade head (0004)" >&2
+  echo "FAIL: subject_clearances ausente após alembic upgrade 0004_abac_clearance" >&2
   exit 1
 fi
-echo "PASS: DB A Alembic upgrade head aplicou 0004_abac_clearance (subject_clearances criada)"
+echo "PASS: DB A Alembic upgrade aplicou 0004_abac_clearance (subject_clearances criada)"
 
 (
   cd "${REPO_ROOT}/backend"
