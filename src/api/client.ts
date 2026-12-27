@@ -22,6 +22,8 @@ import type {
   FastApiTriageResponse,
   HealthResponse,
   IdentifyResponse,
+  MediaAssetRecord,
+  MediaIngestPayload,
   MetadataPayload,
   MetadataRecord,
   MetadataVersionEntry,
@@ -1223,6 +1225,36 @@ export const apiClient = {
       body: JSON.stringify(payload),
       timeoutMs,
     }),
+
+  ingestMediaPdf: (payload: MediaIngestPayload, timeoutMs = 30000) =>
+    requestJson<ApiEnvelope<MediaAssetRecord>>('/api/media/ingest', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      timeoutMs,
+    }),
+
+  listMediaAssets: (timeoutMs = 8000) =>
+    requestJson<ApiEnvelope<MediaAssetRecord[]>>('/api/media', { timeoutMs }),
+
+  getMediaAsset: (assetId: string, timeoutMs = 8000) =>
+    requestJson<ApiEnvelope<MediaAssetRecord>>(
+      `/api/media/${encodeURIComponent(assetId)}`,
+      { timeoutMs },
+    ),
+
+  promoteMediaAsset: (
+    assetId: string,
+    payload: { humanValidated?: boolean; validationNote?: string } = {},
+    timeoutMs = 8000,
+  ) =>
+    requestJson<{ error: string; code: string; promotionAllowed: boolean }>(
+      `/api/media/${encodeURIComponent(assetId)}/promote`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        timeoutMs,
+      },
+    ),
 };
 
 export interface CorrelationCriteria {

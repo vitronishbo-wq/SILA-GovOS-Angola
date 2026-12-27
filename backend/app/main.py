@@ -108,6 +108,19 @@ from .security import (
     timing_safe_equal,
     verify_password,
 )
+from .media.domain.contracts import (
+    AssetOrigin,
+    CustodyAuditError,
+    CustodyAuditRecord,
+    InvalidPdfError,
+)
+from .media.vertical_slice import (
+    MediaIngestHttpError,
+    MediaVerticalSliceController,
+    RepositoryMediaJobAdapter,
+    decode_pdf_base64,
+    is_valid_asset_id,
+)
 
 settings = get_settings()
 STARTED_AT = time.monotonic()
@@ -2199,4 +2212,166 @@ def update_dossier(
     if updated is None:
         raise HTTPException(status_code=404, detail="Dossier não encontrado.")
     return _envelope(updated.to_dict())
+
+
+# Controlled vertical slice: PDF media reception (EPHEMERAL, fail-closed audit & promotion guard)
+MEDIA_CONTROLLER = MediaVerticalSliceController()
+
+
+class _DbCustodyAuditAdapter:
+    def __init__(self, db: Session, ip: str) -> None:
+        self._db = db
+        self._ip = ip
+
+    def record(self, entry: CustodyAuditRecord) -> None:
+        try:
+            _audit_protected_fail_closed(
+                self._db,
+                entry.event,
+                entry.actor,
+                entry.outcome,
+                self._ip,
+                f"[asset={entry.asset_id}] {entry.detail}",
+            )
+        except Exception as exc:
+            raise CustodyAuditError("Falha ao registar auditoria obrigatória de mídia.") from exc
+
+
+class MediaIngestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    filename: str = Field(default="documento.pdf", min_length=1, max_length=220)
+    contentBase64: str = Field(min_length=1, max_length=14_500_000)
+    assetOrigin: str = Field(default="ORIGINAL", min_length=1, max_length=20)
+    classificationRank: int = Field(default=1, ge=1, le=4)
+
+
+class MediaPromoteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    humanValidated: bool = Field(default=False)
+    validationNote: str | None = Field(default=None, max_length=500)
+
+
+@app.post("/api/media/ingest")
+def ingest_media_pdf(
+    payload: MediaIngestRequest,
+    request: Request,
+    ctx=Depends(_require_permission("media:ingest")),
+    db: Session = Depends(get_db),
+):
+    _sess, user, _perms = ctx
+    try:
+        origin = AssetOrigin(payload.assetOrigin.strip().upper())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="assetOrigin inválido (esperado ORIGINAL ou SYNTHETIC).") from exc
+    try:
+        pdf_bytes = decode_pdf_base64(payload.contentBase64)
+    except InvalidPdfError as exc:
+        status = 413 if exc.code == "PDF_TOO_LARGE" else 400
+        return JSONResponse(status_code=status, content={"error": exc.message, "code": exc.code})
+
+    audit_port = _DbCustodyAuditAdapter(db, _client_ip(request))
+    job_port = RepositoryMediaJobAdapter(_repo_for_session(db))
+    try:
+        data = MEDIA_CONTROLLER.ingest_pdf(
+            filename=payload.filename,
+            pdf_bytes=pdf_bytes,
+            actor=user.identifier,
+            audit_port=audit_port,
+            job_port=job_port,
+            asset_origin=origin,
+            classification_rank=payload.classificationRank,
+        )
+    except MediaIngestHttpError as exc:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"error": exc.message, "code": exc.code},
+        )
+    status_code = 200 if data.get("deduplicated") else 201
+    return JSONResponse(status_code=status_code, content=_envelope(data))
+
+
+@app.get("/api/media")
+def list_media_assets(
+    request: Request,
+    ctx=Depends(_require_permission("documents:read")),
+    db: Session = Depends(get_db),
+):
+    _sess, user, _perms = ctx
+    items = MEDIA_CONTROLLER.list_assets()
+    _audit_protected_fail_closed(
+        db,
+        "MEDIA_LIST_VIEWED",
+        user.identifier,
+        "ALLOWED",
+        _client_ip(request),
+        f"Lista de activos de mídia consultada ({len(items)} itens).",
+    )
+    return _envelope(items, {"total": len(items), "storageStatus": "EPHEMERAL"})
+
+
+@app.get("/api/media/{asset_id}")
+def get_media_asset(
+    asset_id: str,
+    request: Request,
+    ctx=Depends(_require_permission("documents:read")),
+    db: Session = Depends(get_db),
+):
+    _sess, user, _perms = ctx
+    if not is_valid_asset_id(asset_id):
+        raise HTTPException(status_code=404, detail="Activo de mídia não encontrado.")
+    found = MEDIA_CONTROLLER.get_asset(asset_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="Activo de mídia não encontrado.")
+    _audit_protected_fail_closed(
+        db,
+        "MEDIA_VIEWED",
+        user.identifier,
+        "ALLOWED",
+        _client_ip(request),
+        f"Activo de mídia consultado ({found['assetId']}, storageStatus={found['storageStatus']}).",
+    )
+    return _envelope(found)
+
+
+@app.post("/api/media/{asset_id}/promote")
+def promote_media_asset(
+    asset_id: str,
+    payload: MediaPromoteRequest,
+    request: Request,
+    ctx=Depends(_require_permission("metadata:write")),
+    db: Session = Depends(get_db),
+):
+    sess, user, _perms = ctx
+    subject = _build_trusted_subject(sess, user, db=db)
+    audit_port = _DbCustodyAuditAdapter(db, _client_ip(request))
+    try:
+        MEDIA_CONTROLLER.attempt_promotion(
+            asset_id=asset_id,
+            actor=user.identifier,
+            audit_port=audit_port,
+            actor_authorized=True,
+            actor_max_rank=int(subject.clearance_rank),
+            human_validated=payload.humanValidated,
+            validation_note=payload.validationNote,
+        )
+    except MediaIngestHttpError as exc:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "error": exc.message,
+                "code": exc.code,
+                "promotionAllowed": False,
+            },
+        )
+    return JSONResponse(
+        status_code=409,
+        content={
+            "error": "Promoção bloqueada: requer armazenamento persistente confirmado.",
+            "code": "PROMOTION_REQUIRES_PERSISTED_STORAGE",
+            "promotionAllowed": False,
+        },
+    )
+
 

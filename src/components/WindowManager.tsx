@@ -14,7 +14,9 @@ import {
   Minimize2,
   Minus,
   RefreshCw,
+  ShieldAlert,
   SlidersHorizontal,
+  Upload,
   X,
 } from 'lucide-react';
 import { ApiError, apiClient } from '../api/client';
@@ -32,7 +34,7 @@ import {
   type DocumentOriginState,
 } from './SearchWindowBody';
 import { SystemStatusView } from './SystemStatus';
-import type { DocumentRecord, OperationalWindow } from '../types/sinse';
+import type { DocumentRecord, MediaAssetRecord, OperationalWindow } from '../types/sinse';
 
 export { SearchWindowBody };
 
@@ -62,6 +64,7 @@ export function DocumentWindowBody({
 }) {
   const { authenticated, hasPermission } = useAccessControl();
   const canReadRemote = authenticated && hasPermission('documents:read');
+  const canIngestMedia = authenticated && hasPermission('media:ingest');
 
   const [showProperties, setShowProperties] = useState(true);
   const [docName, setDocName] = useState<string | null>(initialName ?? null);
@@ -80,8 +83,14 @@ export function DocumentWindowBody({
   const [docsBadge, setDocsBadge] = useState<string | null>(null);
   const [docsStorageStatus, setDocsStorageStatus] = useState<string>(OBJECT_STORAGE_STATUS);
   const [fileError, setFileError] = useState<string | null>(null);
+  const [mediaAssets, setMediaAssets] = useState<MediaAssetRecord[]>([]);
+  const [activeMedia, setActiveMedia] = useState<MediaAssetRecord | null>(null);
+  const [mediaBusy, setMediaBusy] = useState(false);
+  const [mediaNotice, setMediaNotice] = useState<string | null>(null);
+  const [promotionNotice, setPromotionNotice] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const pdfInputRef = useRef<HTMLInputElement>(null);
   const listSeqRef = useRef(0);
   const docOriginRef = useRef<DocumentOriginState | null>(docOrigin);
   docOriginRef.current = docOrigin;
@@ -94,15 +103,20 @@ export function DocumentWindowBody({
     setDocsErrorStatus(null);
     setDocsErrorCode(null);
     try {
-      const res = await apiClient.listDocuments('', 'all');
+      const [res, mediaRes] = await Promise.all([
+        apiClient.listDocuments('', 'all'),
+        apiClient.listMediaAssets().catch(() => null),
+      ]);
       if (seq !== listSeqRef.current) return;
       setAvailableDocs(res.items);
       setDocsSourceConnected(res.sourceConnected === true);
       setDocsBadge(res.sourceBadge ?? null);
       setDocsStorageStatus(res.objectStorageStatus?.trim() || OBJECT_STORAGE_STATUS);
+      setMediaAssets(Array.isArray(mediaRes?.data) ? mediaRes.data : []);
     } catch (err) {
       if (seq !== listSeqRef.current) return;
       setAvailableDocs([]);
+      setMediaAssets([]);
       setDocsSourceConnected(false);
       setDocsBadge(null);
       setDocsStorageStatus(OBJECT_STORAGE_STATUS);
@@ -131,6 +145,10 @@ export function DocumentWindowBody({
       setDocsErrorStatus(null);
       setDocsErrorCode(null);
       setDocsLoading(false);
+      setMediaAssets([]);
+      setActiveMedia(null);
+      setMediaNotice(null);
+      setPromotionNotice(null);
       if (docOriginRef.current === 'persisted' || docOriginRef.current === 'demo') {
         setDocName(null);
         setDocContent(null);
@@ -162,6 +180,9 @@ export function DocumentWindowBody({
       isSynthetic: doc.isSynthetic,
     });
     setFileError(null);
+    setMediaNotice(null);
+    setPromotionNotice(null);
+    setActiveMedia(null);
     setDocName(doc.title);
     setDocContent(doc.content);
     setDocOrigin(origin);
@@ -175,9 +196,110 @@ export function DocumentWindowBody({
     });
   };
 
+  const openMediaAsset = (asset: MediaAssetRecord) => {
+    setFileError(null);
+    setPromotionNotice(null);
+    setActiveMedia(asset);
+    setDocName(asset.filename);
+    const joinedText = asset.pages
+      .map((p) => `--- Página ${p.pageNumber} ---\n${p.text.trimEnd()}`)
+      .join('\n\n');
+    setDocContent(
+      asset.pages.length > 0 && asset.extractedCharCount > 0
+        ? joinedText
+        : asset.errorDetail ?? 'Sem texto extraído disponível para este PDF.',
+    );
+    setDocOrigin(asset.storageStatus === 'PERSISTED' ? 'persisted' : 'local-temp');
+    setDocBadge(asset.storageBadge);
+    setDocMeta({
+      Asset: asset.assetId,
+      Armazenamento: `${asset.storageStatus} (${asset.storageBackend})`,
+      Origem: asset.assetOrigin,
+      SHA256: asset.sha256,
+      Tamanho: `${asset.byteSize} bytes`,
+      Extractor: `${asset.extractorName}@${asset.extractorVersion} (${asset.extractorMode})`,
+      Extracção: asset.extractionStatus,
+      Tarefa: `${asset.jobId ?? '—'} (${asset.jobStatus ?? '—'})`,
+    });
+  };
+
+  const handleIngestPdfFile = async (file: File | undefined) => {
+    if (!file) return;
+    setFileError(null);
+    setMediaNotice(null);
+    setPromotionNotice(null);
+    if (!canIngestMedia) {
+      setFileError('Sem permissão media:ingest para recepção controlada de PDF.');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setFileError(`"${file.name}": limite máximo de recepção controlada é 10 MB.`);
+      return;
+    }
+    setMediaBusy(true);
+    try {
+      const buffer = await file.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      let binary = '';
+      const chunkSize = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunkSize) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+      }
+      const contentBase64 = btoa(binary);
+      const res = await apiClient.ingestMediaPdf({
+        filename: file.name,
+        contentBase64,
+        assetOrigin: 'ORIGINAL',
+        classificationRank: 1,
+      });
+      const record = res.data;
+      setMediaAssets((prev) => {
+        const filtered = prev.filter((item) => item.assetId !== record.assetId);
+        return [record, ...filtered];
+      });
+      setMediaNotice(
+        record.deduplicated
+          ? `Duplicado SHA-256 deduplicado (${record.assetId}). Nenhum blob duplicado foi gravado.`
+          : `PDF recebido (${record.assetId}) · ${record.storageBadge}.`,
+      );
+      openMediaAsset(record);
+    } catch (err) {
+      const msg =
+        err instanceof ApiError
+          ? `Recepção recusada (HTTP ${err.status}${err.code ? ` · ${err.code}` : ''}): ${err.message}`
+          : err instanceof Error
+            ? err.message
+            : 'Falha ao enviar PDF para recepção controlada.';
+      setFileError(msg);
+    } finally {
+      setMediaBusy(false);
+    }
+  };
+
+  const handleAttemptPromotion = async (asset: MediaAssetRecord) => {
+    setPromotionNotice(null);
+    try {
+      await apiClient.promoteMediaAsset(asset.assetId, {
+        humanValidated: false,
+        validationNote: 'Tentativa de promoção a partir do leitor documental.',
+      });
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setPromotionNotice(
+          `Promoção bloqueada (HTTP ${err.status}${err.code ? ` · ${err.code}` : ''}): ${err.message}`,
+        );
+      } else {
+        setPromotionNotice('Promoção bloqueada pelo servidor (fail-closed).');
+      }
+    }
+  };
+
   const handleOpenLocalFile = (file: File | undefined) => {
     if (!file) return;
     setFileError(null);
+    setMediaNotice(null);
+    setPromotionNotice(null);
+    setActiveMedia(null);
     if (file.size > 1024 * 1024) {
       setFileError(`"${file.name}": limite máximo de leitura local é 1 MB.`);
       return;
@@ -210,6 +332,9 @@ export function DocumentWindowBody({
     setDocMeta({});
     setDocOrigin(null);
     setDocBadge(null);
+    setActiveMedia(null);
+    setMediaNotice(null);
+    setPromotionNotice(null);
     setFileError(null);
   };
 
@@ -258,6 +383,30 @@ export function DocumentWindowBody({
           className="hidden"
           onChange={(e) => {
             handleOpenLocalFile(e.target.files?.[0]);
+            e.target.value = '';
+          }}
+        />
+
+        {canIngestMedia && (
+          <button
+            type="button"
+            disabled={mediaBusy}
+            onClick={() => pdfInputRef.current?.click()}
+            title="Recepção controlada de PDF (POST /api/media/ingest)"
+            aria-label="Receber PDF controlado"
+            className="w-7 h-7 flex items-center justify-center rounded text-zinc-500 hover:text-amber-300 hover:bg-zinc-800/50 transition-colors cursor-pointer disabled:opacity-40"
+          >
+            <Upload className="w-3.5 h-3.5" strokeWidth={1.6} aria-hidden="true" />
+          </button>
+        )}
+
+        <input
+          ref={pdfInputRef}
+          type="file"
+          accept="application/pdf,.pdf"
+          className="hidden"
+          onChange={(e) => {
+            void handleIngestPdfFile(e.target.files?.[0]);
             e.target.value = '';
           }}
         />
@@ -354,6 +503,17 @@ export function DocumentWindowBody({
                       <RefreshCw className={`w-3 h-3 ${docsLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
                       <span>Actualizar</span>
                     </button>
+                    {canIngestMedia && (
+                      <button
+                        type="button"
+                        disabled={mediaBusy}
+                        onClick={() => pdfInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] text-amber-200 bg-amber-950/40 hover:bg-amber-900/50 disabled:opacity-50 border border-amber-700/50 rounded transition-colors cursor-pointer"
+                      >
+                        <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{mediaBusy ? 'A processar PDF…' : 'Receber PDF'}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
@@ -365,7 +525,7 @@ export function DocumentWindowBody({
                   </div>
                 </div>
                 <p className="text-xs text-zinc-500 leading-relaxed">
-                  Seleccione um registo documental do backend ou abra um ficheiro local temporário apenas em memória do navegador (sem upload automático nem persistência).
+                  Seleccione um registo documental, envie um PDF pela recepção controlada efémera (<span className="font-mono">EPHEMERAL</span>) ou abra um ficheiro de texto temporário apenas em memória do navegador.
                 </p>
               </div>
 
@@ -406,6 +566,55 @@ export function DocumentWindowBody({
                 <p className="text-[11px] font-mono text-zinc-500 border border-[#23262c] bg-[#14161b] rounded p-2.5">
                   Sem documentos registados na fonte documental activa.
                 </p>
+              )}
+
+              {mediaNotice && (
+                <div className="p-2 border border-amber-700/40 bg-amber-950/20 rounded text-[11px] font-mono text-amber-200">
+                  {mediaNotice}
+                </div>
+              )}
+
+              {canReadRemote && mediaAssets.length > 0 && (
+                <section className="p-3 border border-amber-700/35 bg-[#181510] rounded space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono border-b border-amber-700/25 pb-1.5">
+                    <span className="text-amber-200 font-medium">
+                      PDFs em recepção controlada ({mediaAssets.length})
+                    </span>
+                    <span className="px-1.5 py-0.5 text-[9px] border border-amber-600/50 text-amber-300 bg-amber-950/40 rounded">
+                      RECEPÇÃO EFÉMERA (NÃO PERSISTIDA)
+                    </span>
+                  </div>
+                  <ul className="divide-y divide-[#2c2519]">
+                    {mediaAssets.map((asset) => (
+                      <li key={asset.assetId} className="py-2 flex items-start justify-between gap-3">
+                        <div className="min-w-0 space-y-0.5">
+                          <button
+                            type="button"
+                            onClick={() => openMediaAsset(asset)}
+                            className="text-left text-xs font-medium text-zinc-200 hover:text-amber-300 transition-colors cursor-pointer"
+                          >
+                            {asset.filename}
+                          </button>
+                          <p className="text-[10px] font-mono text-zinc-400 truncate">
+                            {asset.storageStatus} · {asset.extractionStatus} · {asset.pageCount} pág. · sha256:{asset.sha256.slice(0, 12)}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-end gap-1 shrink-0">
+                          <span className="px-1 py-0.5 text-[9px] font-mono border border-amber-600/50 text-amber-300 bg-amber-950/40 rounded">
+                            {asset.storageStatus === 'EPHEMERAL'
+                              ? 'RECEPÇÃO EFÉMERA (NÃO PERSISTIDA)'
+                              : asset.storageStatus}
+                          </span>
+                          {asset.isSynthetic && (
+                            <span className="px-1 py-0.5 text-[9px] font-mono border border-[#c9a24b]/40 text-[#e0bd6d] bg-[#c9a24b]/10 rounded">
+                              FICTÍCIO
+                            </span>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
               )}
 
               {canReadRemote && !docsLoading && !docsError && partitionedDocs.operational.length > 0 && (
@@ -478,20 +687,52 @@ export function DocumentWindowBody({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2 min-w-0">
                   <h2 className="text-lg font-semibold text-zinc-100 break-words">{docName}</h2>
-                  {activeOriginMeta && (
-                    <span
-                      className={`px-1.5 py-0.5 text-[9px] font-mono border rounded ${
-                        activeOriginMeta.tone === 'persisted'
-                          ? 'border-emerald-700/50 text-emerald-300 bg-emerald-950/30'
-                          : activeOriginMeta.tone === 'local-temp'
-                            ? 'border-sky-700/50 text-sky-300 bg-sky-950/30'
-                            : 'border-[#c9a24b]/40 text-[#e0bd6d] bg-[#c9a24b]/10'
-                      }`}
-                    >
-                      {activeOriginMeta.tone === 'demo'
-                        ? (docBadge ?? 'DADOS FICTÍCIOS · NÃO PERSISTIDO')
-                        : activeOriginMeta.shortLabel}
-                    </span>
+                  {activeMedia ? (
+                    <>
+                      <span
+                        data-testid="media-storage-badge"
+                        className={`px-1.5 py-0.5 text-[9px] font-mono border rounded ${
+                          activeMedia.storageStatus === 'PERSISTED'
+                            ? 'border-emerald-700/50 text-emerald-300 bg-emerald-950/30'
+                            : 'border-amber-600/50 text-amber-300 bg-amber-950/40'
+                        }`}
+                      >
+                        {activeMedia.storageStatus === 'EPHEMERAL'
+                          ? 'RECEPÇÃO EFÉMERA (NÃO PERSISTIDA)'
+                          : activeMedia.storageStatus === 'PERSISTED'
+                            ? 'PERSISTIDO'
+                            : 'ARMAZENAMENTO INDISPONÍVEL'}
+                      </span>
+                      {activeMedia.isSynthetic && (
+                        <span className="px-1.5 py-0.5 text-[9px] font-mono border border-[#c9a24b]/40 text-[#e0bd6d] bg-[#c9a24b]/10 rounded">
+                          FICTÍCIO
+                        </span>
+                      )}
+                      {activeMedia.extractionBadges.map((b) => (
+                        <span
+                          key={b}
+                          className="px-1.5 py-0.5 text-[9px] font-mono border border-zinc-600 text-zinc-300 bg-zinc-800/70 rounded"
+                        >
+                          {b}
+                        </span>
+                      ))}
+                    </>
+                  ) : (
+                    activeOriginMeta && (
+                      <span
+                        className={`px-1.5 py-0.5 text-[9px] font-mono border rounded ${
+                          activeOriginMeta.tone === 'persisted'
+                            ? 'border-emerald-700/50 text-emerald-300 bg-emerald-950/30'
+                            : activeOriginMeta.tone === 'local-temp'
+                              ? 'border-sky-700/50 text-sky-300 bg-sky-950/30'
+                              : 'border-[#c9a24b]/40 text-[#e0bd6d] bg-[#c9a24b]/10'
+                        }`}
+                      >
+                        {activeOriginMeta.tone === 'demo'
+                          ? (docBadge ?? 'DADOS FICTÍCIOS · NÃO PERSISTIDO')
+                          : activeOriginMeta.shortLabel}
+                      </span>
+                    )
                   )}
                 </div>
                 <button
@@ -502,6 +743,40 @@ export function DocumentWindowBody({
                   Voltar à lista
                 </button>
               </div>
+              {activeMedia && (
+                <div className="p-2.5 border border-amber-700/35 bg-[#181510] rounded space-y-2 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-amber-200 font-mono text-[10px]">
+                      <ShieldAlert className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>
+                        {activeMedia.storageStatus === 'EPHEMERAL'
+                          ? 'RECEPÇÃO EFÉMERA (NÃO PERSISTIDA) — Promoção a dossiers/grafo bloqueada até armazenamento persistente.'
+                          : 'Estado de promoção controlado no servidor.'}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleAttemptPromotion(activeMedia)}
+                      className="px-2 py-0.5 text-[10px] font-mono border border-amber-700/50 text-amber-200 bg-amber-950/40 hover:bg-amber-900/50 rounded cursor-pointer shrink-0"
+                    >
+                      Verificar promoção
+                    </button>
+                  </div>
+                  {mediaNotice && (
+                    <p className="text-[10px] font-mono text-zinc-300">{mediaNotice}</p>
+                  )}
+                  {promotionNotice && (
+                    <p role="alert" className="text-[10px] font-mono text-red-300">
+                      {promotionNotice}
+                    </p>
+                  )}
+                  {activeMedia.errorCode && (
+                    <p className="text-[10px] font-mono text-amber-300">
+                      Estado de extracção: {activeMedia.extractionStatus} ({activeMedia.errorCode})
+                    </p>
+                  )}
+                </div>
+              )}
               <pre className="whitespace-pre-wrap break-words font-sans text-[13px] leading-7 text-zinc-300">
                 {docContent}
               </pre>

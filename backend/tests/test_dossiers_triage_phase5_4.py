@@ -186,8 +186,8 @@ class Phase54ApiWiringAndContractsTests(unittest.TestCase):
         }
         self.assertTrue(expected.issubset(set(PROTECTED_RESOURCE_POLICIES.keys())))
         self.assertTrue(expected.issubset(set(ROUTE_ACCESS_MATRIX.keys())))
-        self.assertEqual(len(PROTECTED_RESOURCE_POLICIES), 29)
-        self.assertEqual(len(ROUTE_ACCESS_MATRIX), 38)
+        self.assertEqual(len(PROTECTED_RESOURCE_POLICIES), 33)
+        self.assertEqual(len(ROUTE_ACCESS_MATRIX), 42)
 
     def test_main_py_wiring_gating_pagination_extra_forbid_and_audit_handler(self) -> None:
         main_src = (ROOT / "backend" / "app" / "main.py").read_text(encoding="utf-8")

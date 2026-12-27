@@ -155,11 +155,11 @@ export function InstitutionalHeader({
             <button
               type="button"
               onClick={() => void logout()}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] text-zinc-300 hover:text-zinc-50 hover:bg-zinc-800/80 border border-transparent hover:border-[#2e323b] rounded transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              aria-label="Terminar sessão"
               title="Terminar sessão"
+              className="w-7 h-7 flex items-center justify-center rounded text-zinc-400 hover:text-zinc-50 hover:bg-zinc-800/80 transition-colors cursor-pointer shrink-0"
             >
               <LogOut className="w-3.5 h-3.5" strokeWidth={1.6} aria-hidden="true" />
-              <span>Terminar sessão</span>
             </button>
           </>
         ) : (

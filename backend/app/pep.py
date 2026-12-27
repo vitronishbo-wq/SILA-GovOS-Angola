@@ -132,6 +132,10 @@ PROTECTED_RESOURCE_POLICIES: Final[dict[tuple[str, str], ResourceAttributes]] = 
     ("POST", "/api/dossiers"): _public_resource("api:dossiers:create", "metadata:write"),
     ("GET", "/api/dossiers/{dossier_id}"): _public_resource("api:dossiers:read", "search:execute"),
     ("PATCH", "/api/dossiers/{dossier_id}"): _public_resource("api:dossiers:update", "metadata:write"),
+    ("POST", "/api/media/ingest"): _public_resource("api:media:ingest", "media:ingest"),
+    ("GET", "/api/media"): _public_resource("api:media:list", "documents:read"),
+    ("GET", "/api/media/{asset_id}"): _public_resource("api:media:read", "documents:read"),
+    ("POST", "/api/media/{asset_id}/promote"): _public_resource("api:media:promote", "metadata:write"),
 }
 
 # Closed registry for direct connector service execution (prevents service bypass).
@@ -162,7 +166,7 @@ class RouteAccessPolicy:
     audit_mode: str
 
 
-# Explicit, exhaustive access matrix for all 38 FastAPI route registrations.
+# Explicit, exhaustive access matrix for all 42 FastAPI route registrations.
 # Public routes are declared explicitly — never inferred from missing clearance.
 # Categories:
 #   - public_unauthenticated: health/status/contract endpoints (no session, no clearance)
@@ -209,6 +213,10 @@ ROUTE_ACCESS_MATRIX: Final[dict[tuple[str, str], RouteAccessPolicy]] = {
     ("POST", "/api/dossiers"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
     ("GET", "/api/dossiers/{dossier_id}"): RouteAccessPolicy("protected_public", "search:execute", CLEARANCE_PUBLICO, (), "pre_op_mandatory"),
     ("PATCH", "/api/dossiers/{dossier_id}"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
+    ("POST", "/api/media/ingest"): RouteAccessPolicy("protected_public", "media:ingest", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
+    ("GET", "/api/media"): RouteAccessPolicy("protected_public", "documents:read", CLEARANCE_PUBLICO, (), "pre_op_mandatory"),
+    ("GET", "/api/media/{asset_id}"): RouteAccessPolicy("protected_public", "documents:read", CLEARANCE_PUBLICO, (), "pre_op_mandatory"),
+    ("POST", "/api/media/{asset_id}/promote"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
 }
 
 

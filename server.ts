@@ -44,6 +44,7 @@ import {
 } from './server/repositories.js';
 import { registerOsintPreviewRoutes } from './server/connectorsPreview.js';
 import { registerDossierPreviewRoutes } from './server/dossiersPreview.js';
+import { registerMediaPreviewRoutes, type MediaPreviewService } from './server/mediaPreview.js';
 import {
   buildStorageUnavailablePayload,
   isSyntheticDemoDocumentsEnabled,
@@ -69,6 +70,7 @@ function tryInitDefaultRepository(): { repo: CoreRepository | null; error: strin
 export function createApp(
   store = new SecurityStore(),
   injectedRepo?: CoreRepository | null,
+  injectedMediaService?: MediaPreviewService,
 ) {
   const defaultInit = injectedRepo === undefined ? tryInitDefaultRepository() : { repo: injectedRepo, error: null };
   const repo = defaultInit.repo;
@@ -105,7 +107,15 @@ export function createApp(
     next();
   });
 
-  app.use(express.json({ limit: '64kb' }));
+  const defaultJsonParser = express.json({ limit: '64kb' });
+  const mediaIngestJsonParser = express.json({ limit: '16mb' });
+  app.use((req, res, next) => {
+    if (req.method === 'POST' && req.path === '/api/media/ingest') {
+      mediaIngestJsonParser(req, res, next);
+      return;
+    }
+    defaultJsonParser(req, res, next);
+  });
   app.use(attachSession(store));
 
   // Unified CORS + preflight handling for Local, Preview, and Production origins
@@ -1060,6 +1070,9 @@ export function createApp(
   // 17. Additive B1 Dossier, Graph & Timeline preview routes (fail-closed)
   registerDossierPreviewRoutes(app, { store, repo });
 
+  // 18. Controlled vertical slice: PDF media reception (EPHEMERAL, fail-closed)
+  registerMediaPreviewRoutes(app, { store, repo, mediaService: injectedMediaService });
+
   // Reject unknown API endpoints with JSON 404
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'Endpoint não encontrado.' });
@@ -1087,6 +1100,14 @@ export function createApp(
       (err as { status?: number }).status === 400;
     if (isSyntaxError) {
       res.status(400).json({ error: 'Pedido JSON inválido.' });
+      return;
+    }
+    const bodyErr = err as { type?: string; status?: number };
+    if (bodyErr?.type === 'entity.too.large' || bodyErr?.status === 413) {
+      res.status(413).json({
+        error: 'Payload excede o limite máximo permitido.',
+        code: 'PAYLOAD_TOO_LARGE',
+      });
       return;
     }
     res.status(500).json({ error: 'Erro interno do servidor.' });

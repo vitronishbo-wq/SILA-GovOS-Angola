@@ -5,6 +5,7 @@ export type Permission =
   | 'shell:access'
   | 'search:execute'
   | 'documents:read'
+  | 'media:ingest'
   | 'audit:read'
   | 'audit:read:global'
   | 'access:read'
@@ -19,6 +20,7 @@ export const CANONICAL_PERMISSIONS: ReadonlySet<Permission> = new Set<Permission
   'shell:access',
   'search:execute',
   'documents:read',
+  'media:ingest',
   'audit:read',
   'audit:read:global',
   'access:read',
@@ -166,7 +168,16 @@ export interface AuditEvent {
     | 'DOSSIER_PREVIEW_VIEWED'
     | 'DOSSIER_WRITE_BLOCKED'
     | 'DOCUMENT_LIST_VIEWED'
-    | 'DOCUMENT_VIEWED';
+    | 'DOCUMENT_VIEWED'
+    | 'MEDIA_RECEIVED'
+    | 'MEDIA_STORED'
+    | 'MEDIA_STORAGE_FAILED'
+    | 'MEDIA_EXTRACTED'
+    | 'MEDIA_EXTRACTION_UNAVAILABLE'
+    | 'MEDIA_DUPLICATE_DETECTED'
+    | 'MEDIA_PROMOTION_DENIED'
+    | 'MEDIA_VIEWED'
+    | 'MEDIA_LIST_VIEWED';
   actor: string;
   outcome: 'ALLOWED' | 'DENIED' | 'INFO';
   ip: string;
@@ -192,6 +203,7 @@ export const ROLES: Record<RoleId, RoleDefinition> = {
       'shell:access',
       'search:execute',
       'documents:read',
+      'media:ingest',
       'audit:read',
       'audit:read:global',
       'access:read',
@@ -210,6 +222,7 @@ export const ROLES: Record<RoleId, RoleDefinition> = {
       'shell:access',
       'search:execute',
       'documents:read',
+      'media:ingest',
       'system:read',
       'metadata:read',
       'metadata:write',

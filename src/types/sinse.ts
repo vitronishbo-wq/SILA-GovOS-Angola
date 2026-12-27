@@ -2,6 +2,7 @@ export type Permission =
   | 'shell:access'
   | 'search:execute'
   | 'documents:read'
+  | 'media:ingest'
   | 'audit:read'
   | 'audit:read:global'
   | 'access:read'
@@ -579,3 +580,77 @@ export interface FailClosed503Response {
   is_synthetic?: boolean;
   actionsEnabled: boolean;
 }
+
+export type MediaAssetOrigin = 'ORIGINAL' | 'SYNTHETIC';
+export type MediaStorageStatus = 'PERSISTED' | 'EPHEMERAL' | 'FAILED';
+export type MediaExtractorMode = 'REAL' | 'DEMO' | 'NONE';
+export type MediaExtractionStatus =
+  | 'COMPLETED'
+  | 'PARTIAL'
+  | 'UNAVAILABLE'
+  | 'NOT_CONFIGURED'
+  | 'FAILED';
+
+export interface MediaExtractedPage {
+  pageNumber: number;
+  text: string;
+  charCount: number;
+  hasText: boolean;
+}
+
+export interface MediaProvenance {
+  sourceAssetId: string;
+  sha256: string;
+  extractorName: string;
+  extractorVersion: string;
+  processedAt: string | null;
+  byteSize: number;
+  mimeVerified: string | null;
+  notes: string | null;
+}
+
+export interface MediaAssetRecord {
+  assetId: string;
+  filename: string;
+  assetOrigin: MediaAssetOrigin;
+  storageStatus: MediaStorageStatus;
+  storageBackend: string;
+  storageBadge: string;
+  isEphemeral: boolean;
+  isSynthetic: boolean;
+  objectKey: string | null;
+  sha256: string;
+  byteSize: number;
+  mimeVerified: string | null;
+  classificationRank: number;
+  receivedAt: string;
+  createdBy: string;
+  extractorMode: MediaExtractorMode;
+  extractionStatus: MediaExtractionStatus;
+  extractorName: string;
+  extractorVersion: string;
+  pageCount: number;
+  extractedCharCount: number;
+  errorCode: string | null;
+  errorDetail: string | null;
+  pages: MediaExtractedPage[];
+  assetBadges: string[];
+  extractionBadges: string[];
+  badges: string[];
+  eligibleForOperationalSearch: boolean;
+  promotionAllowed: boolean;
+  promotionBlockedReason: string | null;
+  jobId: string | null;
+  jobStatus: string | null;
+  jobError: string | null;
+  deduplicated: boolean;
+  provenance: MediaProvenance;
+}
+
+export interface MediaIngestPayload {
+  filename: string;
+  contentBase64: string;
+  assetOrigin?: MediaAssetOrigin;
+  classificationRank?: number;
+}
+
