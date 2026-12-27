@@ -103,6 +103,9 @@ jobs:
       - name: Verify Phase 5.3 Ports, ORM and SqlAlchemyDossierTriageRepository on PostgreSQL 16
         run: bash scripts/verify_dossiers_triage_pg16.sh
 
+      - name: Verify append-only role enforcement on PostgreSQL 16
+        run: bash scripts/verify_append_only_role_pg16.sh
+
   migrate-db:
     needs: verify-core
     if: github.event_name == 'workflow_dispatch' && inputs.run_migrations == true
