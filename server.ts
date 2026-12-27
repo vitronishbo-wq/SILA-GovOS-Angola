@@ -38,7 +38,12 @@ import {
 } from './server/repositories.js';
 import { registerOsintPreviewRoutes } from './server/connectorsPreview.js';
 import { registerDossierPreviewRoutes } from './server/dossiersPreview.js';
-import { matchesDocumentQuery, resolveDocumentsSource } from './server/demoDocuments.js';
+import {
+  buildStorageUnavailablePayload,
+  isSyntheticDemoDocumentsEnabled,
+  matchesDocumentQuery,
+  resolveDocumentsSource,
+} from './server/demoDocuments.js';
 
 const isProd = process.env.NODE_ENV === 'production';
 const PORT = Number(process.env.PORT) || 3000;
@@ -362,13 +367,38 @@ export function createApp(
     res.json({ commands });
   });
 
-  // 9. Search endpoint (queries real metadata_records first; falls back to tagged DADOS FICTÍCIOS docs)
+  const resolveDocumentStoreOr503 = (res: express.Response) => {
+    const allowDemo = isSyntheticDemoDocumentsEnabled();
+    if (!repo) {
+      const source = resolveDocumentsSource(null, { allowSyntheticFallback: allowDemo });
+      if (!source.available) {
+        res.status(503).json(buildStorageUnavailablePayload(source.error));
+        return null;
+      }
+      return source;
+    }
+    try {
+      const repoRecords = repo.listMetadata(undefined, false);
+      const source = resolveDocumentsSource(repoRecords, { allowSyntheticFallback: false });
+      if (!source.available) {
+        res.status(503).json(buildStorageUnavailablePayload(source.error));
+        return null;
+      }
+      return source;
+    } catch {
+      res.status(503).json(buildStorageUnavailablePayload());
+      return null;
+    }
+  };
+
+  // 9. Search endpoint (real metadata store -> 200; explicit non-prod demo -> demo-synthetic; failure -> 503 STORAGE_UNAVAILABLE)
   app.get('/api/search', requirePermission(store, 'search:execute'), (req: AuthedRequest, res) => {
     const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : '';
     const scope = typeof req.query.scope === 'string' ? req.query.scope.trim().slice(0, 40) : 'all';
 
-    const repoRecords = repo ? repo.listMetadata(undefined, false) : null;
-    const source = resolveDocumentsSource(repoRecords);
+    const source = resolveDocumentStoreOr503(res);
+    if (!source) return;
+
     const items = source.docs
       .filter((doc) => matchesDocumentQuery(doc, query, scope))
       .map((doc) => ({
@@ -388,7 +418,7 @@ export function createApp(
       actor: req.sinseSession!.identifier,
       outcome: 'ALLOWED',
       ip: getClientIp(req),
-      detail: `Pesquisa executada (âmbito: ${scope}, resultados: ${items.length}, sintético: ${source.isSynthetic}).`,
+      detail: `Pesquisa executada (âmbito: ${scope}, resultados: ${items.length}, origem: ${source.origin}, sintético: ${source.isSynthetic}).`,
     });
 
     res.json({
@@ -399,20 +429,25 @@ export function createApp(
       sourceConnected: source.sourceConnected,
       isSynthetic: source.isSynthetic,
       sourceBadge: source.sourceBadge,
+      origin: source.origin,
+      objectStorageStatus: source.objectStorageStatus,
       message: source.isSynthetic
-        ? 'Fonte documental real vazia ou em preview — a apresentar registos sintéticos de Angola (DADOS FICTÍCIOS).'
-        : 'Resultados obtidos a partir dos registos activos de metadados.',
+        ? 'Modo de demonstração explícito — a apresentar registos sintéticos de Angola (DADOS FICTÍCIOS).'
+        : items.length === 0
+          ? 'Consulta concluída sem resultados na fonte documental activa.'
+          : 'Resultados obtidos a partir dos registos activos de metadados.',
       executedAt: new Date().toISOString(),
     });
   });
 
-  // 9b. Document source listing & reader (real metadata records or explicit DADOS FICTÍCIOS fallback)
+  // 9b. Document source listing & reader (real metadata records; 503 on storage failure; explicit demo-synthetic opt-in)
   app.get('/api/documents', requirePermission(store, 'documents:read'), (req: AuthedRequest, res) => {
     const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : '';
     const scope = typeof req.query.scope === 'string' ? req.query.scope.trim().slice(0, 40) : 'all';
 
-    const repoRecords = repo ? repo.listMetadata(undefined, false) : null;
-    const source = resolveDocumentsSource(repoRecords);
+    const source = resolveDocumentStoreOr503(res);
+    if (!source) return;
+
     const items = source.docs.filter((doc) => matchesDocumentQuery(doc, query, scope));
 
     store.recordAudit({
@@ -420,7 +455,7 @@ export function createApp(
       actor: req.sinseSession!.identifier,
       outcome: 'ALLOWED',
       ip: getClientIp(req),
-      detail: `Lista documental consultada (${items.length} documentos, sintético: ${source.isSynthetic}).`,
+      detail: `Lista documental consultada (${items.length} documentos, origem: ${source.origin}, sintético: ${source.isSynthetic}).`,
     });
 
     res.json({
@@ -429,13 +464,16 @@ export function createApp(
       sourceConnected: source.sourceConnected,
       isSynthetic: source.isSynthetic,
       sourceBadge: source.sourceBadge,
+      origin: source.origin,
+      objectStorageStatus: source.objectStorageStatus,
     });
   });
 
   app.get('/api/documents/:docId', requirePermission(store, 'documents:read'), (req: AuthedRequest, res) => {
     const docId = String(req.params.docId ?? '').trim();
-    const repoRecords = repo ? repo.listMetadata(undefined, false) : null;
-    const source = resolveDocumentsSource(repoRecords);
+    const source = resolveDocumentStoreOr503(res);
+    if (!source) return;
+
     const found = source.docs.find((doc) => doc.id === docId);
 
     if (!found) {
@@ -448,10 +486,16 @@ export function createApp(
       actor: req.sinseSession!.identifier,
       outcome: 'ALLOWED',
       ip: getClientIp(req),
-      detail: `Documento consultado (${found.sourceRef}, sintético: ${found.isSynthetic}).`,
+      detail: `Documento consultado (${found.sourceRef}, origem: ${source.origin}, sintético: ${found.isSynthetic}).`,
     });
 
-    res.json({ document: found });
+    res.json({
+      document: found,
+      sourceConnected: source.sourceConnected,
+      isSynthetic: Boolean(found.isSynthetic),
+      origin: source.origin,
+      objectStorageStatus: source.objectStorageStatus,
+    });
   });
 
   // 10. Audit events endpoint (restricted by RBAC)

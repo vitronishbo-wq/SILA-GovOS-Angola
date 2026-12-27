@@ -7,11 +7,43 @@ Used exclusively when metadata_records is empty or unavailable so /api/search an
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Mapping
 
 SYNTHETIC_DATA_BADGE: Final[str] = "DADOS FICTÍCIOS"
+DOCUMENT_ORIGIN_PERSISTED: Final[str] = "metadata-persisted"
+DOCUMENT_ORIGIN_DEMO: Final[str] = "demo-synthetic"
+DOCUMENT_ORIGIN_UNAVAILABLE: Final[str] = "unavailable"
+OBJECT_STORAGE_STATUS: Final[str] = "S3/MinIO pendente / indisponível (sem ligação verificada)"
+STORAGE_UNAVAILABLE_CODE: Final[str] = "STORAGE_UNAVAILABLE"
+STORAGE_UNAVAILABLE_MESSAGE: Final[str] = "Fonte documental indisponível neste ambiente."
+
+
+def is_synthetic_demo_documents_enabled(
+    app_env: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> bool:
+    """Explicit opt-in only, and ALWAYS disabled in production."""
+    source_env = os.environ if env is None else env
+    resolved_env = (app_env if app_env is not None else source_env.get("APP_ENV", "")).strip().lower()
+    node_env = source_env.get("NODE_ENV", "").strip().lower()
+    if resolved_env == "production" or node_env == "production":
+        return False
+    raw_flag = source_env.get("SINSE_DEMO_DOCUMENTS", "").strip().lower()
+    return raw_flag in {"true", "1"}
+
+
+def build_storage_unavailable_payload(message: str | None = None) -> dict[str, Any]:
+    return {
+        "error": message or STORAGE_UNAVAILABLE_MESSAGE,
+        "code": STORAGE_UNAVAILABLE_CODE,
+        "sourceConnected": False,
+        "isSynthetic": False,
+        "origin": DOCUMENT_ORIGIN_UNAVAILABLE,
+        "objectStorageStatus": OBJECT_STORAGE_STATUS,
+    }
 
 _FALLBACK_SEED_RECORDS: Final[tuple[dict[str, Any], ...]] = (
     {
@@ -209,17 +241,39 @@ def matches_document_query(doc: dict[str, Any], query: str, scope: str) -> bool:
     return term in haystack
 
 
-def resolve_documents_source(metadata_records: list[dict[str, Any]] | None) -> dict[str, Any]:
-    if metadata_records:
+def resolve_documents_source(
+    metadata_records: list[dict[str, Any]] | None,
+    *,
+    allow_synthetic_fallback: bool = False,
+) -> dict[str, Any]:
+    if metadata_records is not None:
         return {
+            "available": True,
             "docs": [map_metadata_to_document(r) for r in metadata_records],
             "isSynthetic": False,
             "sourceConnected": True,
             "sourceBadge": None,
+            "origin": DOCUMENT_ORIGIN_PERSISTED,
+            "objectStorageStatus": OBJECT_STORAGE_STATUS,
+        }
+    if allow_synthetic_fallback:
+        return {
+            "available": True,
+            "docs": load_synthetic_demo_documents(),
+            "isSynthetic": True,
+            "sourceConnected": False,
+            "sourceBadge": SYNTHETIC_DATA_BADGE,
+            "origin": DOCUMENT_ORIGIN_DEMO,
+            "objectStorageStatus": OBJECT_STORAGE_STATUS,
         }
     return {
-        "docs": load_synthetic_demo_documents(),
-        "isSynthetic": True,
+        "available": False,
+        "docs": [],
+        "isSynthetic": False,
         "sourceConnected": False,
-        "sourceBadge": SYNTHETIC_DATA_BADGE,
+        "sourceBadge": None,
+        "origin": DOCUMENT_ORIGIN_UNAVAILABLE,
+        "objectStorageStatus": OBJECT_STORAGE_STATUS,
+        "errorCode": STORAGE_UNAVAILABLE_CODE,
+        "error": STORAGE_UNAVAILABLE_MESSAGE,
     }

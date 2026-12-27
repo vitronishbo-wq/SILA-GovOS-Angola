@@ -16,7 +16,12 @@ from urllib.parse import urlparse
 
 import uuid
 from .config import get_settings
-from .demo_documents import matches_document_query, resolve_documents_source
+from .demo_documents import (
+    build_storage_unavailable_payload,
+    is_synthetic_demo_documents_enabled,
+    matches_document_query,
+    resolve_documents_source,
+)
 from .connectors import (
     AuditPersistenceError,
     ConnectorRegistry,
@@ -778,6 +783,34 @@ def list_commands(ctx=Depends(_current_session), db: Session = Depends(get_db)):
     return {"commands": visible}
 
 
+def _resolve_document_store_or_503(db: Session) -> dict[str, Any] | JSONResponse:
+    """Resolve real metadata store, returning 503 STORAGE_UNAVAILABLE on any read failure.
+
+    Synthetic demo records are served strictly when no DB is configured AND explicit
+    non-production opt-in (SINSE_DEMO_DOCUMENTS=true) is enabled. DB read failures
+    ALWAYS fail closed with HTTP 503.
+    """
+    allow_demo = is_synthetic_demo_documents_enabled(settings.app_env)
+    metadata_records: list[dict[str, Any]] | None = None
+    try:
+        repo = _repo_for_session(db)
+        metadata_records = repo.list_metadata(include_archived=False)
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        if not settings.database_url.strip() and allow_demo:
+            metadata_records = None
+        else:
+            return JSONResponse(status_code=503, content=build_storage_unavailable_payload())
+
+    source = resolve_documents_source(metadata_records, allow_synthetic_fallback=allow_demo)
+    if not source["available"]:
+        return JSONResponse(status_code=503, content=build_storage_unavailable_payload(source.get("error")))
+    return source
+
+
 @app.get("/api/search")
 def search(
     request: Request,
@@ -787,14 +820,10 @@ def search(
     db: Session = Depends(get_db),
 ):
     _sess, user, _perms = ctx
-    metadata_records: list[dict[str, Any]] | None = None
-    try:
-        repo = _repo_for_session(db)
-        metadata_records = repo.list_metadata(include_archived=False)
-    except Exception:
-        metadata_records = None
+    source = _resolve_document_store_or_503(db)
+    if isinstance(source, JSONResponse):
+        return source
 
-    source = resolve_documents_source(metadata_records)
     query_clean = q.strip()
     items = [
         {
@@ -817,7 +846,7 @@ def search(
         user.identifier,
         "ALLOWED",
         _client_ip(request),
-        f"Pesquisa executada (âmbito: {scope}, resultados: {len(items)}, sintético: {source['isSynthetic']}).",
+        f"Pesquisa executada (âmbito: {scope}, resultados: {len(items)}, origem: {source['origin']}, sintético: {source['isSynthetic']}).",
     )
     return {
         "query": query_clean,
@@ -827,10 +856,16 @@ def search(
         "sourceConnected": source["sourceConnected"],
         "isSynthetic": source["isSynthetic"],
         "sourceBadge": source["sourceBadge"],
+        "origin": source["origin"],
+        "objectStorageStatus": source["objectStorageStatus"],
         "message": (
-            "Fonte documental real vazia ou em preview — a apresentar registos sintéticos de Angola (DADOS FICTÍCIOS)."
+            "Modo de demonstração explícito — a apresentar registos sintéticos de Angola (DADOS FICTÍCIOS)."
             if source["isSynthetic"]
-            else "Resultados obtidos a partir dos registos activos de metadados."
+            else (
+                "Consulta concluída sem resultados na fonte documental activa."
+                if len(items) == 0
+                else "Resultados obtidos a partir dos registos activos de metadados."
+            )
         ),
         "executedAt": datetime.now(timezone.utc).isoformat(),
     }
@@ -845,14 +880,10 @@ def list_documents(
     db: Session = Depends(get_db),
 ):
     _sess, user, _perms = ctx
-    metadata_records: list[dict[str, Any]] | None = None
-    try:
-        repo = _repo_for_session(db)
-        metadata_records = repo.list_metadata(include_archived=False)
-    except Exception:
-        metadata_records = None
+    source = _resolve_document_store_or_503(db)
+    if isinstance(source, JSONResponse):
+        return source
 
-    source = resolve_documents_source(metadata_records)
     items = [doc for doc in source["docs"] if matches_document_query(doc, q.strip(), scope)]
     _audit_protected_fail_closed(
         db,
@@ -860,7 +891,7 @@ def list_documents(
         user.identifier,
         "ALLOWED",
         _client_ip(request),
-        f"Lista documental consultada ({len(items)} documentos, sintético: {source['isSynthetic']}).",
+        f"Lista documental consultada ({len(items)} documentos, origem: {source['origin']}, sintético: {source['isSynthetic']}).",
     )
     return {
         "items": items,
@@ -868,6 +899,8 @@ def list_documents(
         "sourceConnected": source["sourceConnected"],
         "isSynthetic": source["isSynthetic"],
         "sourceBadge": source["sourceBadge"],
+        "origin": source["origin"],
+        "objectStorageStatus": source["objectStorageStatus"],
     }
 
 
@@ -879,14 +912,10 @@ def get_document(
     db: Session = Depends(get_db),
 ):
     _sess, user, _perms = ctx
-    metadata_records: list[dict[str, Any]] | None = None
-    try:
-        repo = _repo_for_session(db)
-        metadata_records = repo.list_metadata(include_archived=False)
-    except Exception:
-        metadata_records = None
+    source = _resolve_document_store_or_503(db)
+    if isinstance(source, JSONResponse):
+        return source
 
-    source = resolve_documents_source(metadata_records)
     found = next((doc for doc in source["docs"] if doc["id"] == doc_id.strip()), None)
     if found is None:
         raise HTTPException(status_code=404, detail="Documento não encontrado.")
@@ -897,9 +926,15 @@ def get_document(
         user.identifier,
         "ALLOWED",
         _client_ip(request),
-        f"Documento consultado ({found['sourceRef']}, sintético: {found['isSynthetic']}).",
+        f"Documento consultado ({found['sourceRef']}, origem: {source['origin']}, sintético: {found['isSynthetic']}).",
     )
-    return {"document": found}
+    return {
+        "document": found,
+        "sourceConnected": source["sourceConnected"],
+        "isSynthetic": bool(found["isSynthetic"]),
+        "origin": source["origin"],
+        "objectStorageStatus": source["objectStorageStatus"],
+    }
 
 
 @app.get("/api/audit")

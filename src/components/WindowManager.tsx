@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -7,15 +13,24 @@ import {
   Maximize2,
   Minimize2,
   Minus,
+  RefreshCw,
   SlidersHorizontal,
   X,
 } from 'lucide-react';
-import { apiClient } from '../api/client';
-import { AccessControlView } from './AccessControl';
+import { ApiError, apiClient } from '../api/client';
+import { AccessControlView, useAccessControl } from './AccessControl';
 import { AuditServiceView } from './AuditService';
 import { ConnectorsPanel } from './ConnectorsPanel';
 import { DossiersWorkspacePanel } from './DossiersWorkspacePanel';
-import { SearchWindowBody } from './SearchWindowBody';
+import {
+  OBJECT_STORAGE_STATUS,
+  SearchWindowBody,
+  classifyDocumentOrigin,
+  describeDocumentOrigin,
+  partitionDocumentsByOrigin,
+  type DocumentAssociationState,
+  type DocumentOriginState,
+} from './SearchWindowBody';
 import { SystemStatusView } from './SystemStatus';
 import type { DocumentRecord, OperationalWindow } from '../types/sinse';
 
@@ -45,56 +60,112 @@ export function DocumentWindowBody({
   initialContent?: string;
   initialMetadata?: Record<string, string>;
 }) {
+  const { authenticated, hasPermission } = useAccessControl();
+  const canReadRemote = authenticated && hasPermission('documents:read');
+
   const [showProperties, setShowProperties] = useState(true);
   const [docName, setDocName] = useState<string | null>(initialName ?? null);
   const [docContent, setDocContent] = useState<string | null>(initialContent ?? null);
   const [docMeta, setDocMeta] = useState<Record<string, string>>(initialMetadata ?? {});
-  const [docIsSynthetic, setDocIsSynthetic] = useState(false);
+  const [docOrigin, setDocOrigin] = useState<DocumentOriginState | null>(
+    initialContent !== undefined ? 'local-temp' : null,
+  );
   const [docBadge, setDocBadge] = useState<string | null>(null);
   const [availableDocs, setAvailableDocs] = useState<DocumentRecord[]>([]);
   const [docsLoading, setDocsLoading] = useState(false);
   const [docsError, setDocsError] = useState<string | null>(null);
-  const [docsIsSynthetic, setDocsIsSynthetic] = useState(false);
+  const [docsErrorStatus, setDocsErrorStatus] = useState<number | null>(null);
+  const [docsErrorCode, setDocsErrorCode] = useState<string | null>(null);
+  const [docsSourceConnected, setDocsSourceConnected] = useState(false);
   const [docsBadge, setDocsBadge] = useState<string | null>(null);
+  const [docsStorageStatus, setDocsStorageStatus] = useState<string>(OBJECT_STORAGE_STATUS);
   const [fileError, setFileError] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    if (initialContent !== undefined) return;
-    let active = true;
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const listSeqRef = useRef(0);
+  const docOriginRef = useRef<DocumentOriginState | null>(docOrigin);
+  docOriginRef.current = docOrigin;
+
+  const loadDocuments = useCallback(async () => {
+    if (!canReadRemote) return;
+    const seq = ++listSeqRef.current;
     setDocsLoading(true);
     setDocsError(null);
-    apiClient
-      .listDocuments('', 'all')
-      .then((res) => {
-        if (!active) return;
-        setAvailableDocs(res.items);
-        setDocsIsSynthetic(Boolean(res.isSynthetic));
-        setDocsBadge(res.sourceBadge ?? null);
-      })
-      .catch((err) => {
-        if (!active) return;
-        setAvailableDocs([]);
-        setDocsError(
-          err instanceof Error
-            ? err.message
-            : 'Falha ao carregar o índice documental.',
-        );
-      })
-      .finally(() => {
-        if (active) setDocsLoading(false);
-      });
+    setDocsErrorStatus(null);
+    setDocsErrorCode(null);
+    try {
+      const res = await apiClient.listDocuments('', 'all');
+      if (seq !== listSeqRef.current) return;
+      setAvailableDocs(res.items);
+      setDocsSourceConnected(res.sourceConnected === true);
+      setDocsBadge(res.sourceBadge ?? null);
+      setDocsStorageStatus(res.objectStorageStatus?.trim() || OBJECT_STORAGE_STATUS);
+    } catch (err) {
+      if (seq !== listSeqRef.current) return;
+      setAvailableDocs([]);
+      setDocsSourceConnected(false);
+      setDocsBadge(null);
+      setDocsStorageStatus(OBJECT_STORAGE_STATUS);
+      setDocsErrorStatus(err instanceof ApiError ? err.status : null);
+      setDocsErrorCode(err instanceof ApiError ? (err.code ?? null) : null);
+      setDocsError(
+        err instanceof Error
+          ? err.message
+          : 'Falha ao carregar o índice documental.',
+      );
+    } finally {
+      if (seq === listSeqRef.current) {
+        setDocsLoading(false);
+      }
+    }
+  }, [canReadRemote]);
+
+  useEffect(() => {
+    if (!canReadRemote) {
+      listSeqRef.current += 1;
+      setAvailableDocs([]);
+      setDocsSourceConnected(false);
+      setDocsBadge(null);
+      setDocsStorageStatus(OBJECT_STORAGE_STATUS);
+      setDocsError(null);
+      setDocsErrorStatus(null);
+      setDocsErrorCode(null);
+      setDocsLoading(false);
+      if (docOriginRef.current === 'persisted' || docOriginRef.current === 'demo') {
+        setDocName(null);
+        setDocContent(null);
+        setDocMeta({});
+        setDocOrigin(null);
+        setDocBadge(null);
+      }
+      return () => {
+        listSeqRef.current += 1;
+      };
+    }
+
+    if (initialContent !== undefined) {
+      return () => {
+        listSeqRef.current += 1;
+      };
+    }
+
+    void loadDocuments();
     return () => {
-      active = false;
+      listSeqRef.current += 1;
     };
-  }, [initialContent]);
+  }, [canReadRemote, initialContent, loadDocuments]);
 
   const openRemoteDocument = (doc: DocumentRecord) => {
+    const origin = classifyDocumentOrigin({
+      isLocalFile: false,
+      sourceConnected: docsSourceConnected,
+      isSynthetic: doc.isSynthetic,
+    });
     setFileError(null);
     setDocName(doc.title);
     setDocContent(doc.content);
-    setDocIsSynthetic(Boolean(doc.isSynthetic));
-    setDocBadge(doc.sourceBadge ?? null);
+    setDocOrigin(origin);
+    setDocBadge(origin === 'demo' ? (doc.sourceBadge ?? docsBadge ?? 'DADOS FICTÍCIOS') : null);
     setDocMeta({
       Proveniência: doc.provenance,
       Referência: doc.sourceRef,
@@ -108,28 +179,47 @@ export function DocumentWindowBody({
     if (!file) return;
     setFileError(null);
     if (file.size > 1024 * 1024) {
-      setFileError('Limite máximo de leitura local: 1 MB.');
+      setFileError(`"${file.name}": limite máximo de leitura local é 1 MB.`);
       return;
     }
     const reader = new FileReader();
     reader.onload = () => {
-      const content = typeof reader.result === 'string' ? reader.result : '';
+      if (typeof reader.result !== 'string') {
+        setFileError(`"${file.name}": formato de conteúdo não suportado para leitura textual.`);
+        return;
+      }
       setDocName(file.name);
-      setDocContent(content);
-      setDocIsSynthetic(false);
+      setDocContent(reader.result);
+      setDocOrigin('local-temp');
       setDocBadge(null);
       setDocMeta({
-        Origem: 'Leitura local em memória (não enviado ao servidor)',
+        Ficheiro: file.name,
         Tamanho: `${file.size} bytes`,
         Modificado: new Date(file.lastModified).toLocaleString('pt-AO', { hour12: false }),
       });
     };
     reader.onerror = () => {
-      setFileError('Não foi possível ler o ficheiro seleccionado.');
+      setFileError(`Não foi possível ler o ficheiro "${file.name}".`);
     };
     reader.readAsText(file, 'utf-8');
   };
 
+  const clearOpenDocument = () => {
+    setDocContent(null);
+    setDocName(null);
+    setDocMeta({});
+    setDocOrigin(null);
+    setDocBadge(null);
+    setFileError(null);
+  };
+
+  const associationState: DocumentAssociationState =
+    docContent !== null ? 'associated' : 'unassociated';
+  const activeOriginMeta = docOrigin ? describeDocumentOrigin(docOrigin) : null;
+  const partitionedDocs = partitionDocumentsByOrigin<DocumentRecord>(
+    availableDocs,
+    docsSourceConnected,
+  );
   const wordCount = docContent ? docContent.trim().split(/\s+/).filter(Boolean).length : 0;
   const charCount = docContent ? docContent.length : 0;
 
@@ -187,22 +277,41 @@ export function DocumentWindowBody({
                 <span>Propriedades</span>
               </button>
 
-              <div className="mt-2 grid grid-cols-[110px_1fr] gap-y-1 text-[11px]">
-                {Object.keys(docMeta).length === 0 ? (
-                  <>
-                    <span className="text-zinc-500">Estado</span>
-                    <span className="text-zinc-400">Sem documento associado</span>
-                    <span className="text-zinc-500">Armazenamento</span>
-                    <span className="font-mono text-zinc-500">S3/MinIO pendente de ligação</span>
-                  </>
-                ) : (
-                  Object.entries(docMeta).map(([key, value]) => (
-                    <div key={key} className="contents">
-                      <span className="text-zinc-500">{key}</span>
-                      <span className="text-zinc-300 font-mono truncate">{value}</span>
-                    </div>
-                  ))
-                )}
+              <div className="mt-2 grid grid-cols-[120px_1fr] gap-y-1 gap-x-2 text-[11px]">
+                <span className="text-zinc-500">Associação</span>
+                <span className={associationState === 'associated' ? 'text-zinc-200' : 'text-zinc-400'}>
+                  {associationState === 'associated' ? 'Associado' : 'Sem documento associado'}
+                </span>
+
+                <span className="text-zinc-500">Origem / Leitura</span>
+                <span
+                  className={
+                    activeOriginMeta?.tone === 'persisted'
+                      ? 'font-mono text-emerald-300'
+                      : activeOriginMeta?.tone === 'local-temp'
+                        ? 'font-mono text-sky-300'
+                        : activeOriginMeta?.tone === 'demo'
+                          ? 'font-mono text-[#e0bd6d]'
+                          : 'font-mono text-zinc-500'
+                  }
+                >
+                  {activeOriginMeta ? activeOriginMeta.label : '—'}
+                </span>
+
+                <span className="text-zinc-500">Persistência</span>
+                <span className="text-zinc-400">
+                  {activeOriginMeta ? activeOriginMeta.persistenceNote : '—'}
+                </span>
+
+                <span className="text-zinc-500">Armazenamento</span>
+                <span className="font-mono text-zinc-500">{docsStorageStatus}</span>
+
+                {Object.entries(docMeta).map(([key, value]) => (
+                  <div key={key} className="contents">
+                    <span className="text-zinc-500">{key}</span>
+                    <span className="text-zinc-300 font-mono truncate">{value}</span>
+                  </div>
+                ))}
               </div>
             </div>
           )}
@@ -218,7 +327,14 @@ export function DocumentWindowBody({
             </button>
           )}
 
-          {fileError && <p className="text-[11px] text-red-400">{fileError}</p>}
+          {fileError && (
+            <div
+              role="alert"
+              className="p-2 border border-red-900/60 bg-[#1a1314] rounded text-[11px] text-red-300"
+            >
+              {fileError}
+            </div>
+          )}
 
           {docContent === null ? (
             <div className="pt-2 space-y-4 max-w-2xl">
@@ -228,45 +344,78 @@ export function DocumentWindowBody({
                     <FileText className="w-4 h-4 text-zinc-500" aria-hidden="true" />
                     <h3 className="text-sm font-medium text-zinc-200">Leitura documental</h3>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] text-zinc-200 bg-zinc-800/80 hover:bg-zinc-700/80 border border-[#343944] rounded transition-colors cursor-pointer"
-                  >
-                    <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Abrir ficheiro local</span>
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={docsLoading || !canReadRemote}
+                      onClick={() => void loadDocuments()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] text-zinc-300 bg-[#17191f] hover:bg-zinc-800 disabled:opacity-50 disabled:cursor-not-allowed border border-[#2c3038] rounded transition-colors cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${docsLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+                      <span>Actualizar</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] text-zinc-200 bg-zinc-800/80 hover:bg-zinc-700/80 border border-[#343944] rounded transition-colors cursor-pointer"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Abrir ficheiro local</span>
+                    </button>
+                  </div>
                 </div>
                 <p className="text-xs text-zinc-500 leading-relaxed">
-                  Seleccione um registo documental abaixo ou abra um ficheiro local apenas em memória do navegador.
+                  Seleccione um registo documental do backend ou abra um ficheiro local temporário apenas em memória do navegador (sem upload automático nem persistência).
                 </p>
               </div>
 
-              {docsLoading && (
-                <p className="text-[11px] font-mono text-zinc-500">A carregar índice documental…</p>
-              )}
-
-              {!docsLoading && docsError && (
-                <div
-                  role="alert"
-                  className="p-2 border border-red-900/60 bg-[#1a1314] rounded text-[11px] font-mono text-red-300"
-                >
-                  {docsError}
+              {!canReadRemote && (
+                <div className="p-2.5 border border-[#2c3038] bg-[#14161b] rounded text-[11px] text-zinc-400">
+                  Sem permissão <span className="font-mono text-zinc-300">documents:read</span> para consultar o índice documental do backend. A leitura local temporária continua disponível em memória.
                 </div>
               )}
 
-              {!docsLoading && availableDocs.length > 0 && (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between text-[10px] font-mono text-zinc-500 border-b border-[#23262c] pb-1">
-                    <span>Documentos disponíveis ({availableDocs.length})</span>
-                    {docsIsSynthetic && (
-                      <span className="px-1.5 py-0.5 text-[9px] border border-[#c9a24b]/40 text-[#e0bd6d] bg-[#c9a24b]/10 rounded">
-                        {docsBadge ?? 'DADOS FICTÍCIOS'}
-                      </span>
-                    )}
+              {canReadRemote && docsLoading && (
+                <p className="text-[11px] font-mono text-zinc-500">A carregar índice documental…</p>
+              )}
+
+              {canReadRemote && !docsLoading && docsError && (
+                <div
+                  role="alert"
+                  className="p-2.5 border border-red-900/60 bg-[#1a1314] rounded space-y-2 text-[11px] font-mono text-red-300"
+                >
+                  <p>
+                    {docsErrorStatus === 503 || docsErrorCode === 'STORAGE_UNAVAILABLE'
+                      ? `Indisponibilidade da fonte documental (HTTP ${docsErrorStatus ?? 503} · ${docsErrorCode ?? 'STORAGE_UNAVAILABLE'}): ${docsError}`
+                      : docsErrorStatus === 401 || docsErrorStatus === 403
+                        ? `Acesso negado (HTTP ${docsErrorStatus}): ${docsError}`
+                        : `Erro ao consultar índice documental: ${docsError}`}
+                  </p>
+                  <button
+                    type="button"
+                    disabled={docsLoading}
+                    onClick={() => void loadDocuments()}
+                    className="px-2 py-0.5 text-[10px] border border-red-800/70 bg-red-950/40 hover:bg-red-950/70 rounded cursor-pointer disabled:opacity-50"
+                  >
+                    Tentar novamente
+                  </button>
+                </div>
+              )}
+
+              {canReadRemote && !docsLoading && !docsError && availableDocs.length === 0 && (
+                <p className="text-[11px] font-mono text-zinc-500 border border-[#23262c] bg-[#14161b] rounded p-2.5">
+                  Sem documentos registados na fonte documental activa.
+                </p>
+              )}
+
+              {canReadRemote && !docsLoading && !docsError && partitionedDocs.operational.length > 0 && (
+                <section className="space-y-2">
+                  <div className="flex items-center justify-between text-[10px] font-mono text-emerald-300/90 border-b border-emerald-900/40 pb-1">
+                    <span>Documentos persistidos ({partitionedDocs.operational.length})</span>
+                    <span className="text-[9px] text-zinc-500">Fonte ligada · metadados</span>
                   </div>
                   <ul className="divide-y divide-[#1c1f24]">
-                    {availableDocs.map((doc) => (
+                    {partitionedDocs.operational.map((doc) => (
                       <li key={doc.id} className="py-2 flex items-start justify-between gap-3">
                         <div className="min-w-0 space-y-0.5">
                           <button
@@ -278,15 +427,50 @@ export function DocumentWindowBody({
                           </button>
                           <p className="text-[11px] text-zinc-500 truncate">{doc.excerpt}</p>
                         </div>
-                        {doc.isSynthetic && (
-                          <span className="px-1 py-0.5 text-[9px] font-mono border border-[#c9a24b]/40 text-[#e0bd6d] bg-[#c9a24b]/10 rounded shrink-0">
-                            {doc.sourceBadge ?? 'DADOS FICTÍCIOS'}
-                          </span>
-                        )}
+                        <span className="px-1 py-0.5 text-[9px] font-mono border border-emerald-700/50 text-emerald-300 bg-emerald-950/30 rounded shrink-0">
+                          Persistido
+                        </span>
                       </li>
                     ))}
                   </ul>
-                </div>
+                </section>
+              )}
+
+              {canReadRemote && !docsLoading && !docsError && partitionedDocs.demo.length > 0 && (
+                <section className="p-3 border border-[#c9a24b]/35 bg-[#191610] rounded space-y-2">
+                  <div className="space-y-1 border-b border-[#c9a24b]/25 pb-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
+                      <span className="text-[#e0bd6d] font-medium">
+                        Modo Demonstração — DADOS FICTÍCIOS ({partitionedDocs.demo.length})
+                      </span>
+                      <span className="px-1.5 py-0.5 text-[9px] border border-[#c9a24b]/40 text-[#e0bd6d] bg-[#c9a24b]/10 rounded">
+                        {docsBadge ?? 'DADOS FICTÍCIOS'} · Não persistido
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-amber-200/75 leading-snug">
+                      Estes registos sintéticos (fixtures/seed_angola_demo.json) são carregados em modo de demonstração quando não existe fonte operacional ligada e nunca são tratados como documentos persistidos.
+                    </p>
+                  </div>
+                  <ul className="divide-y divide-[#2e291d]">
+                    {partitionedDocs.demo.map((doc) => (
+                      <li key={doc.id} className="py-2 flex items-start justify-between gap-3">
+                        <div className="min-w-0 space-y-0.5">
+                          <button
+                            type="button"
+                            onClick={() => openRemoteDocument(doc)}
+                            className="text-left text-xs font-medium text-zinc-200 hover:text-[#e0bd6d] transition-colors cursor-pointer"
+                          >
+                            {doc.title}
+                          </button>
+                          <p className="text-[11px] text-zinc-400 truncate">{doc.excerpt}</p>
+                        </div>
+                        <span className="px-1 py-0.5 text-[9px] font-mono border border-[#c9a24b]/40 text-[#e0bd6d] bg-[#c9a24b]/10 rounded shrink-0">
+                          {doc.sourceBadge ?? 'DADOS FICTÍCIOS'}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
               )}
             </div>
           ) : (
@@ -294,27 +478,29 @@ export function DocumentWindowBody({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2 min-w-0">
                   <h2 className="text-lg font-semibold text-zinc-100 break-words">{docName}</h2>
-                  {docIsSynthetic && (
-                    <span className="px-1.5 py-0.5 text-[9px] font-mono border border-[#c9a24b]/40 text-[#e0bd6d] bg-[#c9a24b]/10 rounded">
-                      {docBadge ?? 'DADOS FICTÍCIOS'}
+                  {activeOriginMeta && (
+                    <span
+                      className={`px-1.5 py-0.5 text-[9px] font-mono border rounded ${
+                        activeOriginMeta.tone === 'persisted'
+                          ? 'border-emerald-700/50 text-emerald-300 bg-emerald-950/30'
+                          : activeOriginMeta.tone === 'local-temp'
+                            ? 'border-sky-700/50 text-sky-300 bg-sky-950/30'
+                            : 'border-[#c9a24b]/40 text-[#e0bd6d] bg-[#c9a24b]/10'
+                      }`}
+                    >
+                      {activeOriginMeta.tone === 'demo'
+                        ? (docBadge ?? 'DADOS FICTÍCIOS · NÃO PERSISTIDO')
+                        : activeOriginMeta.shortLabel}
                     </span>
                   )}
                 </div>
-                {availableDocs.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDocContent(null);
-                      setDocName(null);
-                      setDocMeta({});
-                      setDocIsSynthetic(false);
-                      setDocBadge(null);
-                    }}
-                    className="text-[11px] text-zinc-400 hover:text-zinc-100 cursor-pointer shrink-0"
-                  >
-                    Voltar à lista
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={clearOpenDocument}
+                  className="text-[11px] text-zinc-400 hover:text-zinc-100 cursor-pointer shrink-0"
+                >
+                  Voltar à lista
+                </button>
               </div>
               <pre className="whitespace-pre-wrap break-words font-sans text-[13px] leading-7 text-zinc-300">
                 {docContent}

@@ -3,6 +3,41 @@ import path from 'node:path';
 import type { MetadataRecord } from './repositories.js';
 
 export const SYNTHETIC_DATA_BADGE = 'DADOS FICTÍCIOS';
+export const DOCUMENT_ORIGIN_PERSISTED = 'metadata-persisted' as const;
+export const DOCUMENT_ORIGIN_DEMO = 'demo-synthetic' as const;
+export const DOCUMENT_ORIGIN_UNAVAILABLE = 'unavailable' as const;
+export const OBJECT_STORAGE_STATUS =
+  'S3/MinIO pendente / indisponível (sem ligação verificada)';
+export const STORAGE_UNAVAILABLE_CODE = 'STORAGE_UNAVAILABLE';
+export const STORAGE_UNAVAILABLE_MESSAGE = 'Fonte documental indisponível neste ambiente.';
+
+export type DocumentOrigin =
+  | typeof DOCUMENT_ORIGIN_PERSISTED
+  | typeof DOCUMENT_ORIGIN_DEMO
+  | typeof DOCUMENT_ORIGIN_UNAVAILABLE;
+
+export function isSyntheticDemoDocumentsEnabled(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const appEnv = (env.APP_ENV ?? '').trim().toLowerCase();
+  const nodeEnv = (env.NODE_ENV ?? '').trim().toLowerCase();
+  if (appEnv === 'production' || nodeEnv === 'production') {
+    return false;
+  }
+  const flag = (env.SINSE_DEMO_DOCUMENTS ?? '').trim().toLowerCase();
+  return flag === 'true' || flag === '1';
+}
+
+export function buildStorageUnavailablePayload(message?: string) {
+  return {
+    error: message ?? STORAGE_UNAVAILABLE_MESSAGE,
+    code: STORAGE_UNAVAILABLE_CODE,
+    sourceConnected: false,
+    isSynthetic: false,
+    origin: DOCUMENT_ORIGIN_UNAVAILABLE,
+    objectStorageStatus: OBJECT_STORAGE_STATUS,
+  };
+}
 
 export interface DocumentRecordDto {
   id: string;
@@ -216,24 +251,51 @@ export function matchesDocumentQuery(doc: DocumentRecordDto, query: string, scop
   return haystack.includes(term);
 }
 
-export function resolveDocumentsSource(metadataRecords: MetadataRecord[] | null): {
+export function resolveDocumentsSource(
+  metadataRecords: MetadataRecord[] | null,
+  options?: { allowSyntheticFallback?: boolean },
+): {
+  available: boolean;
   docs: DocumentRecordDto[];
   isSynthetic: boolean;
   sourceConnected: boolean;
   sourceBadge: string | null;
+  origin: DocumentOrigin;
+  objectStorageStatus: string;
+  errorCode?: string;
+  error?: string;
 } {
-  if (metadataRecords && metadataRecords.length > 0) {
+  if (metadataRecords !== null) {
     return {
+      available: true,
       docs: metadataRecords.map(mapMetadataToDocument),
       isSynthetic: false,
       sourceConnected: true,
       sourceBadge: null,
+      origin: DOCUMENT_ORIGIN_PERSISTED,
+      objectStorageStatus: OBJECT_STORAGE_STATUS,
+    };
+  }
+  if (options?.allowSyntheticFallback === true) {
+    return {
+      available: true,
+      docs: loadSyntheticDemoDocuments(),
+      isSynthetic: true,
+      sourceConnected: false,
+      sourceBadge: SYNTHETIC_DATA_BADGE,
+      origin: DOCUMENT_ORIGIN_DEMO,
+      objectStorageStatus: OBJECT_STORAGE_STATUS,
     };
   }
   return {
-    docs: loadSyntheticDemoDocuments(),
-    isSynthetic: true,
+    available: false,
+    docs: [],
+    isSynthetic: false,
     sourceConnected: false,
-    sourceBadge: SYNTHETIC_DATA_BADGE,
+    sourceBadge: null,
+    origin: DOCUMENT_ORIGIN_UNAVAILABLE,
+    objectStorageStatus: OBJECT_STORAGE_STATUS,
+    errorCode: STORAGE_UNAVAILABLE_CODE,
+    error: STORAGE_UNAVAILABLE_MESSAGE,
   };
 }

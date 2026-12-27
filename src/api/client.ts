@@ -10,6 +10,7 @@ import type {
   ConnectorStatusItem,
   ConnectorStatusResponse,
   CrossLinkQuery,
+  DocumentDetailResponse,
   DocumentListResponse,
   DocumentRecord,
   DossierPreviewListResponse,
@@ -92,6 +93,58 @@ function isValidUtcIso(value: string): boolean {
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+const DOCUMENT_DETAIL_ORIGINS_SET = new Set<string>(['metadata-persisted', 'demo-synthetic']);
+
+export function validateDocumentDetailResponse(raw: unknown): DocumentDetailResponse {
+  if (!isPlainRecord(raw) || !isPlainRecord(raw.document)) {
+    throw new ApiError('Resposta documental fora do contrato.', 502, {
+      code: 'INVALID_ENVELOPE',
+    });
+  }
+  const doc = raw.document;
+  if (
+    typeof doc.id !== 'string' ||
+    !doc.id.trim() ||
+    typeof doc.title !== 'string' ||
+    typeof doc.content !== 'string' ||
+    typeof doc.isSynthetic !== 'boolean'
+  ) {
+    throw new ApiError('Documento recebido fora do contrato.', 502, {
+      code: 'INVALID_ENVELOPE',
+    });
+  }
+  if (
+    typeof raw.sourceConnected !== 'boolean' ||
+    typeof raw.isSynthetic !== 'boolean' ||
+    typeof raw.origin !== 'string' ||
+    !DOCUMENT_DETAIL_ORIGINS_SET.has(raw.origin) ||
+    typeof raw.objectStorageStatus !== 'string' ||
+    !raw.objectStorageStatus.trim()
+  ) {
+    throw new ApiError('Metadados de proveniência ausentes ou inválidos no documento.', 502, {
+      code: 'INVALID_ENVELOPE',
+    });
+  }
+  // Fail-closed consistency checks: reject contradictory provenance envelopes
+  if (
+    raw.sourceConnected && raw.isSynthetic ||
+    raw.origin === 'metadata-persisted' && (raw.isSynthetic || !raw.sourceConnected) ||
+    raw.origin === 'demo-synthetic' && (!raw.isSynthetic || raw.sourceConnected) ||
+    doc.isSynthetic !== raw.isSynthetic
+  ) {
+    throw new ApiError('Metadados de proveniência contraditórios na resposta documental.', 502, {
+      code: 'INVALID_PROVENANCE',
+    });
+  }
+  return {
+    document: doc as unknown as DocumentRecord,
+    sourceConnected: raw.sourceConnected,
+    isSynthetic: raw.isSynthetic,
+    origin: raw.origin as 'metadata-persisted' | 'demo-synthetic',
+    objectStorageStatus: raw.objectStorageStatus.trim(),
+  };
 }
 
 export function validateConnectorStatusResponse(raw: unknown): ConnectorStatusResponse {
@@ -839,8 +892,10 @@ export const apiClient = {
     return requestJson<DocumentListResponse>(`/api/documents?${params.toString()}`);
   },
 
-  getDocument: (docId: string) =>
-    requestJson<{ document: DocumentRecord }>(`/api/documents/${encodeURIComponent(docId)}`),
+  getDocument: async (docId: string): Promise<DocumentDetailResponse> => {
+    const raw = await requestJson<unknown>(`/api/documents/${encodeURIComponent(docId)}`);
+    return validateDocumentDetailResponse(raw);
+  },
 
   getAuditEvents: (limit = 100) => {
     const params = new URLSearchParams({ limit: String(limit) });

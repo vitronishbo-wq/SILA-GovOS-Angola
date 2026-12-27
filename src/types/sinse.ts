@@ -99,6 +99,8 @@ export interface SearchResultItem {
   sourceBadge?: string | null;
 }
 
+export type DocumentResourceOrigin = 'metadata-persisted' | 'demo-synthetic' | 'unavailable';
+
 export interface SearchResponse {
   query: string;
   scope: string;
@@ -107,6 +109,8 @@ export interface SearchResponse {
   sourceConnected: boolean;
   isSynthetic?: boolean;
   sourceBadge?: string | null;
+  origin?: DocumentResourceOrigin;
+  objectStorageStatus?: string;
   message: string;
   executedAt: string;
 }
@@ -134,6 +138,16 @@ export interface DocumentListResponse {
   sourceConnected: boolean;
   isSynthetic: boolean;
   sourceBadge: string | null;
+  origin?: DocumentResourceOrigin;
+  objectStorageStatus?: string;
+}
+
+export interface DocumentDetailResponse {
+  document: DocumentRecord;
+  sourceConnected: boolean;
+  isSynthetic: boolean;
+  origin: Exclude<DocumentResourceOrigin, 'unavailable'>;
+  objectStorageStatus: string;
 }
 
 export type WindowType =
