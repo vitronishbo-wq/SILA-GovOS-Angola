@@ -241,11 +241,11 @@ export function MobileShell({
               initialMetadata={activeWindow.payload?.documentMetadata}
             />
           )}
-          {activeWindow.type === 'audit' && <AuditServiceView />}
+          {activeWindow.type === 'audit' && <AuditServiceView scope="operational" />}
           {activeWindow.type === 'access' && (
-            <AccessControlView initialTab={activeWindow.payload?.initialTab} />
+            <AccessControlView scope="operational" initialTab="session" />
           )}
-          {activeWindow.type === 'status' && <SystemStatusView />}
+          {activeWindow.type === 'status' && <SystemStatusView scope="operational" />}
           {activeWindow.type === 'connectors' && (
             <div className="h-full flex flex-col overflow-hidden" data-window="ConnectorsTriageWindow">
               <ConnectorsPanel />

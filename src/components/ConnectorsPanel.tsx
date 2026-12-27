@@ -13,7 +13,6 @@ import {
   sanitizeValidationMessage,
 } from '../api/connectorErrors';
 import { useAccessControl } from './AccessControl';
-import { DossiersWorkspacePanel } from './DossiersWorkspacePanel';
 import {
   DEMO_DATA_BADGE,
   DEMO_FALLBACK_TRIAGE,
@@ -1146,9 +1145,6 @@ export function ConnectorsPanel() {
             </div>
           )}
         </section>
-
-        {/* Collapsible B1 Dossiers, Graph & Timeline Preview Section */}
-        <DossiersWorkspacePanel />
       </div>
     </div>
   );
