@@ -256,7 +256,14 @@ export interface CrossLinkResult {
   matches: CrossLinkMatch[];
 }
 
-export type TaskJobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+export type TaskJobStatus =
+  | 'queued'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'partial'
+  | 'unavailable';
 
 export interface TaskJob {
   id: string;
@@ -581,6 +588,10 @@ export interface FailClosed503Response {
   actionsEnabled: boolean;
 }
 
+export type MediaKind = 'PDF' | 'IMAGE' | 'VIDEO' | 'audio';
+export type MediaImageFormat = 'JPEG' | 'PNG' | 'WEBP' | 'TIFF';
+export type MediaAudioFormat = 'WAV' | 'MP3' | 'OGG' | 'FLAC' | 'M4A';
+export type MediaVideoFormat = 'MP4' | 'WEBM' | 'MKV' | 'MOV';
 export type MediaAssetOrigin = 'ORIGINAL' | 'SYNTHETIC';
 export type MediaStorageStatus = 'PERSISTED' | 'EPHEMERAL' | 'FAILED';
 export type MediaExtractorMode = 'REAL' | 'DEMO' | 'NONE';
@@ -590,6 +601,46 @@ export type MediaExtractionStatus =
   | 'UNAVAILABLE'
   | 'NOT_CONFIGURED'
   | 'FAILED';
+
+export interface MediaImageMetadata {
+  format: MediaImageFormat;
+  mimeType: string;
+  width: number;
+  height: number;
+  colorMode: string | null;
+  pageCount: number;
+  exif: Record<string, string | number | boolean | null>;
+}
+
+export interface MediaAudioMetadata {
+  format: MediaAudioFormat;
+  mimeType: string;
+  durationSeconds: number | null;
+  sampleRateHz: number | null;
+  channels: number | null;
+  codec: string | null;
+  bitrateKbps: number | null;
+}
+
+export interface MediaVideoMetadata {
+  format: MediaVideoFormat;
+  mimeType: string;
+  durationSeconds: number | null;
+  width: number | null;
+  height: number | null;
+  frameRate: number | null;
+  videoCodec: string | null;
+  audioCodec: string | null;
+  streamCount: number | null;
+}
+
+export interface MediaTranscriptionSegment {
+  startSeconds: number | null;
+  endSeconds: number | null;
+  speakerLabel: string | null;
+  text: string;
+  confidence: number | null;
+}
 
 export interface MediaExtractedPage {
   pageNumber: number;
@@ -612,6 +663,7 @@ export interface MediaProvenance {
 export interface MediaAssetRecord {
   assetId: string;
   filename: string;
+  mediaKind?: MediaKind;
   assetOrigin: MediaAssetOrigin;
   storageStatus: MediaStorageStatus;
   storageBackend: string;
@@ -627,12 +679,18 @@ export interface MediaAssetRecord {
   createdBy: string;
   extractorMode: MediaExtractorMode;
   extractionStatus: MediaExtractionStatus;
+  ocrStatus?: MediaExtractionStatus | null;
+  transcriptionStatus?: MediaExtractionStatus | null;
   extractorName: string;
   extractorVersion: string;
   pageCount: number;
   extractedCharCount: number;
   errorCode: string | null;
   errorDetail: string | null;
+  imageMetadata?: MediaImageMetadata | null;
+  audioMetadata?: MediaAudioMetadata | null;
+  videoMetadata?: MediaVideoMetadata | null;
+  segments?: MediaTranscriptionSegment[];
   pages: MediaExtractedPage[];
   assetBadges: string[];
   extractionBadges: string[];
@@ -643,6 +701,7 @@ export interface MediaAssetRecord {
   jobId: string | null;
   jobStatus: string | null;
   jobError: string | null;
+  finishedAt: string | null;
   deduplicated: boolean;
   provenance: MediaProvenance;
 }

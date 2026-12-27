@@ -63,6 +63,49 @@ class InvalidPdfError(MediaDomainError):
         super().__init__(code, message)
 
 
+class InvalidImageError(MediaDomainError):
+    """Raised when uploaded bytes fail forensic image validation rules."""
+
+    def __init__(self, message: str, code: str = "INVALID_IMAGE") -> None:
+        super().__init__(code, message)
+
+
+class ImageFormat(str, Enum):
+    JPEG = "JPEG"
+    PNG = "PNG"
+    WEBP = "WEBP"
+    TIFF = "TIFF"
+
+
+class InvalidAudioError(MediaDomainError):
+    """Raised when uploaded bytes fail forensic audio validation rules."""
+
+    def __init__(self, message: str, code: str = "INVALID_AUDIO") -> None:
+        super().__init__(code, message)
+
+
+class AudioFormat(str, Enum):
+    WAV = "WAV"
+    MP3 = "MP3"
+    OGG = "OGG"
+    FLAC = "FLAC"
+    M4A = "M4A"
+
+
+class InvalidVideoError(MediaDomainError):
+    """Raised when uploaded bytes fail forensic video validation rules."""
+
+    def __init__(self, message: str, code: str = "INVALID_VIDEO") -> None:
+        super().__init__(code, message)
+
+
+class VideoFormat(str, Enum):
+    MP4 = "MP4"
+    WEBM = "WEBM"
+    MKV = "MKV"
+    MOV = "MOV"
+
+
 class BlobStorageError(MediaDomainError):
     """Raised when blob storage cannot safely store or retrieve bytes."""
 
@@ -168,6 +211,47 @@ class ExtractionResult:
 
 
 @dataclass(frozen=True)
+class ImageMetadata:
+    """Bounded forensic image metadata extracted safely without full pixel decoding."""
+
+    format: ImageFormat
+    mime_type: str
+    width: int
+    height: int
+    color_mode: str | None
+    page_count: int
+    exif: dict[str, str | int | float | bool | None]
+
+
+@dataclass(frozen=True)
+class AudioMetadata:
+    """Bounded forensic audio metadata extracted strictly from real headers/probes."""
+
+    format: AudioFormat
+    mime_type: str
+    duration_seconds: float | None
+    sample_rate_hz: int | None
+    channels: int | None
+    codec: str | None
+    bitrate_kbps: float | None
+
+
+@dataclass(frozen=True)
+class VideoMetadata:
+    """Bounded forensic video metadata extracted strictly from real headers/probes."""
+
+    format: VideoFormat
+    mime_type: str
+    duration_seconds: float | None
+    width: int | None
+    height: int | None
+    frame_rate: float | None
+    video_codec: str | None
+    audio_codec: str | None
+    stream_count: int | None
+
+
+@dataclass(frozen=True)
 class OcrResult:
     source_asset_id: str
     source_sha256: str
@@ -258,3 +342,10 @@ class MediaPipelineOutcome:
     extraction_badges: tuple[MediaBadge, ...]
     provenance: Provenance
     job_id: str | None = None
+    media_kind: str = "PDF"
+    ocr_status: ExtractionStatus | None = None
+    image_metadata: ImageMetadata | None = None
+    transcription_status: ExtractionStatus | None = None
+    audio_metadata: AudioMetadata | None = None
+    video_metadata: VideoMetadata | None = None
+    transcription_segments: tuple[TranscriptionSegment, ...] = ()

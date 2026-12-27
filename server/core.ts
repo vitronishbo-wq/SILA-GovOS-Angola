@@ -542,6 +542,8 @@ interface RateBucket {
   resetAt: number;
 }
 
+export type DurableAuditWriter = (event: AuditEvent) => AuditEvent | void;
+
 export class SecurityStore {
   private readonly users = new Map<string, UserRecord>();
   private readonly sessions = new Map<string, SessionRecord>();
@@ -550,6 +552,8 @@ export class SecurityStore {
   private readonly envControlledAdmin: boolean;
   private readonly bootstrapEnabled: boolean;
   private readonly bootstrapToken: string;
+  private readonly auditWriter?: DurableAuditWriter;
+  private readonly requireDurableAudit: boolean;
   private permissionProvider?: PermissionProvider;
   private permissionVersion = 1;
   public readonly startedAt = new Date();
@@ -561,6 +565,8 @@ export class SecurityStore {
     enableBootstrap?: boolean;
     bootstrapToken?: string;
     permissionProvider?: PermissionProvider;
+    auditWriter?: DurableAuditWriter;
+    requireDurableAudit?: boolean;
   }) {
     const envIdentifier = normalizeIdentifier(
       options?.adminIdentifier ?? process.env.SINSE_ADMIN_IDENTIFIER,
@@ -571,6 +577,8 @@ export class SecurityStore {
       String(process.env.SINSE_ENABLE_BOOTSTRAP ?? '').toLowerCase() === 'true';
     this.bootstrapToken = (options?.bootstrapToken ?? process.env.SINSE_BOOTSTRAP_TOKEN ?? '').trim();
     this.permissionProvider = options?.permissionProvider;
+    this.auditWriter = options?.auditWriter;
+    this.requireDurableAudit = options?.requireDurableAudit ?? false;
 
     if (envIdentifier && typeof envPassword === 'string' && envPassword.length >= 10) {
       const { hash, salt } = hashPassword(envPassword);
@@ -640,7 +648,27 @@ export class SecurityStore {
   }
 
   public recordAuditFailClosed(entry: Omit<AuditEvent, 'id' | 'timestamp'>): AuditEvent {
+    const isProd = (process.env.NODE_ENV ?? '').trim().toLowerCase() === 'production';
+    if ((this.requireDurableAudit || isProd) && !this.auditWriter) {
+      throw new AuditLogFailedError(
+        'Auditoria append-only durável obrigatória em produção (buffer em memória rejeitado).',
+      );
+    }
     try {
+      if (this.auditWriter) {
+        const event: AuditEvent = {
+          id: crypto.randomUUID(),
+          timestamp: new Date().toISOString(),
+          ...entry,
+        };
+        const written = this.auditWriter(event);
+        const persisted: AuditEvent = written ? written : event;
+        this.auditEvents.unshift(persisted);
+        if (this.auditEvents.length > MAX_AUDIT_EVENTS) {
+          this.auditEvents.length = MAX_AUDIT_EVENTS;
+        }
+        return persisted;
+      }
       return this.recordAudit(entry);
     } catch (err) {
       if (err instanceof AuditLogFailedError) throw err;

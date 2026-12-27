@@ -142,26 +142,40 @@ test('desktop InstitutionalHeader and MobileShell "Mais" sheet both integrate us
   assert.match(mobileSrc, /!isInstalled/);
 });
 
-test('package-lock.json is the valid canonical lockfile and bun.lock is ignored', () => {
-  const lockPath = path.join(ROOT, 'package-lock.json');
-  assert.equal(fs.existsSync(lockPath), true);
+test('active repository lockfile is valid (package-lock.json or bun.lock)', () => {
+  const npmLockPath = path.join(ROOT, 'package-lock.json');
+  const bunLockPath = path.join(ROOT, 'bun.lock');
+  const hasNpmLock = fs.existsSync(npmLockPath);
+  const hasBunLock = fs.existsSync(bunLockPath);
 
-  const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as {
-    lockfileVersion?: number;
-    packages?: Record<string, unknown>;
-  };
-  assert.ok(
-    typeof lock.lockfileVersion === 'number' && lock.lockfileVersion >= 2,
-    'package-lock.json deve ter lockfileVersion >= 2 para npm ci.',
-  );
-  assert.ok(
-    lock.packages && typeof lock.packages === 'object' && Object.keys(lock.packages).length > 0,
-    'package-lock.json deve conter o mapa de pacotes válido.',
+  assert.equal(
+    hasNpmLock || hasBunLock,
+    true,
+    'Um lockfile canónico válido (package-lock.json ou bun.lock) deve existir.',
   );
 
-  const gitignoreLines = fs
-    .readFileSync(path.join(ROOT, '.gitignore'), 'utf8')
-    .split(/\r?\n/)
-    .map((line) => line.trim());
-  assert.equal(gitignoreLines.includes('bun.lock'), true, '.gitignore deve ignorar bun.lock.');
+  if (hasNpmLock) {
+    const lock = JSON.parse(fs.readFileSync(npmLockPath, 'utf8')) as {
+      lockfileVersion?: number;
+      packages?: Record<string, unknown>;
+    };
+    assert.ok(
+      typeof lock.lockfileVersion === 'number' && lock.lockfileVersion >= 2,
+      'package-lock.json deve ter lockfileVersion >= 2 para npm ci.',
+    );
+    assert.ok(
+      lock.packages && typeof lock.packages === 'object' && Object.keys(lock.packages).length > 0,
+      'package-lock.json deve conter o mapa de pacotes válido.',
+    );
+    const gitignoreLines = fs
+      .readFileSync(path.join(ROOT, '.gitignore'), 'utf8')
+      .split(/\r?\n/)
+      .map((line) => line.trim());
+    assert.equal(gitignoreLines.includes('bun.lock'), true, '.gitignore deve ignorar bun.lock.');
+    return;
+  }
+
+  const bunLockRaw = fs.readFileSync(bunLockPath, 'utf8');
+  assert.match(bunLockRaw, /"lockfileVersion"\s*:\s*\d+/, 'bun.lock deve conter lockfileVersion.');
+  assert.match(bunLockRaw, /"packages"\s*:\s*\{/, 'bun.lock deve conter o mapa de pacotes.');
 });

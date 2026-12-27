@@ -291,7 +291,8 @@ class TestMediaVerticalSlice(unittest.TestCase):
                 actor="analyst.one",
                 audit_port=audit,
             )
-            with self.assertRaises(MediaIngestHttpError) as ctx:
+            # Client-supplied human_validated=True alone is NOT trusted.
+            with self.assertRaises(MediaIngestHttpError) as ctx_unval:
                 controller.attempt_promotion(
                     asset_id=ingested["assetId"],
                     actor="analyst.one",
@@ -299,6 +300,25 @@ class TestMediaVerticalSlice(unittest.TestCase):
                     actor_authorized=True,
                     actor_max_rank=4,
                     human_validated=True,
+                    validation_note="Apenas cliente",
+                )
+            self.assertEqual(ctx_unval.exception.status_code, 409)
+            self.assertEqual(ctx_unval.exception.code, "PROMOTION_REQUIRES_HUMAN_VALIDATION")
+
+            # After server-side human validation, EPHEMERAL storage barrier blocks promotion.
+            controller.record_human_validation(
+                asset_id=ingested["assetId"],
+                validator_actor="reviewer.one",
+                note="Verificado no servidor",
+            )
+            with self.assertRaises(MediaIngestHttpError) as ctx:
+                controller.attempt_promotion(
+                    asset_id=ingested["assetId"],
+                    actor="analyst.one",
+                    audit_port=audit,
+                    actor_authorized=True,
+                    actor_max_rank=4,
+                    human_validated=False,
                     validation_note="Tentativa controlada",
                 )
             self.assertEqual(ctx.exception.status_code, 409)
@@ -417,6 +437,323 @@ class TestMediaVerticalSlice(unittest.TestCase):
         for key in expected:
             self.assertIn(key, discovered)
         self.assertEqual(hashlib.sha256(raw).hexdigest(), hashlib.sha256(decode_pdf_base64(encoded)).hexdigest())
+
+    def test_abac_and_clearance_precedence_before_ephemeral_storage(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = _CountingBlobStore(Path(tmp))
+            controller = MediaVerticalSliceController(
+                blob_store=store,
+                pdf_extractor=_StubExtractor(ExtractionStatus.COMPLETED, text="CLASSIFIED"),
+            )
+            audit = _RecordingAudit()
+            ingested = controller.ingest_pdf(
+                filename="secret.pdf",
+                pdf_bytes=_make_text_pdf("CLASSIFIED"),
+                actor="analyst.one",
+                audit_port=audit,
+                classification_rank=3,
+            )
+            # 1. Unauthorized checked first
+            with self.assertRaises(MediaIngestHttpError) as ctx_auth:
+                controller.attempt_promotion(
+                    asset_id=ingested["assetId"],
+                    actor="analyst.one",
+                    audit_port=audit,
+                    actor_authorized=False,
+                    actor_max_rank=1,
+                )
+            self.assertEqual(ctx_auth.exception.status_code, 403)
+            self.assertEqual(ctx_auth.exception.code, "PROMOTION_UNAUTHORIZED")
+
+            # 2. Classification downgrade checked next
+            with self.assertRaises(MediaIngestHttpError) as ctx_down:
+                controller.attempt_promotion(
+                    asset_id=ingested["assetId"],
+                    actor="analyst.one",
+                    audit_port=audit,
+                    actor_authorized=True,
+                    actor_max_rank=4,
+                    requested_classification_rank=1,
+                )
+            self.assertEqual(ctx_down.exception.status_code, 403)
+            self.assertEqual(ctx_down.exception.code, "PROMOTION_CLASSIFICATION_DOWNGRADE_FORBIDDEN")
+
+            # 3. Clearance insufficiency checked before human validation / EPHEMERAL
+            with self.assertRaises(MediaIngestHttpError) as ctx_clr:
+                controller.attempt_promotion(
+                    asset_id=ingested["assetId"],
+                    actor="analyst.one",
+                    audit_port=audit,
+                    actor_authorized=True,
+                    actor_max_rank=1,
+                )
+            self.assertEqual(ctx_clr.exception.status_code, 403)
+            self.assertEqual(ctx_clr.exception.code, "PROMOTION_CLEARANCE_INSUFFICIENT")
+
+    def test_storage_failed_audit_is_fail_closed_and_extraction_error_compensates(self) -> None:
+        class _FailingPutStore(EphemeralLocalBlobStore):
+            def put(self, *, data: bytes, expected_sha256: str):
+                from app.media.domain.contracts import BlobStorageError
+                raise BlobStorageError("DISK_FULL", code="BLOB_WRITE_FAILED")
+
+        class _BoomExtractor:
+            def extract_text(self, *, asset_id: str, pdf_bytes: bytes, expected_sha256: str):
+                raise RuntimeError("EXTRACTOR_CRASH")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            controller = MediaVerticalSliceController(
+                blob_store=_FailingPutStore(Path(tmp)),
+                pdf_extractor=_StubExtractor(ExtractionStatus.COMPLETED),
+            )
+            audit = _RecordingAudit(fail_on_event="MEDIA_STORAGE_FAILED")
+            with self.assertRaises(MediaIngestHttpError) as ctx:
+                controller.ingest_pdf(
+                    filename="fail.pdf",
+                    pdf_bytes=_make_text_pdf("FAIL"),
+                    actor="analyst.one",
+                    audit_port=audit,
+                )
+            self.assertEqual(ctx.exception.status_code, 503)
+            self.assertEqual(ctx.exception.code, "AUDIT_LOG_FAILED")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = EphemeralLocalBlobStore(Path(tmp))
+            repo = _FakeCoreRepo()
+            job_port = RepositoryMediaJobAdapter(repo)
+            controller = MediaVerticalSliceController(
+                blob_store=store,
+                pdf_extractor=_BoomExtractor(),  # type: ignore[arg-type]
+            )
+            with self.assertRaises(RuntimeError):
+                controller.ingest_pdf(
+                    filename="boom.pdf",
+                    pdf_bytes=_make_text_pdf("BOOM"),
+                    actor="analyst.one",
+                    audit_port=_RecordingAudit(),
+                    job_port=job_port,
+                )
+            self.assertEqual(len(repo.jobs), 1)
+            only_job = next(iter(repo.jobs.values()))
+            self.assertEqual(only_job["status"], "failed")
+            # Uncommitted blob was compensated/deleted
+            blob_files = [
+                p for p in Path(tmp).rglob("*") if p.is_file() and ".locks" not in p.parts
+            ]
+            self.assertEqual(blob_files, [])
+
+    def test_live_job_readback_stale_recovery_and_owner_error_propagation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = EphemeralLocalBlobStore(Path(tmp))
+            repo = _FakeCoreRepo()
+            job_port = RepositoryMediaJobAdapter(repo)
+            controller = MediaVerticalSliceController(
+                blob_store=store,
+                pdf_extractor=_StubExtractor(ExtractionStatus.COMPLETED, text="LIVE"),
+            )
+            ingested = controller.ingest_pdf(
+                filename="live.pdf",
+                pdf_bytes=_make_text_pdf("LIVE"),
+                actor="analyst.one",
+                audit_port=_RecordingAudit(),
+                job_port=job_port,
+            )
+            repo.update_job(ingested["jobId"], status="cancelled", progress=100, error="USER_CANCEL")
+            refreshed = controller.get_asset(ingested["assetId"], job_port=job_port)
+            assert refreshed is not None
+            self.assertEqual(refreshed["jobStatus"], "cancelled")
+            self.assertEqual(refreshed["jobError"], "USER_CANCEL")
+
+            # Stale job reconciliation via InMemoryMediaJobAdapter
+            mem_jobs = InMemoryMediaJobAdapter()
+            stale = mem_jobs.create_job(job_type="media.pdf.extract", actor="analyst.one")
+            mem_jobs.update_job(job_id=stale.job_id, status="running", progress=25)
+            recovered = controller.reconcile_stale_jobs(
+                job_port=mem_jobs,
+                max_age_seconds=0.0,
+                reason="STALE_JOB_RECOVERED",
+            )
+            self.assertEqual(len(recovered), 1)
+            snap = mem_jobs.get_snapshot(stale.job_id)
+            assert snap is not None
+            self.assertEqual(snap.status, "failed")
+            self.assertEqual(snap.error, "STALE_JOB_RECOVERED")
+
+        # Owner error propagation to concurrent waiters
+        started = threading.Event()
+        release = threading.Event()
+
+        class _SlowFailExtractor:
+            def extract_text(self, *, asset_id: str, pdf_bytes: bytes, expected_sha256: str):
+                started.set()
+                release.wait(timeout=5.0)
+                raise CustodyAuditError("OWNER_FAIL", code="AUDIT_LOG_FAILED")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            controller = MediaVerticalSliceController(
+                blob_store=EphemeralLocalBlobStore(Path(tmp)),
+                pdf_extractor=_SlowFailExtractor(),  # type: ignore[arg-type]
+                max_wait_seconds=5.0,
+            )
+            pdf = _make_text_pdf("PROPAGATE")
+            errors: list[MediaIngestHttpError] = []
+            lock = threading.Lock()
+
+            def call() -> None:
+                try:
+                    controller.ingest_pdf(
+                        filename="p.pdf",
+                        pdf_bytes=pdf,
+                        actor="analyst.one",
+                        audit_port=_RecordingAudit(),
+                    )
+                except MediaIngestHttpError as exc:
+                    with lock:
+                        errors.append(exc)
+
+            t1 = threading.Thread(target=call)
+            t1.start()
+            self.assertTrue(started.wait(timeout=2.0))
+            t2 = threading.Thread(target=call)
+            t2.start()
+            release.set()
+            t1.join(timeout=5.0)
+            t2.join(timeout=5.0)
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(all(e.status_code == 503 and e.code == "AUDIT_LOG_FAILED" for e in errors))
+
+    def test_operational_search_exclusion_helper(self) -> None:
+        from app.demo_documents import is_eligible_for_operational_search
+
+        self.assertTrue(
+            is_eligible_for_operational_search(
+                {"isSynthetic": False, "assetOrigin": "ORIGINAL", "storageStatus": "PERSISTED", "extractorMode": "REAL"}
+            )
+        )
+        self.assertFalse(is_eligible_for_operational_search({"assetOrigin": "SYNTHETIC"}))
+        self.assertFalse(is_eligible_for_operational_search({"storageStatus": "FAILED"}))
+        self.assertFalse(is_eligible_for_operational_search({"extractorMode": "DEMO"}))
+        self.assertFalse(is_eligible_for_operational_search({"eligibleForOperationalSearch": False}))
+
+    def test_cross_worker_shared_index_deduplication_and_finished_at_parity(self) -> None:
+        import json
+        import subprocess
+        from datetime import datetime
+
+        worker_script = (
+            "import json, sys, time\n"
+            "from pathlib import Path\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "from app.media.domain.contracts import ExtractionResult, ExtractionStatus, ExtractorMode, PageText\n"
+            "from app.media.infrastructure.adapters.ephemeral_blob_store import EphemeralLocalBlobStore\n"
+            "from app.media.vertical_slice import InMemoryMediaJobAdapter, MediaVerticalSliceController\n"
+            "class Audit:\n"
+            "    def record(self, entry): pass\n"
+            "class SlowStub:\n"
+            "    def extract_text(self, *, asset_id, pdf_bytes, expected_sha256):\n"
+            "        time.sleep(0.15)\n"
+            "        p = PageText(page_number=1, text='CROSS', char_count=5, has_text=True)\n"
+            "        return ExtractionResult(\n"
+            "            source_asset_id=asset_id, source_sha256=expected_sha256,\n"
+            "            extractor_mode=ExtractorMode.REAL, extraction_status=ExtractionStatus.COMPLETED,\n"
+            "            extractor_name='stub', extractor_version='1.0', pages=(p,), page_count=1,\n"
+            "            extracted_char_count=5, processed_at='2026-12-26T20:00:00+00:00',\n"
+            "            error_code=None, error_detail=None,\n"
+            "        )\n"
+            "blob_dir = Path(sys.argv[2])\n"
+            "pdf_bytes = Path(sys.argv[3]).read_bytes()\n"
+            "ctrl = MediaVerticalSliceController(blob_store=EphemeralLocalBlobStore(blob_dir), pdf_extractor=SlowStub())\n"
+            "out = ctrl.ingest_pdf(filename='cw.pdf', pdf_bytes=pdf_bytes, actor='analyst.cw', audit_port=Audit(), job_port=InMemoryMediaJobAdapter())\n"
+            "print(json.dumps({'assetId': out['assetId'], 'jobId': out['jobId'], 'jobStatus': out['jobStatus'], 'finishedAt': out['finishedAt'], 'deduplicated': out['deduplicated'], 'storageStatus': out['storageStatus']}))\n"
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            blob_dir = Path(tmp) / "blobs"
+            pdf_path = Path(tmp) / "shared.pdf"
+            pdf_bytes = _make_text_pdf("CROSS WORKER PDF")
+            pdf_path.write_bytes(pdf_bytes)
+
+            p1 = subprocess.Popen(
+                [sys.executable, "-c", worker_script, str(BACKEND_DIR), str(blob_dir), str(pdf_path)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            p2 = subprocess.Popen(
+                [sys.executable, "-c", worker_script, str(BACKEND_DIR), str(blob_dir), str(pdf_path)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            out1, err1 = p1.communicate(timeout=15)
+            out2, err2 = p2.communicate(timeout=15)
+            self.assertEqual(p1.returncode, 0, msg=err1)
+            self.assertEqual(p2.returncode, 0, msg=err2)
+
+            r1 = json.loads(out1.strip())
+            r2 = json.loads(out2.strip())
+            self.assertEqual(r1["assetId"], r2["assetId"])
+            self.assertEqual(r1["jobId"], r2["jobId"])
+            self.assertEqual(sorted([r1["deduplicated"], r2["deduplicated"]]), [False, True])
+            self.assertEqual(r1["storageStatus"], "EPHEMERAL")
+            self.assertEqual(r2["storageStatus"], "EPHEMERAL")
+            self.assertIsNotNone(r1["finishedAt"])
+            self.assertEqual(r1["finishedAt"], r2["finishedAt"])
+            datetime.fromisoformat(r1["finishedAt"])
+
+            blob_files = [
+                p for p in blob_dir.rglob("*") if p.is_file() and ".locks" not in p.parts
+            ]
+            self.assertEqual(len(blob_files), 1)
+
+            # Reloaded controller instances share asset metadata, finishedAt, and human validations
+            ctrl_a = MediaVerticalSliceController(
+                blob_store=EphemeralLocalBlobStore(blob_dir),
+                pdf_extractor=_StubExtractor(ExtractionStatus.COMPLETED, text="CROSS"),
+            )
+            ctrl_a.record_human_validation(
+                asset_id=r1["assetId"],
+                validator_actor="reviewer.cross",
+                note="Validado noutro worker",
+            )
+            ctrl_b = MediaVerticalSliceController(
+                blob_store=EphemeralLocalBlobStore(blob_dir),
+                pdf_extractor=_StubExtractor(ExtractionStatus.COMPLETED, text="CROSS"),
+            )
+            loaded = ctrl_b.get_asset(r1["assetId"])
+            assert loaded is not None
+            self.assertEqual(loaded["finishedAt"], r1["finishedAt"])
+            self.assertEqual(loaded["jobId"], r1["jobId"])
+            with self.assertRaises(MediaIngestHttpError) as ctx:
+                ctrl_b.attempt_promotion(
+                    asset_id=r1["assetId"],
+                    actor="analyst.cw",
+                    audit_port=_RecordingAudit(),
+                    actor_authorized=True,
+                    actor_max_rank=4,
+                    human_validated=False,
+                )
+            self.assertEqual(ctx.exception.status_code, 409)
+            self.assertEqual(ctx.exception.code, "PROMOTION_REQUIRES_PERSISTED_STORAGE")
+
+            # Live job finishedAt parity with RepositoryMediaJobAdapter / Memory job port
+            mem_jobs = InMemoryMediaJobAdapter()
+            repo_ctrl = MediaVerticalSliceController(
+                blob_store=EphemeralLocalBlobStore(Path(tmp) / "blobs-live"),
+                pdf_extractor=_StubExtractor(ExtractionStatus.COMPLETED, text="LIVE FINISHED"),
+            )
+            live_out = repo_ctrl.ingest_pdf(
+                filename="live.pdf",
+                pdf_bytes=_make_text_pdf("LIVE FINISHED"),
+                actor="analyst.one",
+                audit_port=_RecordingAudit(),
+                job_port=mem_jobs,
+            )
+            meta = mem_jobs.get_job_meta(live_out["jobId"])
+            assert meta is not None
+            self.assertEqual(live_out["finishedAt"], meta["finishedAt"])
+            fetched = repo_ctrl.get_asset(live_out["assetId"], job_port=mem_jobs)
+            assert fetched is not None
+            self.assertEqual(fetched["finishedAt"], meta["finishedAt"])
 
 
 if __name__ == "__main__":

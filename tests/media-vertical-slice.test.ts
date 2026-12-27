@@ -274,7 +274,29 @@ test('End-to-end PDF reception: EPHEMERAL badge, SHA-256 dedup, concurrency, tas
     assert.equal(getBody.data.storageStatus, 'EPHEMERAL');
     assert.equal(getBody.data.storageBadge, EPHEMERAL_STORAGE_BADGE);
 
-    // POST /api/media/:assetId/promote strictly fails closed with 409
+    // POST /api/media/:assetId/promote rejects unknown override fields (400)
+    const rPromoteExtra = await fetch(`${baseUrl}/api/media/${assetId}/promote`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ humanValidated: true, storageStatus: 'PERSISTED' }),
+    });
+    assert.equal(rPromoteExtra.status, 400);
+    const promoteExtraBody = (await rPromoteExtra.json()) as { code: string };
+    assert.equal(promoteExtraBody.code, 'INVALID_PROMOTION_PAYLOAD');
+
+    // Client-supplied humanValidated: true alone is NOT trusted -> 409 PROMOTION_REQUIRES_HUMAN_VALIDATION
+    const rPromoteUnvalidated = await fetch(`${baseUrl}/api/media/${assetId}/promote`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ humanValidated: true, validationNote: 'cliente' }),
+    });
+    assert.equal(rPromoteUnvalidated.status, 409);
+    const unvalidatedBody = (await rPromoteUnvalidated.json()) as { code: string; promotionAllowed: boolean };
+    assert.equal(unvalidatedBody.code, 'PROMOTION_REQUIRES_HUMAN_VALIDATION');
+    assert.equal(unvalidatedBody.promotionAllowed, false);
+
+    // Server-side human validation recorded, still blocked by EPHEMERAL storage barrier
+    mediaService.recordHumanValidation(assetId, 'reviewer.one', 'verificado');
     const rPromote = await fetch(`${baseUrl}/api/media/${assetId}/promote`, {
       method: 'POST',
       headers,
@@ -284,6 +306,65 @@ test('End-to-end PDF reception: EPHEMERAL badge, SHA-256 dedup, concurrency, tas
     const promoteBody = (await rPromote.json()) as { code: string; promotionAllowed: boolean };
     assert.equal(promoteBody.code, 'PROMOTION_REQUIRES_PERSISTED_STORAGE');
     assert.equal(promoteBody.promotionAllowed, false);
+
+    // Classified asset (rank 2) denied by clearance BEFORE human validation / EPHEMERAL check
+    const rClassified = await fetch(`${baseUrl}/api/media/ingest`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        filename: 'classificado.pdf',
+        contentBase64: makeTextPdf('RESTRITO RANK 2').toString('base64'),
+        assetOrigin: 'ORIGINAL',
+        classificationRank: 2,
+      }),
+    });
+    assert.equal(rClassified.status, 201);
+    const classifiedId = String(((await rClassified.json()) as { data: { assetId: string } }).data.assetId);
+    const rClassifiedPromote = await fetch(`${baseUrl}/api/media/${classifiedId}/promote`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ humanValidated: true }),
+    });
+    assert.equal(rClassifiedPromote.status, 403);
+    assert.equal(
+      ((await rClassifiedPromote.json()) as { code: string }).code,
+      'PROMOTION_CLEARANCE_INSUFFICIENT',
+    );
+
+    // Live GET /api/media/:assetId reads authoritative repo.getJob state (no stale cache)
+    const origGetJob = repo.getJob.bind(repo);
+    repo.getJob = (id: string) => {
+      const found = origGetJob(id);
+      if (found && id === String(canonical.jobId)) {
+        return { ...found, status: 'cancelled', error: 'RECONCILED_CANCEL' };
+      }
+      return found;
+    };
+    try {
+      const rAfterCancel = await fetch(`${baseUrl}/api/media/${assetId}`, { headers: { Cookie: cookie } });
+      assert.equal(rAfterCancel.status, 200);
+      const afterBody = (await rAfterCancel.json()) as { data: { jobStatus: string; jobError: string } };
+      assert.equal(afterBody.data.jobStatus, 'cancelled');
+      assert.equal(afterBody.data.jobError, 'RECONCILED_CANCEL');
+    } finally {
+      repo.getJob = origGetJob;
+    }
+
+    // Ingest rejects unknown extra fields (400)
+    const rIngestExtra = await fetch(`${baseUrl}/api/media/ingest`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        filename: 'extra.pdf',
+        contentBase64: pdfBuf.toString('base64'),
+        storageStatus: 'PERSISTED',
+      }),
+    });
+    assert.equal(rIngestExtra.status, 400);
+    assert.equal(
+      ((await rIngestExtra.json()) as { code: string }).code,
+      'INVALID_PAYLOAD',
+    );
 
     const events = store.listAuditEvents(100).map((e) => e.event);
     assert.ok(events.includes('MEDIA_RECEIVED'));
@@ -343,4 +424,329 @@ test('DocumentWindowBody exposes EPHEMERAL reception badge and fail-closed promo
   assert.match(wm, /data-testid="media-storage-badge"/);
   assert.match(wm, /activeMedia\.storageStatus === 'EPHEMERAL'/);
   assert.match(wm, /FICTÍCIO/);
+});
+
+test('Audit failure on MEDIA_STORAGE_FAILED aborts fail-closed with 503 AUDIT_LOG_FAILED and SecurityStore rejects memory audit in production', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sinse-media-storage-audit-'));
+  const store = new SecurityStore();
+  store.seedUser('analyst.one', 'StrongPass#1234', 'analyst');
+  const origFailClosed = store.recordAuditFailClosed.bind(store);
+  store.recordAuditFailClosed = (entry) => {
+    if (entry.event === 'MEDIA_STORAGE_FAILED') {
+      throw new AuditLogFailedError('Auditoria de falha de armazenamento indisponível.');
+    }
+    return origFailClosed(entry);
+  };
+  const repo = new MemoryCoreRepository({ nodeEnv: 'test', allowMemoryRepo: true });
+  const { baseUrl, close, mediaService } = await startTestServer(store, repo, tmpDir);
+  const origPut = mediaService.blobStore.putVerified.bind(mediaService.blobStore);
+  mediaService.blobStore.putVerified = () => {
+    throw new Error('DISK_FULL');
+  };
+  try {
+    const cookie = cookieHeaderFor(store, 'analyst.one', 'StrongPass#1234');
+    const res = await fetch(`${baseUrl}/api/media/ingest`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: baseUrl,
+        Cookie: cookie,
+      },
+      body: JSON.stringify({
+        filename: 'diskfull.pdf',
+        contentBase64: makeTextPdf('DISK FULL').toString('base64'),
+      }),
+    });
+    assert.equal(res.status, 503);
+    assert.equal(((await res.json()) as { code: string }).code, 'AUDIT_LOG_FAILED');
+  } finally {
+    mediaService.blobStore.putVerified = origPut;
+    await close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // Production environment rejects in-memory audit buffer when no durable writer is injected
+  const prevEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  try {
+    const prodStore = new SecurityStore();
+    assert.throws(
+      () =>
+        prodStore.recordAuditFailClosed({
+          event: 'MEDIA_RECEIVED',
+          actor: 'analyst.one',
+          outcome: 'ALLOWED',
+          ip: '127.0.0.1',
+          detail: 'teste prod',
+        }),
+      AuditLogFailedError,
+    );
+  } finally {
+    process.env.NODE_ENV = prevEnv;
+  }
+});
+
+test('Extractor exception marks task_jobs failed, removes uncommitted blob, and stale jobs reconcile cleanly', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sinse-media-recovery-'));
+  const store = new SecurityStore();
+  const repo = new MemoryCoreRepository({ nodeEnv: 'test', allowMemoryRepo: true });
+  const service = new MediaPreviewService({
+    blobDir: tmpDir,
+    extractor: {
+      async extract() {
+        throw new Error('BOOM_EXTRACTOR');
+      },
+    },
+  });
+  try {
+    await assert.rejects(
+      () =>
+        service.ingest({
+          filename: 'boom.pdf',
+          pdfBytes: makeTextPdf('BOOM'),
+          actor: 'analyst.one',
+          ip: '127.0.0.1',
+          assetOrigin: 'ORIGINAL',
+          classificationRank: 1,
+          store,
+          repo,
+        }),
+      /BOOM_EXTRACTOR/,
+    );
+    assert.equal(service.blobStore.countStoredFiles(), 0);
+    const jobs = repo.listJobs(10);
+    assert.equal(jobs.length, 1);
+    assert.equal(jobs[0].status, 'failed');
+    assert.ok(jobs[0].finishedAt !== null);
+
+    const staleJob = repo.createJob('media.pdf.extract', 'analyst.one');
+    repo.updateJob(staleJob.id, { status: 'running', progress: 25 });
+    const recovered = service.reconcileStaleJobs(repo, {
+      maxAgeSeconds: 0,
+      reason: 'STALE_JOB_RECOVERED',
+    });
+    assert.equal(recovered.length, 1);
+    assert.equal(recovered[0].id, staleJob.id);
+    assert.equal(recovered[0].status, 'failed');
+    assert.equal(recovered[0].error, 'STALE_JOB_RECOVERED');
+    assert.equal(repo.getJob(staleJob.id)?.status, 'failed');
+    assert.ok(repo.getJob(staleJob.id)?.finishedAt !== null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Operational /api/search excludes SYNTHETIC, FAILED, and DEMO records at backend level', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sinse-media-search-'));
+  const store = new SecurityStore();
+  store.seedUser('analyst.one', 'StrongPass#1234', 'analyst');
+  const repo = new MemoryCoreRepository({ nodeEnv: 'test', allowMemoryRepo: true });
+  repo.createMetadata(
+    {
+      recordKey: 'OP-VALID-01',
+      entityType: 'documento',
+      entityRef: 'ENT-01',
+      provenance: 'FONTE-REAL',
+      sourceRef: 'SRC-VALID-01',
+      tags: ['operacional'],
+      attributes: { assetOrigin: 'ORIGINAL', storageStatus: 'PERSISTED', extractorMode: 'REAL' },
+    },
+    'analyst.one',
+  );
+  repo.createMetadata(
+    {
+      recordKey: 'SYN-EX-01',
+      entityType: 'documento',
+      entityRef: 'ENT-02',
+      provenance: 'FONTE-SYN',
+      sourceRef: 'SRC-SYN-01',
+      tags: ['sintetico'],
+      attributes: { assetOrigin: 'SYNTHETIC', storageStatus: 'EPHEMERAL', extractorMode: 'REAL' },
+    },
+    'analyst.one',
+  );
+  repo.createMetadata(
+    {
+      recordKey: 'FAIL-EX-01',
+      entityType: 'documento',
+      entityRef: 'ENT-03',
+      provenance: 'FONTE-FAIL',
+      sourceRef: 'SRC-FAIL-01',
+      tags: ['falha'],
+      attributes: { assetOrigin: 'ORIGINAL', storageStatus: 'FAILED', extractorMode: 'REAL' },
+    },
+    'analyst.one',
+  );
+  repo.createMetadata(
+    {
+      recordKey: 'DEMO-EX-01',
+      entityType: 'documento',
+      entityRef: 'ENT-04',
+      provenance: 'FONTE-DEMO',
+      sourceRef: 'SRC-DEMO-01',
+      tags: ['demo'],
+      attributes: { assetOrigin: 'ORIGINAL', storageStatus: 'PERSISTED', extractorMode: 'DEMO' },
+    },
+    'analyst.one',
+  );
+  const { baseUrl, close } = await startTestServer(store, repo, tmpDir);
+  try {
+    const cookie = cookieHeaderFor(store, 'analyst.one', 'StrongPass#1234');
+    const res = await fetch(`${baseUrl}/api/search`, { headers: { Cookie: cookie } });
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as { items: Array<{ sourceRef: string }>; total: number };
+    assert.equal(body.total, 1);
+    assert.deepEqual(
+      body.items.map((i) => i.sourceRef),
+      ['SRC-VALID-01'],
+    );
+  } finally {
+    await close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Cross-worker shared index deduplicates SHA-256, shares human validation, and projects finishedAt 1:1', async () => {
+  const { spawn } = await import('node:child_process');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sinse-media-crossworker-'));
+  const blobDir = path.join(tmpDir, 'blobs');
+  const pdfPath = path.join(tmpDir, 'shared.pdf');
+  const workerScriptPath = path.join(tmpDir, 'worker.ts');
+  fs.writeFileSync(pdfPath, makeTextPdf('CROSS WORKER NODE'));
+
+  const serverMediaUrl = path.join(process.cwd(), 'server', 'mediaPreview.ts');
+  const serverCoreUrl = path.join(process.cwd(), 'server', 'core.ts');
+  const workerCode = `
+    import fs from 'node:fs';
+    import { MediaPreviewService } from ${JSON.stringify(serverMediaUrl)};
+    import { SecurityStore } from ${JSON.stringify(serverCoreUrl)};
+    async function main() {
+      const blobDir = process.argv[2];
+      const pdfBytes = fs.readFileSync(process.argv[3]);
+      const svc = new MediaPreviewService({
+        blobDir,
+        extractor: {
+          async extract(assetId, _bytes, sha) {
+            await new Promise((r) => setTimeout(r, 150));
+            return {
+              extractorMode: 'REAL',
+              extractionStatus: 'COMPLETED',
+              extractorName: 'stub',
+              extractorVersion: '1.0',
+              pages: [{ pageNumber: 1, text: 'CROSS', charCount: 5, hasText: true }],
+              pageCount: 1,
+              extractedCharCount: 5,
+              processedAt: '2026-12-26T20:00:00.000Z',
+              errorCode: null,
+              errorDetail: null,
+            };
+          },
+        },
+      });
+      const out = await svc.ingest({
+        filename: 'cw.pdf',
+        pdfBytes,
+        actor: 'analyst.cw',
+        ip: '127.0.0.1',
+        assetOrigin: 'ORIGINAL',
+        classificationRank: 1,
+        store: new SecurityStore(),
+        repo: null,
+      });
+      console.log(JSON.stringify({
+        assetId: out.assetId,
+        jobId: out.jobId,
+        jobStatus: out.jobStatus,
+        finishedAt: out.finishedAt,
+        deduplicated: out.deduplicated,
+        storageStatus: out.storageStatus,
+      }));
+    }
+    main().catch((err) => { console.error(err); process.exit(1); });
+  `;
+  fs.writeFileSync(workerScriptPath, workerCode, 'utf8');
+
+  const runWorker = () =>
+    new Promise<{ stdout: string; stderr: string; code: number }>((resolve) => {
+      const child = spawn(
+        process.platform === 'win32' ? 'npx.cmd' : 'npx',
+        ['tsx', workerScriptPath, blobDir, pdfPath],
+        { stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (chunk) => {
+        stdout += String(chunk);
+      });
+      child.stderr.on('data', (chunk) => {
+        stderr += String(chunk);
+      });
+      child.on('close', (code) => resolve({ stdout, stderr, code: code ?? 1 }));
+    });
+
+  try {
+    const [w1, w2] = await Promise.all([runWorker(), runWorker()]);
+    assert.equal(w1.code, 0, w1.stderr);
+    assert.equal(w2.code, 0, w2.stderr);
+    const r1 = JSON.parse(w1.stdout.trim()) as Record<string, unknown>;
+    const r2 = JSON.parse(w2.stdout.trim()) as Record<string, unknown>;
+    assert.equal(r1.assetId, r2.assetId);
+    assert.equal(r1.jobId, r2.jobId);
+    assert.deepEqual([r1.deduplicated, r2.deduplicated].sort(), [false, true]);
+    assert.equal(r1.storageStatus, 'EPHEMERAL');
+    assert.equal(r2.storageStatus, 'EPHEMERAL');
+    assert.ok(typeof r1.finishedAt === 'string' && !Number.isNaN(Date.parse(r1.finishedAt)));
+    assert.equal(r1.finishedAt, r2.finishedAt);
+
+    // Verify single blob stored & reloaded MediaPreviewService shares human validation state
+    const svcA = new MediaPreviewService({ blobDir });
+    assert.equal(svcA.blobStore.countStoredFiles(), 1);
+    svcA.recordHumanValidation(String(r1.assetId), 'reviewer.cross', 'validado');
+
+    const svcB = new MediaPreviewService({ blobDir });
+    const loaded = svcB.getAsset(String(r1.assetId));
+    assert.ok(loaded !== null);
+    assert.equal(loaded!.finishedAt, r1.finishedAt);
+    assert.equal(svcB.getHumanValidator(String(r1.assetId)), 'reviewer.cross');
+
+    // Verify HTTP GET /api/media/:assetId finishedAt matches GET /api/jobs/:jobId 1:1
+    const store = new SecurityStore();
+    store.seedUser('analyst.one', 'StrongPass#1234', 'analyst');
+    const repo = new MemoryCoreRepository({ nodeEnv: 'test', allowMemoryRepo: true });
+    const { baseUrl, close } = await startTestServer(store, repo, path.join(tmpDir, 'http-blobs'));
+    try {
+      const cookie = cookieHeaderFor(store, 'analyst.one', 'StrongPass#1234');
+      const ingestRes = await fetch(`${baseUrl}/api/media/ingest`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: baseUrl,
+          Cookie: cookie,
+        },
+        body: JSON.stringify({
+          filename: 'parity.pdf',
+          contentBase64: makeTextPdf('FINISHED AT PARITY').toString('base64'),
+        }),
+      });
+      assert.equal(ingestRes.status, 201);
+      const ingested = ((await ingestRes.json()) as { data: Record<string, unknown> }).data;
+      const mediaRes = await fetch(`${baseUrl}/api/media/${String(ingested.assetId)}`, {
+        headers: { Cookie: cookie },
+      });
+      assert.equal(mediaRes.status, 200);
+      const mediaData = ((await mediaRes.json()) as { data: Record<string, unknown> }).data;
+      const jobRes = await fetch(`${baseUrl}/api/jobs/${String(ingested.jobId)}`, {
+        headers: { Cookie: cookie },
+      });
+      assert.equal(jobRes.status, 200);
+      const jobBody = (await jobRes.json()) as { data: { finishedAt: string | null } };
+      assert.ok(typeof jobBody.data.finishedAt === 'string');
+      assert.equal(mediaData.finishedAt, jobBody.data.finishedAt);
+      assert.equal(ingested.finishedAt, jobBody.data.finishedAt);
+    } finally {
+      await close();
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

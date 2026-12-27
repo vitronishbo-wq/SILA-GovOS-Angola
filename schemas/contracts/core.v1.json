@@ -33,8 +33,8 @@
       "passaporte",
       "ip_pessoal"
     ],
-    "jobStatuses": ["queued", "running", "completed", "failed", "cancelled"],
-    "jobTerminalStatuses": ["completed", "failed", "cancelled"],
+    "jobStatuses": ["queued", "running", "completed", "failed", "cancelled", "partial", "unavailable"],
+    "jobTerminalStatuses": ["completed", "failed", "cancelled", "partial", "unavailable"],
     "pagination": {
       "defaultLimit": 25,
       "maxLimit": 100
@@ -258,7 +258,7 @@
       "properties": {
         "id": { "type": "string" },
         "type": { "type": "string" },
-        "status": { "type": "string", "enum": ["queued", "running", "completed", "failed", "cancelled"] },
+        "status": { "type": "string", "enum": ["queued", "running", "completed", "failed", "cancelled", "partial", "unavailable"] },
         "progress": { "type": "integer", "minimum": 0, "maximum": 100 },
         "createdBy": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },

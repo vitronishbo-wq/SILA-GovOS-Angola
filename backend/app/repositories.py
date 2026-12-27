@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from .domain import (
+    JOB_STATUSES,
     JOB_TERMINAL_STATUSES,
     PAGINATION_DEFAULT_LIMIT,
     PAGINATION_MAX_LIMIT,
@@ -271,6 +272,8 @@ class MemoryCoreRepository(CoreRepository):
             return copy.deepcopy(job)
         now = _iso_now()
         if status:
+            if status not in JOB_STATUSES:
+                raise ValueError(f"Estado de tarefa inválido: {status}")
             job["status"] = status
             if status == "running" and not job["startedAt"]:
                 job["startedAt"] = now
@@ -295,6 +298,43 @@ class MemoryCoreRepository(CoreRepository):
 
     def cancel_job(self, job_id: str, *, commit: bool = True) -> dict[str, Any] | None:
         return self.update_job(job_id, status="cancelled", error="Cancelado pelo operador.", commit=commit)
+
+    def reconcile_stale_jobs(
+        self,
+        *,
+        max_age_seconds: float = 300.0,
+        job_type: str | None = None,
+        now_utc: datetime | None = None,
+        commit: bool = True,
+    ) -> list[dict[str, Any]]:
+        now = now_utc or datetime.now(timezone.utc)
+        cutoff = max(1.0, float(max_age_seconds))
+        recovered: list[dict[str, Any]] = []
+        for job_id, job in list(self._jobs.items()):
+            if job["status"] in JOB_TERMINAL_STATUSES:
+                continue
+            if job["status"] not in {"queued", "running"}:
+                continue
+            if job_type and job["type"] != job_type:
+                continue
+            ref_raw = str(job.get("updatedAt") or job.get("startedAt") or job.get("createdAt") or "")
+            if not ref_raw:
+                continue
+            ref_dt = datetime.fromisoformat(ref_raw.replace("Z", "+00:00"))
+            if ref_dt.tzinfo is None:
+                ref_dt = ref_dt.replace(tzinfo=timezone.utc)
+            if (now - ref_dt).total_seconds() < cutoff:
+                continue
+            updated = self.update_job(
+                job_id,
+                status="failed",
+                progress=100,
+                error="JOB_STALE_TIMEOUT",
+                commit=commit,
+            )
+            if updated is not None:
+                recovered.append(updated)
+        return recovered
 
 
 class SqlAlchemyCoreRepository(CoreRepository):
@@ -581,6 +621,8 @@ class SqlAlchemyCoreRepository(CoreRepository):
             return self._serialize_job(row)
         now = datetime.now(timezone.utc)
         if status:
+            if status not in JOB_STATUSES:
+                raise ValueError(f"Estado de tarefa inválido: {status}")
             row.status = status
             if status == "running" and row.started_at is None:
                 row.started_at = now
@@ -618,6 +660,41 @@ class SqlAlchemyCoreRepository(CoreRepository):
 
     def cancel_job(self, job_id: str, *, commit: bool = True) -> dict[str, Any] | None:
         return self.update_job(job_id, status="cancelled", error="Cancelado pelo operador.", commit=commit)
+
+    def reconcile_stale_jobs(
+        self,
+        *,
+        max_age_seconds: float = 300.0,
+        job_type: str | None = None,
+        now_utc: datetime | None = None,
+        commit: bool = True,
+    ) -> list[dict[str, Any]]:
+        from datetime import timedelta
+        from sqlalchemy import select
+        from .models import TaskJob as TaskJobModel
+
+        now = now_utc or datetime.now(timezone.utc)
+        cutoff_dt = now - timedelta(seconds=max(1.0, float(max_age_seconds)))
+        stmt = select(TaskJobModel).where(
+            TaskJobModel.status.in_(("queued", "running")),
+            TaskJobModel.updated_at <= cutoff_dt,
+        )
+        if job_type:
+            stmt = stmt.where(TaskJobModel.job_type == job_type)
+        recovered: list[dict[str, Any]] = []
+        for row in self._db.scalars(stmt):
+            row.status = "failed"
+            row.progress = 100
+            row.error = "JOB_STALE_TIMEOUT"
+            row.finished_at = now
+            row.updated_at = now
+            recovered.append(self._serialize_job(row))
+        if recovered:
+            if commit:
+                self._db.commit()
+            else:
+                self._db.flush()
+        return recovered
 
 
 def commit_with_mandatory_audit(db: Any, audit_row: Any) -> None:

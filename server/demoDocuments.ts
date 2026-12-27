@@ -54,6 +54,10 @@ export interface DocumentRecordDto {
   isSynthetic: boolean;
   sourceBadge: string | null;
   classification: string;
+  assetOrigin?: string;
+  storageStatus?: string;
+  extractorMode?: string;
+  eligibleForOperationalSearch?: boolean;
 }
 
 interface RawSeedRecord {
@@ -198,11 +202,52 @@ export function loadSyntheticDemoDocuments(): DocumentRecordDto[] {
   return cachedDemoDocs;
 }
 
+export function isEligibleForOperationalSearch(
+  doc: Partial<DocumentRecordDto>,
+  options?: { allowSyntheticSource?: boolean },
+): boolean {
+  const allowSynthetic = options?.allowSyntheticSource === true;
+  if (doc.eligibleForOperationalSearch === false) {
+    return false;
+  }
+  if (!allowSynthetic && doc.isSynthetic === true) {
+    return false;
+  }
+  const origin =
+    typeof doc.assetOrigin === 'string' ? doc.assetOrigin.trim().toUpperCase() : '';
+  if (!allowSynthetic && origin === 'SYNTHETIC') {
+    return false;
+  }
+  const storageStatus =
+    typeof doc.storageStatus === 'string' ? doc.storageStatus.trim().toUpperCase() : '';
+  if (storageStatus === 'FAILED') {
+    return false;
+  }
+  const extractorMode =
+    typeof doc.extractorMode === 'string' ? doc.extractorMode.trim().toUpperCase() : '';
+  if (extractorMode === 'DEMO') {
+    return false;
+  }
+  return true;
+}
+
 export function mapMetadataToDocument(rec: MetadataRecord): DocumentRecordDto {
   const scope: 'documents' | 'events' = rec.entityType === 'evento' ? 'events' : 'documents';
-  const attrLines = Object.entries(rec.attributes ?? {})
+  const attrs = rec.attributes ?? {};
+  const attrLines = Object.entries(attrs)
     .map(([k, v]) => `- ${k}: ${String(v ?? '—')}`)
     .join('\n');
+  const assetOrigin =
+    typeof attrs.assetOrigin === 'string' ? attrs.assetOrigin.trim().toUpperCase() : undefined;
+  const storageStatus =
+    typeof attrs.storageStatus === 'string' ? attrs.storageStatus.trim().toUpperCase() : undefined;
+  const extractorMode =
+    typeof attrs.extractorMode === 'string' ? attrs.extractorMode.trim().toUpperCase() : undefined;
+  const explicitEligible =
+    typeof attrs.eligibleForOperationalSearch === 'boolean'
+      ? attrs.eligibleForOperationalSearch
+      : undefined;
+  const isSynthetic = assetOrigin === 'SYNTHETIC';
   return {
     id: rec.id,
     title: `${rec.recordKey} — ${rec.sourceRef}`,
@@ -226,9 +271,13 @@ export function mapMetadataToDocument(rec: MetadataRecord): DocumentRecordDto {
       'Atributos:',
       attrLines || '- (sem atributos)',
     ].join('\n'),
-    isSynthetic: false,
-    sourceBadge: null,
+    isSynthetic,
+    sourceBadge: isSynthetic ? SYNTHETIC_DATA_BADGE : null,
     classification: 'PUBLICO',
+    ...(assetOrigin ? { assetOrigin } : {}),
+    ...(storageStatus ? { storageStatus } : {}),
+    ...(extractorMode ? { extractorMode } : {}),
+    ...(explicitEligible !== undefined ? { eligibleForOperationalSearch: explicitEligible } : {}),
   };
 }
 
@@ -266,9 +315,12 @@ export function resolveDocumentsSource(
   error?: string;
 } {
   if (metadataRecords !== null) {
+    const eligibleDocs = metadataRecords
+      .map(mapMetadataToDocument)
+      .filter((doc) => isEligibleForOperationalSearch(doc, { allowSyntheticSource: false }));
     return {
       available: true,
-      docs: metadataRecords.map(mapMetadataToDocument),
+      docs: eligibleDocs,
       isSynthetic: false,
       sourceConnected: true,
       sourceBadge: null,

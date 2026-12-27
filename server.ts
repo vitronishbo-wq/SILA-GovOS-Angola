@@ -47,6 +47,7 @@ import { registerDossierPreviewRoutes } from './server/dossiersPreview.js';
 import { registerMediaPreviewRoutes, type MediaPreviewService } from './server/mediaPreview.js';
 import {
   buildStorageUnavailablePayload,
+  isEligibleForOperationalSearch,
   isSyntheticDemoDocumentsEnabled,
   matchesDocumentQuery,
   resolveDocumentsSource,
@@ -110,7 +111,8 @@ export function createApp(
   const defaultJsonParser = express.json({ limit: '64kb' });
   const mediaIngestJsonParser = express.json({ limit: '16mb' });
   app.use((req, res, next) => {
-    if (req.method === 'POST' && req.path === '/api/media/ingest') {
+    const normalizedPath = req.path.replace(/\/+$/, '').toLowerCase();
+    if (req.method === 'POST' && normalizedPath === '/api/media/ingest') {
       mediaIngestJsonParser(req, res, next);
       return;
     }
@@ -491,7 +493,11 @@ export function createApp(
     if (!source) return;
 
     const items = source.docs
-      .filter((doc) => matchesDocumentQuery(doc, query, scope))
+      .filter(
+        (doc) =>
+          isEligibleForOperationalSearch(doc, { allowSyntheticSource: source.isSynthetic }) &&
+          matchesDocumentQuery(doc, query, scope),
+      )
       .map((doc) => ({
         id: doc.id,
         title: doc.title,

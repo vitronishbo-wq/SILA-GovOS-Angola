@@ -5,13 +5,16 @@ from __future__ import annotations
 from typing import Protocol
 
 from .contracts import (
+    AudioMetadata,
     BlobReadResult,
     BlobWriteResult,
     CustodyAuditRecord,
     ExtractionResult,
+    ImageMetadata,
     MediaJobRecord,
     OcrResult,
     TranscriptionResult,
+    VideoMetadata,
 )
 
 
@@ -42,6 +45,48 @@ class PdfTextExtractor(Protocol):
         expected_sha256: str,
     ) -> ExtractionResult:
         """Extract native text page-by-page without inventing content."""
+        ...
+
+
+class ImageMetadataExtractor(Protocol):
+    """Port for bounded forensic image header/EXIF inspection without full pixel decoding."""
+
+    def inspect_image(
+        self,
+        *,
+        asset_id: str,
+        image_bytes: bytes,
+        expected_sha256: str,
+    ) -> ImageMetadata:
+        """Validate binary headers, limits, and extract sanitized EXIF metadata."""
+        ...
+
+
+class AudioMetadataExtractor(Protocol):
+    """Port for bounded forensic audio header/container inspection."""
+
+    def inspect_audio(
+        self,
+        *,
+        asset_id: str,
+        audio_bytes: bytes,
+        expected_sha256: str,
+    ) -> AudioMetadata:
+        """Validate binary headers, duration/size bounds, and extract real audio metadata."""
+        ...
+
+
+class VideoMetadataExtractor(Protocol):
+    """Port for bounded forensic video container/stream inspection."""
+
+    def inspect_video(
+        self,
+        *,
+        asset_id: str,
+        video_bytes: bytes,
+        expected_sha256: str,
+    ) -> VideoMetadata:
+        """Validate binary headers, resolution/duration/stream bounds, and extract real metadata."""
         ...
 
 

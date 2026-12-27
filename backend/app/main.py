@@ -20,6 +20,7 @@ import uuid
 from .config import get_settings
 from .demo_documents import (
     build_storage_unavailable_payload,
+    is_eligible_for_operational_search,
     is_synthetic_demo_documents_enabled,
     matches_document_query,
     resolve_documents_source,
@@ -112,13 +113,16 @@ from .media.domain.contracts import (
     AssetOrigin,
     CustodyAuditError,
     CustodyAuditRecord,
+    InvalidAudioError,
+    InvalidImageError,
     InvalidPdfError,
+    InvalidVideoError,
 )
 from .media.vertical_slice import (
     MediaIngestHttpError,
     MediaVerticalSliceController,
     RepositoryMediaJobAdapter,
-    decode_pdf_base64,
+    decode_media_base64,
     is_valid_asset_id,
 )
 
@@ -858,7 +862,8 @@ def search(
             "sourceBadge": doc["sourceBadge"],
         }
         for doc in source["docs"]
-        if matches_document_query(doc, query_clean, scope)
+        if is_eligible_for_operational_search(doc, allow_synthetic_source=bool(source["isSynthetic"]))
+        and matches_document_query(doc, query_clean, scope)
     ]
     _audit_protected_fail_closed(
         db,
@@ -2266,17 +2271,34 @@ def ingest_media_pdf(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="assetOrigin inválido (esperado ORIGINAL ou SYNTHETIC).") from exc
     try:
-        pdf_bytes = decode_pdf_base64(payload.contentBase64)
-    except InvalidPdfError as exc:
-        status = 413 if exc.code == "PDF_TOO_LARGE" else 400
+        media_bytes, _kind = decode_media_base64(payload.contentBase64)
+    except (InvalidPdfError, InvalidImageError, InvalidAudioError, InvalidVideoError) as exc:
+        if exc.code in {
+            "PDF_TOO_LARGE",
+            "IMAGE_TOO_LARGE",
+            "AUDIO_TOO_LARGE",
+            "VIDEO_TOO_LARGE",
+            "MEDIA_TOO_LARGE",
+        }:
+            status = 413
+        elif exc.code in {
+            "INVALID_PDF_MAGIC",
+            "INVALID_IMAGE_MAGIC",
+            "INVALID_AUDIO_MAGIC",
+            "INVALID_VIDEO_MAGIC",
+            "UNSUPPORTED_MEDIA_FORMAT",
+        }:
+            status = 415
+        else:
+            status = 400
         return JSONResponse(status_code=status, content={"error": exc.message, "code": exc.code})
 
     audit_port = _DbCustodyAuditAdapter(db, _client_ip(request))
     job_port = RepositoryMediaJobAdapter(_repo_for_session(db))
     try:
-        data = MEDIA_CONTROLLER.ingest_pdf(
+        data = MEDIA_CONTROLLER.ingest_media(
             filename=payload.filename,
-            pdf_bytes=pdf_bytes,
+            media_bytes=media_bytes,
             actor=user.identifier,
             audit_port=audit_port,
             job_port=job_port,
@@ -2299,7 +2321,8 @@ def list_media_assets(
     db: Session = Depends(get_db),
 ):
     _sess, user, _perms = ctx
-    items = MEDIA_CONTROLLER.list_assets()
+    job_port = RepositoryMediaJobAdapter(_repo_for_session(db))
+    items = MEDIA_CONTROLLER.list_assets(job_port=job_port)
     _audit_protected_fail_closed(
         db,
         "MEDIA_LIST_VIEWED",
@@ -2321,7 +2344,8 @@ def get_media_asset(
     _sess, user, _perms = ctx
     if not is_valid_asset_id(asset_id):
         raise HTTPException(status_code=404, detail="Activo de mídia não encontrado.")
-    found = MEDIA_CONTROLLER.get_asset(asset_id)
+    job_port = RepositoryMediaJobAdapter(_repo_for_session(db))
+    found = MEDIA_CONTROLLER.get_asset(asset_id, job_port=job_port)
     if found is None:
         raise HTTPException(status_code=404, detail="Activo de mídia não encontrado.")
     _audit_protected_fail_closed(
@@ -2343,17 +2367,43 @@ def promote_media_asset(
     ctx=Depends(_require_permission("metadata:write")),
     db: Session = Depends(get_db),
 ):
-    sess, user, _perms = ctx
+    sess, user, perms = ctx
+    if not is_valid_asset_id(asset_id) or MEDIA_CONTROLLER.get_asset(asset_id) is None:
+        return JSONResponse(
+            status_code=404,
+            content={
+                "error": "Activo de mídia não encontrado.",
+                "code": "MEDIA_NOT_FOUND",
+                "promotionAllowed": False,
+            },
+        )
     subject = _build_trusted_subject(sess, user, db=db)
+    route = request.scope.get("route")
+    route_path = getattr(route, "path", None) or request.url.path
+    resource = resolve_resource_policy(request.method, route_path, "metadata:write")
+    effective_matrix = build_effective_role_matrix(user.role_id, perms)
+    authz_decision = evaluate_access(
+        subject,
+        ResourceAttributes(
+            resource_id=f"media:{asset_id.strip()}",
+            required_permission=resource.required_permission,
+            clearance_rank=CLEARANCE_PUBLICO,
+            required_compartments=resource.required_compartments,
+            require_all_compartments=resource.require_all_compartments,
+        ),
+        now_utc=datetime.now(timezone.utc),
+        role_matrix=effective_matrix,
+        authorized_break_glass_grantors=POLICY_CONFIG.authorized_break_glass_grantors,
+    )
     audit_port = _DbCustodyAuditAdapter(db, _client_ip(request))
     try:
         MEDIA_CONTROLLER.attempt_promotion(
             asset_id=asset_id,
             actor=user.identifier,
             audit_port=audit_port,
-            actor_authorized=True,
+            actor_authorized=bool(authz_decision.allowed),
             actor_max_rank=int(subject.clearance_rank),
-            human_validated=payload.humanValidated,
+            human_validated=False,
             validation_note=payload.validationNote,
         )
     except MediaIngestHttpError as exc:

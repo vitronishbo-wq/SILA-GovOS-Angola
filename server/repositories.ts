@@ -6,8 +6,8 @@ export interface CoreContractMeta {
   contractVersion: string;
   defaultRuleVersion: string;
   piiDeniedKeys: string[];
-  jobStatuses: Array<'queued' | 'running' | 'completed' | 'failed' | 'cancelled'>;
-  jobTerminalStatuses: Array<'completed' | 'failed' | 'cancelled'>;
+  jobStatuses: Array<'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'partial' | 'unavailable'>;
+  jobTerminalStatuses: Array<'completed' | 'failed' | 'cancelled' | 'partial' | 'unavailable'>;
   correlation?: {
     ruleVersion?: string;
     defaultMaxResults?: number;
@@ -29,6 +29,7 @@ export function loadCoreContract(): { raw: Record<string, unknown>; meta: CoreCo
 
 export const CORE_CONTRACT = loadCoreContract();
 const PII_DENIED_SET = new Set(CORE_CONTRACT.meta.piiDeniedKeys.map((k) => k.toLowerCase()));
+const ALLOWED_JOB_STATUSES = new Set<string>(CORE_CONTRACT.meta.jobStatuses);
 const TERMINAL_JOB_STATUSES = new Set<string>(CORE_CONTRACT.meta.jobTerminalStatuses);
 
 export class PersistenceConfigError extends Error {
@@ -47,7 +48,14 @@ export class DomainValidationError extends Error {
   }
 }
 
-export type JobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+export type JobStatus =
+  | 'queued'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'partial'
+  | 'unavailable';
 
 export interface MetadataRecord {
   id: string;
@@ -155,7 +163,7 @@ export interface TaskJob {
   startedAt: string | null;
   finishedAt: string | null;
   error: string | null;
-  result: CrossLinkResult | null;
+  result: CrossLinkResult | Record<string, unknown> | null;
 }
 
 export interface CoreRepository {
@@ -174,6 +182,12 @@ export interface CoreRepository {
   getJob(id: string): TaskJob | null;
   listJobs(limit?: number): TaskJob[];
   cancelJob(id: string): TaskJob | null;
+  reconcileStaleJobs?(options?: {
+    maxAgeMs?: number;
+    jobType?: string;
+    nowMs?: number;
+    error?: string;
+  }): TaskJob[];
 }
 
 export function assertNoPiiAttributes(attributes: Record<string, unknown>): void {
@@ -730,6 +744,9 @@ export class MemoryCoreRepository implements CoreRepository {
     if (TERMINAL_JOB_STATUSES.has(job.status)) return structuredClone(job);
     const now = new Date().toISOString();
     if (patch.status) {
+      if (!ALLOWED_JOB_STATUSES.has(patch.status)) {
+        throw new DomainValidationError(`Estado de tarefa inválido: ${patch.status}`);
+      }
       job.status = patch.status;
       if (patch.status === 'running' && !job.startedAt) job.startedAt = now;
       if (TERMINAL_JOB_STATUSES.has(patch.status)) job.finishedAt = now;
@@ -757,6 +774,33 @@ export class MemoryCoreRepository implements CoreRepository {
 
   public cancelJob(id: string): TaskJob | null {
     return this.updateJob(id, { status: 'cancelled', error: 'Cancelado pelo operador.' });
+  }
+
+  public reconcileStaleJobs(options?: {
+    maxAgeMs?: number;
+    jobType?: string;
+    nowMs?: number;
+    error?: string;
+  }): TaskJob[] {
+    const maxAgeMs = Math.max(0, Math.floor(options?.maxAgeMs ?? 5 * 60 * 1000));
+    const nowMs = options?.nowMs ?? Date.now();
+    const filterType = options?.jobType?.trim() || null;
+    const errorCode = options?.error?.trim() || 'JOB_STALE_TIMEOUT';
+    const recovered: TaskJob[] = [];
+    for (const job of this.jobs.values()) {
+      if (TERMINAL_JOB_STATUSES.has(job.status)) continue;
+      if (job.status !== 'queued' && job.status !== 'running') continue;
+      if (filterType && job.type !== filterType) continue;
+      const refMs = Date.parse(job.updatedAt || job.startedAt || job.createdAt);
+      if (!Number.isFinite(refMs) || nowMs - refMs < maxAgeMs) continue;
+      const updated = this.updateJob(job.id, {
+        status: 'failed',
+        progress: 100,
+        error: errorCode,
+      });
+      if (updated) recovered.push(updated);
+    }
+    return recovered;
   }
 }
 

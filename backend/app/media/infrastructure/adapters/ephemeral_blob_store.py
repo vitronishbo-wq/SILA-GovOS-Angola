@@ -168,3 +168,41 @@ class EphemeralLocalBlobStore:
         except BlobStorageError:
             return False
         return target.is_file()
+
+    def delete(self, *, object_key: str) -> bool:
+        """Compensating removal for uncommitted ephemeral blobs strictly inside base_dir."""
+        target = self._resolve_confined(object_key)
+        try:
+            if target.is_file():
+                target.unlink()
+                return True
+        except OSError:
+            return False
+        return False
+
+    def acquire_sha256_lock(self, sha256_hex: str):
+        """Return a cross-process advisory flock context manager confined to base_dir/.locks."""
+        import contextlib
+        import fcntl
+
+        if not is_valid_sha256_hex(sha256_hex):
+            raise BlobStorageError("SHA-256 inválido para lock.", code="INVALID_SHA256")
+        locks_dir = self._base_dir / ".locks"
+        locks_dir.mkdir(parents=True, exist_ok=True)
+        lock_path = Path(os.path.realpath(str(locks_dir / f"{sha256_hex}.lock")))
+        if not str(lock_path).startswith(str(self._base_dir) + os.sep):
+            raise BlobStorageError("Caminho de lock fora do directório permitido.", code="PATH_TRAVERSAL_BLOCKED")
+
+        @contextlib.contextmanager
+        def _lock_ctx():
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                yield
+            finally:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                finally:
+                    os.close(fd)
+
+        return _lock_ctx()

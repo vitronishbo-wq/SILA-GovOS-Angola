@@ -241,15 +241,43 @@ def matches_document_query(doc: dict[str, Any], query: str, scope: str) -> bool:
     return term in haystack
 
 
+def is_eligible_for_operational_search(
+    doc: dict[str, Any],
+    *,
+    allow_synthetic_source: bool = False,
+) -> bool:
+    """Backend guard keeping SYNTHETIC, FAILED, and DEMO records out of operational search."""
+    if not allow_synthetic_source:
+        origin = str(doc.get("assetOrigin") or doc.get("asset_origin") or "").strip().upper()
+        if origin == "SYNTHETIC" or doc.get("isSynthetic") is True:
+            return False
+    storage_status = str(doc.get("storageStatus") or doc.get("storage_status") or "").strip().upper()
+    if storage_status == "FAILED":
+        return False
+    extractor_mode = str(doc.get("extractorMode") or doc.get("extractor_mode") or "").strip().upper()
+    if extractor_mode == "DEMO":
+        return False
+    if doc.get("eligibleForOperationalSearch") is False:
+        return False
+    return True
+
+
 def resolve_documents_source(
     metadata_records: list[dict[str, Any]] | None,
     *,
     allow_synthetic_fallback: bool = False,
 ) -> dict[str, Any]:
     if metadata_records is not None:
+        docs = [
+            mapped
+            for r in metadata_records
+            for mapped in (map_metadata_to_document(r),)
+            if is_eligible_for_operational_search(r, allow_synthetic_source=False)
+            and is_eligible_for_operational_search(mapped, allow_synthetic_source=False)
+        ]
         return {
             "available": True,
-            "docs": [map_metadata_to_document(r) for r in metadata_records],
+            "docs": docs,
             "isSynthetic": False,
             "sourceConnected": True,
             "sourceBadge": None,

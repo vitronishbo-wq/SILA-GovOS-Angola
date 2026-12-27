@@ -201,25 +201,94 @@ export function DocumentWindowBody({
     setPromotionNotice(null);
     setActiveMedia(asset);
     setDocName(asset.filename);
+    const img = asset.imageMetadata;
+    const aud = asset.audioMetadata;
+    const vid = asset.videoMetadata;
+    const exifEntries = img?.exif ? Object.entries(img.exif) : [];
     const joinedText = asset.pages
       .map((p) => `--- Página ${p.pageNumber} ---\n${p.text.trimEnd()}`)
       .join('\n\n');
-    setDocContent(
-      asset.pages.length > 0 && asset.extractedCharCount > 0
-        ? joinedText
-        : asset.errorDetail ?? 'Sem texto extraído disponível para este PDF.',
-    );
+    if (asset.mediaKind === 'IMAGE' && img) {
+      const exifText =
+        exifEntries.length > 0
+          ? exifEntries.map(([k, v]) => `${k}: ${String(v)}`).join('\n')
+          : 'EXIF: ausente';
+      setDocContent(
+        [
+          `Formato verificado: ${img.format} (${img.mimeType})`,
+          `Dimensões: ${img.width}x${img.height} px · Cor: ${img.colorMode ?? '—'} · Páginas: ${img.pageCount}`,
+          `OCR: ${asset.ocrStatus ?? asset.extractionStatus} (${asset.errorCode ?? 'OCR_ENGINE_NOT_CONFIGURED'})`,
+          '',
+          'Metadados EXIF sanitizados:',
+          exifText,
+        ].join('\n'),
+      );
+    } else if (asset.mediaKind === 'VIDEO' && vid) {
+      setDocContent(
+        [
+          `Formato verificado: ${vid.format} (${vid.mimeType})`,
+          `Resolução: ${vid.width !== null && vid.height !== null ? `${vid.width}x${vid.height} px` : '—'} · FPS: ${vid.frameRate ?? '—'} · Duração: ${vid.durationSeconds !== null ? `${vid.durationSeconds} s` : '—'}`,
+          `Codecs: vídeo=${vid.videoCodec ?? '—'} · áudio=${vid.audioCodec ?? '—'} · Streams: ${vid.streamCount ?? '—'}`,
+          `Transcrição: ${asset.transcriptionStatus ?? asset.extractionStatus} (${asset.errorCode ?? 'TRANSCRIPTION_ENGINE_NOT_CONFIGURED'})`,
+          `OCR: ${asset.ocrStatus ?? 'NOT_CONFIGURED'} (OCR_ENGINE_NOT_CONFIGURED)`,
+          `Segmentos: ${asset.segments?.length ?? 0}`,
+        ].join('\n'),
+      );
+    } else if (asset.mediaKind === 'audio' && aud) {
+      setDocContent(
+        [
+          `Formato verificado: ${aud.format} (${aud.mimeType})`,
+          `Duração: ${aud.durationSeconds !== null ? `${aud.durationSeconds} s` : '—'} · Taxa: ${aud.sampleRateHz !== null ? `${aud.sampleRateHz} Hz` : '—'} · Canais: ${aud.channels ?? '—'}`,
+          `Codec: ${aud.codec ?? '—'} · Bitrate: ${aud.bitrateKbps !== null ? `${aud.bitrateKbps} kbps` : '—'}`,
+          `Transcrição: ${asset.transcriptionStatus ?? asset.extractionStatus} (${asset.errorCode ?? 'TRANSCRIPTION_ENGINE_NOT_CONFIGURED'})`,
+          `Segmentos: ${asset.segments?.length ?? 0}`,
+        ].join('\n'),
+      );
+    } else {
+      setDocContent(
+        asset.pages.length > 0 && asset.extractedCharCount > 0
+          ? joinedText
+          : asset.errorDetail ?? 'Sem texto extraído disponível para este documento.',
+      );
+    }
     setDocOrigin(asset.storageStatus === 'PERSISTED' ? 'persisted' : 'local-temp');
     setDocBadge(asset.storageBadge);
     setDocMeta({
       Asset: asset.assetId,
+      Tipo: asset.mediaKind ?? 'PDF',
       Armazenamento: `${asset.storageStatus} (${asset.storageBackend})`,
       Origem: asset.assetOrigin,
       SHA256: asset.sha256,
       Tamanho: `${asset.byteSize} bytes`,
+      ...(img
+        ? {
+            Imagem: `${img.format} ${img.width}x${img.height} (${img.colorMode ?? '—'}, ${img.pageCount} pág.)`,
+            EXIF: exifEntries.length > 0 ? `${exifEntries.length} campo(s) sanitizado(s)` : 'ausente',
+            OCR: asset.ocrStatus ?? asset.extractionStatus,
+          }
+        : {}),
+      ...(vid
+        ? {
+            Vídeo: `${vid.format} ${vid.width !== null && vid.height !== null ? `${vid.width}x${vid.height}` : '—'} (${vid.videoCodec ?? '—'}${vid.audioCodec ? ` + ${vid.audioCodec}` : ''})`,
+            Duração: vid.durationSeconds !== null ? `${vid.durationSeconds} s` : '—',
+            FPS: vid.frameRate !== null ? String(vid.frameRate) : '—',
+            Streams: vid.streamCount !== null ? String(vid.streamCount) : '—',
+            Transcrição: asset.transcriptionStatus ?? asset.extractionStatus,
+            OCR: asset.ocrStatus ?? 'NOT_CONFIGURED',
+          }
+        : {}),
+      ...(aud
+        ? {
+            Áudio: `${aud.format} (${aud.codec ?? '—'}, ${aud.sampleRateHz !== null ? `${aud.sampleRateHz} Hz` : '—'}, ${aud.channels ?? '—'} ch)`,
+            Duração: aud.durationSeconds !== null ? `${aud.durationSeconds} s` : '—',
+            Bitrate: aud.bitrateKbps !== null ? `${aud.bitrateKbps} kbps` : '—',
+            Transcrição: asset.transcriptionStatus ?? asset.extractionStatus,
+          }
+        : {}),
       Extractor: `${asset.extractorName}@${asset.extractorVersion} (${asset.extractorMode})`,
       Extracção: asset.extractionStatus,
       Tarefa: `${asset.jobId ?? '—'} (${asset.jobStatus ?? '—'})`,
+      Terminado: asset.finishedAt ?? '—',
     });
   };
 
@@ -229,7 +298,7 @@ export function DocumentWindowBody({
     setMediaNotice(null);
     setPromotionNotice(null);
     if (!canIngestMedia) {
-      setFileError('Sem permissão media:ingest para recepção controlada de PDF.');
+      setFileError('Sem permissão media:ingest para recepção controlada de ficheiro multimédia / documento.');
       return;
     }
     if (file.size > 10 * 1024 * 1024) {
@@ -260,7 +329,7 @@ export function DocumentWindowBody({
       setMediaNotice(
         record.deduplicated
           ? `Duplicado SHA-256 deduplicado (${record.assetId}). Nenhum blob duplicado foi gravado.`
-          : `PDF recebido (${record.assetId}) · ${record.storageBadge}.`,
+          : `Ficheiro multimédia / documento recebido (${record.assetId}) · ${record.storageBadge}.`,
       );
       openMediaAsset(record);
     } catch (err) {
@@ -269,7 +338,7 @@ export function DocumentWindowBody({
           ? `Recepção recusada (HTTP ${err.status}${err.code ? ` · ${err.code}` : ''}): ${err.message}`
           : err instanceof Error
             ? err.message
-            : 'Falha ao enviar PDF para recepção controlada.';
+            : 'Falha ao enviar ficheiro multimédia / documento para recepção controlada.';
       setFileError(msg);
     } finally {
       setMediaBusy(false);
@@ -392,8 +461,8 @@ export function DocumentWindowBody({
             type="button"
             disabled={mediaBusy}
             onClick={() => pdfInputRef.current?.click()}
-            title="Recepção controlada de PDF (POST /api/media/ingest)"
-            aria-label="Receber PDF controlado"
+            title="Recepção controlada de ficheiro multimédia / documento (POST /api/media/ingest)"
+            aria-label="Receber ficheiro multimédia ou documento controlado"
             className="w-7 h-7 flex items-center justify-center rounded text-zinc-500 hover:text-amber-300 hover:bg-zinc-800/50 transition-colors cursor-pointer disabled:opacity-40"
           >
             <Upload className="w-3.5 h-3.5" strokeWidth={1.6} aria-hidden="true" />
@@ -403,7 +472,7 @@ export function DocumentWindowBody({
         <input
           ref={pdfInputRef}
           type="file"
-          accept="application/pdf,.pdf"
+          accept="application/pdf,.pdf,image/jpeg,.jpg,.jpeg,image/png,.png,image/webp,.webp,image/tiff,.tif,.tiff,audio/wav,.wav,audio/mpeg,.mp3,audio/ogg,.ogg,audio/flac,.flac,audio/mp4,.m4a,video/mp4,.mp4,video/webm,.webm,video/x-matroska,.mkv,video/quicktime,.mov"
           className="hidden"
           onChange={(e) => {
             void handleIngestPdfFile(e.target.files?.[0]);
@@ -706,6 +775,26 @@ export function DocumentWindowBody({
                       {activeMedia.isSynthetic && (
                         <span className="px-1.5 py-0.5 text-[9px] font-mono border border-[#c9a24b]/40 text-[#e0bd6d] bg-[#c9a24b]/10 rounded">
                           FICTÍCIO
+                        </span>
+                      )}
+                      {(activeMedia.ocrStatus === 'NOT_CONFIGURED' ||
+                        ((activeMedia.mediaKind === 'IMAGE' || activeMedia.mediaKind === 'VIDEO') &&
+                          activeMedia.extractionStatus === 'NOT_CONFIGURED')) && (
+                        <span
+                          data-testid="media-ocr-badge"
+                          className="px-1.5 py-0.5 text-[9px] font-mono border border-zinc-500 text-zinc-200 bg-zinc-800/80 rounded"
+                        >
+                          OCR: NOT_CONFIGURED
+                        </span>
+                      )}
+                      {(activeMedia.transcriptionStatus === 'NOT_CONFIGURED' ||
+                        ((activeMedia.mediaKind === 'audio' || activeMedia.mediaKind === 'VIDEO') &&
+                          activeMedia.extractionStatus === 'NOT_CONFIGURED')) && (
+                        <span
+                          data-testid="media-transcription-badge"
+                          className="px-1.5 py-0.5 text-[9px] font-mono border border-zinc-500 text-zinc-200 bg-zinc-800/80 rounded"
+                        >
+                          TRANSCRIÇÃO: NOT_CONFIGURED
                         </span>
                       )}
                       {activeMedia.extractionBadges.map((b) => (
