@@ -28,11 +28,14 @@ from typing import Any
 from .dossiers import EvidenceBucket, ValidationState
 from .dossiers_triage_ports import (
     AUDIT_LOG_FAILED_CODE,
+    CLASSIFICATION_DOWNGRADE_FORBIDDEN_CODE,
+    CLASSIFICATION_POLICY_VIOLATION_CODE,
     DOSSIER_TRIAGE_PAGE_DEFAULT,
     AuditEntry,
     CrossDossierReferenceError,
     DossierArtifactCreateInput,
     DossierArtifactDTO,
+    DossierClassificationForbiddenError,
     DossierCompartmentAssignInput,
     DossierCompartmentDTO,
     DossierCreateInput,
@@ -475,6 +478,81 @@ class SqlAlchemyDossierTriageRepository(DossierRepositoryPort, TriageRepositoryP
         items = tuple(self._to_dossier_dto(r) for r in self._db.scalars(stmt))
         return PageResult(items=items, total=total, limit=page.limit, offset=page.offset)
 
+    def _load_dossier_for_update(self, clean_id: str) -> Any:
+        """Load dossier row using SELECT ... FOR UPDATE on SQLAlchemy sessions."""
+        from .models import Dossier
+
+        scalars_fn = getattr(self._db, "scalars", None)
+        if callable(scalars_fn):
+            try:
+                from sqlalchemy import select
+            except ImportError:
+                select = None  # type: ignore[assignment]
+            if select is not None:
+                stmt = select(Dossier).where(Dossier.dossier_id == clean_id)
+                with_for_update_fn = getattr(stmt, "with_for_update", None)
+                if callable(with_for_update_fn):
+                    stmt = with_for_update_fn()
+                    result = scalars_fn(stmt)
+                    first_fn = getattr(result, "first", None)
+                    if callable(first_fn):
+                        return first_fn()
+        get_fn = self._db.get
+        try:
+            return get_fn(Dossier, clean_id, with_for_update=True)
+        except TypeError:
+            return get_fn(Dossier, clean_id)
+
+    def _record_denied_dossier_update(
+        self,
+        *,
+        dossier_id: str,
+        actor: str,
+        ip_address: str,
+        reason_code: str,
+        current_rank: int | None = None,
+        requested_rank: int | None = None,
+    ) -> None:
+        """Persist mandatory denied audit event (fail-closed -> 503 AUDIT_LOG_FAILED)."""
+        detail_payload: dict[str, Any] = {
+            "dossier_id": dossier_id,
+            "reason_code": reason_code,
+        }
+        if current_rank is not None:
+            detail_payload["current_classification_rank"] = current_rank
+        if requested_rank is not None:
+            detail_payload["requested_classification_rank"] = requested_rank
+        self._commit_with_audit(
+            AuditEntry(
+                event="dossier.update.denied",
+                actor=actor,
+                outcome="DENIED",
+                ip_address=ip_address,
+                detail=_safe_json_detail(detail_payload),
+            )
+        )
+
+    def _deny_dossier_update(
+        self,
+        *,
+        dossier_id: str,
+        actor: str,
+        ip_address: str,
+        reason_code: str,
+        message: str,
+        current_rank: int | None = None,
+        requested_rank: int | None = None,
+    ) -> None:
+        self._record_denied_dossier_update(
+            dossier_id=dossier_id,
+            actor=actor,
+            ip_address=ip_address,
+            reason_code=reason_code,
+            current_rank=current_rank,
+            requested_rank=requested_rank,
+        )
+        raise DossierClassificationForbiddenError(message, code=reason_code)
+
     def update_dossier(
         self,
         dossier_id: str,
@@ -482,13 +560,94 @@ class SqlAlchemyDossierTriageRepository(DossierRepositoryPort, TriageRepositoryP
         *,
         actor: str,
         ip_address: str = "internal",
+        subject_clearance_rank: int | None = None,
+        classification_field_provided: bool = False,
+        archived_at_provided: bool = False,
     ) -> DossierDTO | None:
         from .models import Dossier
 
         clean_id = validate_safe_id(dossier_id, "dossier_id")
-        row = self._db.get(Dossier, clean_id)
+
+        # Validate partial/inconsistent PATCH attempts BEFORE acquiring mutations
+        if (classification_field_provided and data.classification_rank is None) or isinstance(
+            data.classification_rank, bool
+        ):
+            self._deny_dossier_update(
+                dossier_id=clean_id,
+                actor=actor,
+                ip_address=ip_address,
+                reason_code=CLASSIFICATION_POLICY_VIOLATION_CODE,
+                message="Tentativa de contorno via classification_rank nulo ou inválido.",
+            )
+
+        if (archived_at_provided or data.archived_at_utc is not None) and not data.set_archived:
+            self._deny_dossier_update(
+                dossier_id=clean_id,
+                actor=actor,
+                ip_address=ip_address,
+                reason_code=CLASSIFICATION_POLICY_VIOLATION_CODE,
+                message="PATCH inconsistente: archived_at_utc exige set_archived=true.",
+            )
+
+        ceiling: int | None = None
+        if subject_clearance_rank is not None:
+            if isinstance(subject_clearance_rank, bool) or not isinstance(subject_clearance_rank, int):
+                self._deny_dossier_update(
+                    dossier_id=clean_id,
+                    actor=actor,
+                    ip_address=ip_address,
+                    reason_code=CLASSIFICATION_POLICY_VIOLATION_CODE,
+                    message="Credenciação do sujeito inválida.",
+                )
+            ceiling = subject_clearance_rank
+            if ceiling < 0 or ceiling > 4:
+                self._deny_dossier_update(
+                    dossier_id=clean_id,
+                    actor=actor,
+                    ip_address=ip_address,
+                    reason_code=CLASSIFICATION_POLICY_VIOLATION_CODE,
+                    message="Credenciação do sujeito fora do intervalo permitido.",
+                )
+
+        # Acquire row-level lock (SELECT ... FOR UPDATE) before reading persisted rank
+        row = self._load_dossier_for_update(clean_id)
         if row is None:
             return None
+
+        current_rank = int(row.classification_rank)
+        if ceiling is not None and current_rank > ceiling:
+            self._deny_dossier_update(
+                dossier_id=clean_id,
+                actor=actor,
+                ip_address=ip_address,
+                reason_code=CLASSIFICATION_POLICY_VIOLATION_CODE,
+                message="Credenciação insuficiente para alterar o dossier solicitado.",
+                current_rank=current_rank,
+            )
+
+        requested_rank: int | None = None
+        if data.classification_rank is not None:
+            requested_rank = validate_classification_rank(data.classification_rank)
+            if requested_rank < current_rank:
+                self._deny_dossier_update(
+                    dossier_id=clean_id,
+                    actor=actor,
+                    ip_address=ip_address,
+                    reason_code=CLASSIFICATION_DOWNGRADE_FORBIDDEN_CODE,
+                    message="Rebaixamento de classificação proibido.",
+                    current_rank=current_rank,
+                    requested_rank=requested_rank,
+                )
+            if ceiling is not None and requested_rank > ceiling:
+                self._deny_dossier_update(
+                    dossier_id=clean_id,
+                    actor=actor,
+                    ip_address=ip_address,
+                    reason_code=CLASSIFICATION_POLICY_VIOLATION_CODE,
+                    message="Credenciação insuficiente para elevar classificação do dossier.",
+                    current_rank=current_rank,
+                    requested_rank=requested_rank,
+                )
 
         now = self._now_utc()
         created_at = _ensure_utc(row.created_at_utc)
@@ -496,21 +655,60 @@ class SqlAlchemyDossierTriageRepository(DossierRepositoryPort, TriageRepositoryP
         if now < created_at:
             raise DossierTriageValidationError("updated_at_utc não pode anteceder created_at_utc.")
 
-        if data.title is not None:
-            row.title = validate_non_blank_text(data.title, "title", max_len=280)
-        if data.classification_rank is not None:
-            row.classification_rank = validate_classification_rank(data.classification_rank)
-        if data.validation_state is not None:
-            row.validation_state = validate_validation_state(data.validation_state).value
+        # Validate all staged field values before mutating ORM attributes
+        new_title = (
+            validate_non_blank_text(data.title, "title", max_len=280)
+            if data.title is not None
+            else None
+        )
+        new_state = (
+            validate_validation_state(data.validation_state).value
+            if data.validation_state is not None
+            else None
+        )
+        new_archived_dt: datetime | None = None
         if data.set_archived:
-            archived_dt = (
+            new_archived_dt = (
                 validate_utc_datetime(data.archived_at_utc, "archived_at_utc", allow_none=True)
                 if data.archived_at_utc is not None
                 else now
             )
-            if archived_dt is not None and archived_dt < created_at:
+            if new_archived_dt is not None and new_archived_dt < created_at:
                 raise DossierTriageValidationError("archived_at_utc não pode anteceder created_at_utc.")
-            row.archived_at_utc = archived_dt
+
+        # Atomic compare-and-swap guard BEFORE mutating ORM attributes (avoids autoflush self-conflict)
+        if requested_rank is not None and requested_rank != current_rank and callable(
+            getattr(self._db, "execute", None)
+        ):
+            try:
+                from sqlalchemy import update as sa_update
+            except ImportError:
+                sa_update = None  # type: ignore[assignment]
+            if sa_update is not None:
+                cas_stmt = (
+                    sa_update(Dossier)
+                    .where(
+                        Dossier.dossier_id == clean_id,
+                        Dossier.classification_rank == current_rank,
+                    )
+                    .values(classification_rank=requested_rank, updated_at_utc=now)
+                )
+                cas_res = self._db.execute(cas_stmt)
+                rowcount = getattr(cas_res, "rowcount", None)
+                if rowcount is not None and rowcount != 1:
+                    self._safe_rollback()
+                    raise DossierTriageConflictError(
+                        "Conflito concorrente ao actualizar classificação do dossier."
+                    )
+
+        if new_title is not None:
+            row.title = new_title
+        if requested_rank is not None:
+            row.classification_rank = requested_rank
+        if new_state is not None:
+            row.validation_state = new_state
+        if data.set_archived:
+            row.archived_at_utc = new_archived_dt
         row.updated_at_utc = now
 
         self._flush_data()
@@ -525,6 +723,7 @@ class SqlAlchemyDossierTriageRepository(DossierRepositoryPort, TriageRepositoryP
                 detail=_safe_json_detail(
                     {
                         "dossier_id": clean_id,
+                        "previous_classification_rank": current_rank,
                         "classification_rank": dto.classification_rank,
                         "validation_state": dto.validation_state.value,
                         "archived": dto.archived_at_utc is not None,

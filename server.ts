@@ -109,6 +109,10 @@ export function createApp(
       const appOrigin = new URL(process.env.APP_URL.trim().replace(/\/+$/, ''));
       if (appOrigin.protocol === 'http:' || appOrigin.protocol === 'https:') {
         allowedOrigins.add(appOrigin.origin);
+        if (/^ais-dev-[a-z0-9.-]+\.run\.app$/i.test(appOrigin.hostname)) {
+          const pairedHost = appOrigin.hostname.replace(/^ais-dev-/i, 'ais-pre-');
+          allowedOrigins.add(`${appOrigin.protocol}//${pairedHost}`);
+        }
       }
     } catch {
       // ignore malformed APP_URL
@@ -132,6 +136,7 @@ export function createApp(
 
     if (req.method === 'OPTIONS') {
       if (origin && !canonicalOrigin) {
+        res.setHeader('Vary', 'Origin');
         res.status(403).json({ error: 'Origem não autorizada.' });
         return;
       }
@@ -145,6 +150,9 @@ export function createApp(
   app.use('/api', (req, res, next) => {
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
       if (!isRequestCsrfSafe(req, allowedOrigins)) {
+        if (req.get('origin')) {
+          res.setHeader('Vary', 'Origin');
+        }
         res.status(403).json({ error: 'Origem ou cabeçalho de segurança inválido.' });
         return;
       }

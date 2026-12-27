@@ -36,6 +36,8 @@ DOSSIER_TRIAGE_PAGE_DEFAULT: Final[int] = PAGINATION_DEFAULT_LIMIT  # 25
 DOSSIER_TRIAGE_PAGE_MAX: Final[int] = PAGINATION_MAX_LIMIT  # 100
 DISCARDED_RETENTION_POLICY_REASON: Final[str] = "DISCARDED_RETENTION_POLICY"
 AUDIT_LOG_FAILED_CODE: Final[str] = "AUDIT_LOG_FAILED"
+CLASSIFICATION_DOWNGRADE_FORBIDDEN_CODE: Final[str] = "CLASSIFICATION_DOWNGRADE_FORBIDDEN"
+CLASSIFICATION_POLICY_VIOLATION_CODE: Final[str] = "CLASSIFICATION_POLICY_VIOLATION"
 DISCARDED_REQUIRED_KEYS: Final[frozenset[str]] = frozenset(
     {"redacted", "reason", "redacted_at_utc", "original_sha256"}
 )
@@ -125,6 +127,13 @@ class CrossDossierReferenceError(DossierTriageConflictError):
 
     default_status_code = 409
     default_code = "CROSS_DOSSIER_REFERENCE"
+
+
+class DossierClassificationForbiddenError(DossierTriageDomainError, PermissionError):
+    """Raised when a dossier update violates anti-downgrade or clearance ceiling rules (HTTP 403)."""
+
+    default_status_code = 403
+    default_code = CLASSIFICATION_DOWNGRADE_FORBIDDEN_CODE
 
 
 class DossierTriageAuditError(DossierTriageDomainError, RuntimeError):
@@ -825,6 +834,9 @@ class DossierRepositoryPort(Protocol):
         *,
         actor: str,
         ip_address: str = "internal",
+        subject_clearance_rank: int | None = None,
+        classification_field_provided: bool = False,
+        archived_at_provided: bool = False,
     ) -> DossierDTO | None: ...
 
     def attach_artifact(

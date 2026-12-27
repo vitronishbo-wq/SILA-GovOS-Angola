@@ -344,7 +344,8 @@ def _is_origin_allowed(origin: str, host: str | None) -> bool:
     canonical = f"{scheme}://{netloc}"
     if allowed_origin_set:
         return canonical in allowed_origin_set
-    return bool(host) and netloc == host.strip().lower()
+    first_host = host.split(",", 1)[0].strip().lower() if host else ""
+    return bool(first_host) and netloc == first_host
 
 
 @app.middleware("http")
@@ -354,7 +355,11 @@ async def csrf_protection_middleware(request: Request, call_next):
         host = request.headers.get("x-forwarded-host") or request.headers.get("host")
         if origin:
             if not _is_origin_allowed(origin, host):
-                return JSONResponse(status_code=403, content={"error": "Origem ou cabeçalho de segurança inválido."})
+                return JSONResponse(
+                    status_code=403,
+                    content={"error": "Origem ou cabeçalho de segurança inválido."},
+                    headers={"Vary": "Origin"},
+                )
         elif request.headers.get("x-requested-with") != "SINSE-Client":
             return JSONResponse(status_code=403, content={"error": "Origem ou cabeçalho de segurança inválido."})
     return await call_next(request)
@@ -2043,11 +2048,6 @@ def update_dossier(
         )
     subject = _build_trusted_subject(sess, user, db=db)
     ceiling_rank = int(subject.clearance_rank)
-    if payload.classification_rank is not None and payload.classification_rank > ceiling_rank:
-        raise HTTPException(
-            status_code=403,
-            detail="Credenciação insuficiente para elevar classificação do dossier.",
-        )
     state: ValidationState | None = None
     if payload.validation_state is not None:
         try:
@@ -2055,14 +2055,6 @@ def update_dossier(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="validation_state inválido.") from exc
     repo = _get_dossiers_triage_repo(db, domain="dossier")
-    existing = repo.get_dossier(dossier_id)
-    if existing is None:
-        raise HTTPException(status_code=404, detail="Dossier não encontrado.")
-    if existing.classification_rank > ceiling_rank:
-        raise HTTPException(
-            status_code=403,
-            detail="Credenciação insuficiente para alterar o dossier solicitado.",
-        )
     updated = repo.update_dossier(
         dossier_id,
         DossierUpdateInput(
@@ -2074,6 +2066,9 @@ def update_dossier(
         ),
         actor=user.identifier,
         ip_address=_client_ip(request),
+        subject_clearance_rank=ceiling_rank,
+        classification_field_provided="classification_rank" in payload.model_fields_set,
+        archived_at_provided="archived_at_utc" in payload.model_fields_set,
     )
     if updated is None:
         raise HTTPException(status_code=404, detail="Dossier não encontrado.")

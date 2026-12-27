@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, KeyRound, ShieldAlert, X } from 'lucide-react';
+import { ArrowLeft, Eye, EyeOff, KeyRound, ShieldAlert, X } from 'lucide-react';
 import { apiClient, ApiError } from '../api/client';
 import { useAccessControl } from './AccessControl';
 
@@ -23,6 +23,7 @@ export function AuthOverlay({ open, onClose, onAuthenticated }: AuthOverlayProps
   const [bootstrapToken, setBootstrapToken] = useState('');
   const [bootstrapMode, setBootstrapMode] = useState(initialBootstrap);
   const [openAdminConsole, setOpenAdminConsole] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -38,6 +39,7 @@ export function AuthOverlay({ open, onClose, onAuthenticated }: AuthOverlayProps
       setConfirmPassword('');
       setBootstrapToken('');
       setOpenAdminConsole(false);
+      setShowPassword(false);
       setError(null);
       setBootstrapMode(initialBootstrap);
       void refreshSession();
@@ -259,6 +261,7 @@ export function AuthOverlay({ open, onClose, onAuthenticated }: AuthOverlayProps
                   setError(null);
                   setPassword('');
                   setConfirmPassword('');
+                  setShowPassword(false);
                 }}
                 aria-label="Voltar ao identificador"
                 className="w-5 h-5 flex items-center justify-center rounded text-zinc-500 hover:text-zinc-100 hover:bg-zinc-800/80 transition-colors cursor-pointer"
@@ -297,15 +300,30 @@ export function AuthOverlay({ open, onClose, onAuthenticated }: AuthOverlayProps
               <label htmlFor="sinse-password" className="block text-[11px] text-zinc-400">
                 {bootstrapMode ? 'Nova credencial (mín. 10 caracteres)' : 'Credencial'}
               </label>
-              <input
-                ref={pwInputRef}
-                id="sinse-password"
-                type="password"
-                autoComplete={bootstrapMode ? 'new-password' : 'current-password'}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full h-9 px-3 bg-[#0e0f12] border border-[#2c3038] focus:border-[#c9a24b]/70 focus:outline-none rounded text-xs font-mono text-zinc-100"
-              />
+              <div className="relative">
+                <input
+                  ref={pwInputRef}
+                  id="sinse-password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete={bootstrapMode ? 'new-password' : 'current-password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full h-9 pl-3 pr-9 bg-[#0e0f12] border border-[#2c3038] focus:border-[#c9a24b]/70 focus:outline-none rounded text-xs font-mono text-zinc-100"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Ocultar credencial' : 'Mostrar credencial'}
+                  title={showPassword ? 'Ocultar credencial' : 'Mostrar credencial'}
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 w-6 h-6 flex items-center justify-center rounded text-zinc-500 hover:text-zinc-200 transition-colors cursor-pointer"
+                >
+                  {showPassword ? (
+                    <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                  ) : (
+                    <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
             </div>
 
             {bootstrapMode && (
