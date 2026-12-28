@@ -1,0 +1,271 @@
+diff --git a/backend/app/dossiers_storage_gating.py b/backend/app/dossiers_storage_gating.py
+--- a/backend/app/dossiers_storage_gating.py
++++ b/backend/app/dossiers_storage_gating.py
+@@ -6,8 +6,9 @@
+   ``DossiersStorageActivationError``.
+ - ``"true"`` requires verified preconditions before serving traffic:
+   1. Non-None SQLAlchemy ``session_factory``.
+-  2. Single Alembic revision equal to ``'0006_dossiers_triage'`` or its
+-     validated descendant ``'0007_media_assets_persistence'``.
++  2. Single Alembic revision equal to ``'0006_dossiers_triage'`` or a
++     validated descendant (``'0007_media_assets_persistence'``,
++     ``'0008_role_permission_bootstrap'``).
+   3. All 8 tables created by ``0006_dossiers_triage`` present in ``public``.
+   4. ``public.audit_events`` present with ``INSERT`` privilege for ``current_user``.
+ """
+@@ -25,6 +26,7 @@
+     {
+         REQUIRED_DOSSIERS_ALEMBIC_REVISION,
+         "0007_media_assets_persistence",
++        "0008_role_permission_bootstrap",
+     }
+ )
+ REQUIRED_DOSSIERS_TABLES: Final[tuple[str, ...]] = (
+diff --git a/backend/app/clearance_provider.py b/backend/app/clearance_provider.py
+--- a/backend/app/clearance_provider.py
++++ b/backend/app/clearance_provider.py
+@@ -680,6 +680,7 @@
+         "0005_audit_events_append_only",
+         "0006_dossiers_triage",
+         "0007_media_assets_persistence",
++        "0008_role_permission_bootstrap",
+     }
+ )
+ ENV_CLEARANCE_PROVIDER_ENABLED: str = "CLEARANCE_PROVIDER_ENABLED"
+diff --git a/backend/tests/test_dossiers_triage_phase5_4.py b/backend/tests/test_dossiers_triage_phase5_4.py
+--- a/backend/tests/test_dossiers_triage_phase5_4.py
++++ b/backend/tests/test_dossiers_triage_phase5_4.py
+@@ -176,7 +176,13 @@
+     def test_0007_media_descendant_allowed_only_with_all_dossiers_preconditions(self) -> None:
+         self.assertEqual(
+             SUPPORTED_DOSSIERS_ALEMBIC_REVISIONS,
+-            frozenset({"0006_dossiers_triage", "0007_media_assets_persistence"}),
++            frozenset(
++                {
++                    "0006_dossiers_triage",
++                    "0007_media_assets_persistence",
++                    "0008_role_permission_bootstrap",
++                }
++            ),
+         )
+ 
+         # 0007 with all 8 dossiers tables + audit_events INSERT -> allowed
+@@ -207,6 +213,35 @@
+         with self.assertRaises(DossiersStorageActivationError):
+             verify_dossiers_storage_preconditions(session_factory=lambda: s_0007_no_priv)
+         self.assertTrue(s_0007_no_priv.closed)
++
++        # 0008 with all 8 dossiers tables + audit_events INSERT -> allowed
++        s_0008_ok = _FakePreconditionSession(revisions=["0008_role_permission_bootstrap"])
++        self.assertTrue(
++            resolve_dossiers_storage_enabled(
++                raw_flag="true",
++                use_env=False,
++                session_factory=lambda: s_0008_ok,
++            )
++        )
++        self.assertTrue(s_0008_ok.closed)
++
++        # 0008 missing a dossiers table -> still blocked
++        s_0008_missing_tbl = _FakePreconditionSession(
++            revisions=["0008_role_permission_bootstrap"],
++            existing_tables=set(REQUIRED_DOSSIERS_TABLES) - {"dossiers"},
++        )
++        with self.assertRaises(DossiersStorageActivationError):
++            verify_dossiers_storage_preconditions(session_factory=lambda: s_0008_missing_tbl)
++        self.assertTrue(s_0008_missing_tbl.closed)
++
++        # 0008 missing audit_events INSERT -> still blocked
++        s_0008_no_priv = _FakePreconditionSession(
++            revisions=["0008_role_permission_bootstrap"],
++            audit_can_insert=False,
++        )
++        with self.assertRaises(DossiersStorageActivationError):
++            verify_dossiers_storage_preconditions(session_factory=lambda: s_0008_no_priv)
++        self.assertTrue(s_0008_no_priv.closed)
+ 
+         # Empty, older, unknown, or multiple Alembic heads -> strictly blocked
+         for bad_revs in (
+diff --git a/backend/tests/test_clearance_provider_gating.py b/backend/tests/test_clearance_provider_gating.py
+--- a/backend/tests/test_clearance_provider_gating.py
++++ b/backend/tests/test_clearance_provider_gating.py
+@@ -210,6 +210,7 @@
+                 "0005_audit_events_append_only",
+                 "0006_dossiers_triage",
+                 "0007_media_assets_persistence",
++                "0008_role_permission_bootstrap",
+             ):
+                 with self.subTest(rev=rev):
+                     sess = _FakePreconditionSession(alembic_revs=[rev])
+diff --git a/backend/tests/test_alembic_chain_candidate.py b/backend/tests/test_alembic_chain_candidate.py
+--- a/backend/tests/test_alembic_chain_candidate.py
++++ b/backend/tests/test_alembic_chain_candidate.py
+@@ -30,9 +30,9 @@
+ 
+ 
+ class AlembicChainAndCandidateTest(unittest.TestCase):
+-    def test_active_alembic_head_is_strictly_0007(self) -> None:
++    def test_active_alembic_head_is_strictly_0008(self) -> None:
+         files = sorted(p for p in VERSIONS_DIR.glob("*.py") if not p.name.startswith("__"))
+-        self.assertEqual(len(files), 7, f"Unexpected active Alembic revisions: {[f.name for f in files]}")
++        self.assertEqual(len(files), 8, f"Unexpected active Alembic revisions: {[f.name for f in files]}")
+ 
+         revisions: dict[str, str | None] = {}
+         for py_file in files:
+@@ -43,7 +43,8 @@
+ 
+         parents = {down for down in revisions.values() if down is not None}
+         heads = sorted(set(revisions.keys()) - parents)
+-        self.assertEqual(heads, ["0007_media_assets_persistence"])
++        self.assertEqual(heads, ["0008_role_permission_bootstrap"])
++        self.assertEqual(revisions["0008_role_permission_bootstrap"], "0007_media_assets_persistence")
+         self.assertEqual(revisions["0007_media_assets_persistence"], "0006_dossiers_triage")
+         self.assertEqual(revisions["0006_dossiers_triage"], "0005_audit_events_append_only")
+         self.assertEqual(revisions["0005_audit_events_append_only"], "0004_abac_clearance")
+@@ -82,18 +83,21 @@
+         self.assertIn("chk_audit_events_outcome", models_src)
+         self.assertIn("outcome IN ('ALLOWED', 'DENIED', 'INFO')", models_src)
+ 
+-    def test_promoted_linear_chain_0001_to_0007_single_head(self) -> None:
++    def test_promoted_linear_chain_0001_to_0008_single_head(self) -> None:
+         candidate_dir = ROOT / "backend" / "alembic" / "versions_candidate"
+         promoted_audit = VERSIONS_DIR / "0005_audit_events_append_only.py"
+         promoted_dossiers = VERSIONS_DIR / "0006_dossiers_triage.py"
+         promoted_media = VERSIONS_DIR / "0007_media_assets_persistence.py"
++        promoted_rbac = VERSIONS_DIR / "0008_role_permission_bootstrap.py"
+         self.assertTrue(promoted_audit.is_file())
+         self.assertTrue(promoted_dossiers.is_file())
+         self.assertTrue(promoted_media.is_file())
++        self.assertTrue(promoted_rbac.is_file())
+         self.assertFalse((candidate_dir / "0005_audit_events_append_only.py").exists())
+         self.assertFalse((candidate_dir / "0005_dossiers_triage.py").exists())
+         self.assertFalse((candidate_dir / "0006_dossiers_triage.py").exists())
+         self.assertFalse((candidate_dir / "0007_media_assets_persistence.py").exists())
++        self.assertFalse((candidate_dir / "0008_role_permission_bootstrap.py").exists())
+         self.assertEqual(
+             [p for p in candidate_dir.glob("*.py") if not p.name.startswith("__")],
+             [],
+@@ -106,7 +110,7 @@
+         self.assertIn("Revises: 0006_dossiers_triage", media_src)
+ 
+         all_files = sorted(p for p in VERSIONS_DIR.glob("*.py") if not p.name.startswith("__"))
+-        self.assertEqual(len(all_files), 7, f"Unexpected active Alembic files: {[f.name for f in all_files]}")
++        self.assertEqual(len(all_files), 8, f"Unexpected active Alembic files: {[f.name for f in all_files]}")
+ 
+         revisions: dict[str, str | None] = {}
+         for py_file in all_files:
+@@ -125,7 +129,7 @@
+ 
+         parents = {down for down in revisions.values() if down is not None}
+         heads = sorted(set(revisions.keys()) - parents)
+-        self.assertEqual(heads, ["0007_media_assets_persistence"])
++        self.assertEqual(heads, ["0008_role_permission_bootstrap"])
+ 
+         # Walk from single head back to root and verify zero cycles and exact linear order
+         walked: list[str] = []
+@@ -148,6 +152,7 @@
+                 "0005_audit_events_append_only",
+                 "0006_dossiers_triage",
+                 "0007_media_assets_persistence",
++                "0008_role_permission_bootstrap",
+             ],
+         )
+ 
+diff --git a/scripts/verify_append_only_role_pg16.sh b/scripts/verify_append_only_role_pg16.sh
+--- a/scripts/verify_append_only_role_pg16.sh
++++ b/scripts/verify_append_only_role_pg16.sh
+@@ -619,8 +619,8 @@
+ EOF
+ 
+ HEADS_OUT="$(env "${ALEMBIC_ENV_ARGS[@]}" alembic -c "${PROMOTED_INI}" heads | awk 'NF {print $1}')"
+-if [[ "${HEADS_OUT}" != "0006_dossiers_triage" && "${HEADS_OUT}" != "0007_media_assets_persistence" ]]; then
+-  echo "FAIL: Grafo Alembic activo não possui head único esperado ('0006_dossiers_triage' ou '0007_media_assets_persistence') (obtido: '${HEADS_OUT}')" >&2
++if [[ "${HEADS_OUT}" != "0006_dossiers_triage" && "${HEADS_OUT}" != "0007_media_assets_persistence" && "${HEADS_OUT}" != "0008_role_permission_bootstrap" ]]; then
++  echo "FAIL: Grafo Alembic activo não possui head único esperado ('0006_dossiers_triage', '0007_media_assets_persistence' ou '0008_role_permission_bootstrap') (obtido: '${HEADS_OUT}')" >&2
+   exit 1
+ fi
+ echo "PASS: Grafo Alembic activo linear com head único = ${HEADS_OUT}"
+diff --git a/scripts/verify_migrations_0005_dryrun.sh b/scripts/verify_migrations_0005_dryrun.sh
+--- a/scripts/verify_migrations_0005_dryrun.sh
++++ b/scripts/verify_migrations_0005_dryrun.sh
+@@ -342,10 +342,10 @@
+ datefmt = %H:%M:%S
+ EOF
+ 
+-# Validar head único linear (0006_dossiers_triage ou descendente aprovado 0007_media_assets_persistence)
++# Validar head único linear (0006_dossiers_triage ou descendente aprovado 0007/0008)
+ HEADS_OUT="$(DATABASE_URL="${DRYRUN_SA}" alembic -c "${PROMOTED_INI}" heads | awk 'NF {print $1}')"
+-if [[ "${HEADS_OUT}" != "0006_dossiers_triage" && "${HEADS_OUT}" != "0007_media_assets_persistence" ]]; then
+-  echo "FAIL: Grafo Alembic activo não possui head único esperado ('0006_dossiers_triage' ou '0007_media_assets_persistence') (obtido: '${HEADS_OUT}')" >&2
++if [[ "${HEADS_OUT}" != "0006_dossiers_triage" && "${HEADS_OUT}" != "0007_media_assets_persistence" && "${HEADS_OUT}" != "0008_role_permission_bootstrap" ]]; then
++  echo "FAIL: Grafo Alembic activo não possui head único esperado ('0006_dossiers_triage', '0007_media_assets_persistence' ou '0008_role_permission_bootstrap') (obtido: '${HEADS_OUT}')" >&2
+   exit 1
+ fi
+ echo "PASS: Grafo Alembic activo linear com head único = ${HEADS_OUT}"
+diff --git a/scripts/verify_dossiers_triage_pg16.sh b/scripts/verify_dossiers_triage_pg16.sh
+--- a/scripts/verify_dossiers_triage_pg16.sh
++++ b/scripts/verify_dossiers_triage_pg16.sh
+@@ -301,8 +301,8 @@
+ EOF
+ 
+ HEADS_OUT="$(DATABASE_URL="${TEST_SA}" alembic -c "${PROMOTED_INI}" heads | awk 'NF {print $1}')"
+-if [[ "${HEADS_OUT}" != "0006_dossiers_triage" && "${HEADS_OUT}" != "0007_media_assets_persistence" ]]; then
+-  echo "FAIL: Grafo Alembic activo não possui head único esperado ('0006_dossiers_triage' ou '0007_media_assets_persistence') (obtido: '${HEADS_OUT}')" >&2
++if [[ "${HEADS_OUT}" != "0006_dossiers_triage" && "${HEADS_OUT}" != "0007_media_assets_persistence" && "${HEADS_OUT}" != "0008_role_permission_bootstrap" ]]; then
++  echo "FAIL: Grafo Alembic activo não possui head único esperado ('0006_dossiers_triage', '0007_media_assets_persistence' ou '0008_role_permission_bootstrap') (obtido: '${HEADS_OUT}')" >&2
+   exit 1
+ fi
+ echo "PASS: Grafo Alembic activo linear com head único = ${HEADS_OUT}"
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -433,8 +433,8 @@
+             echo "FAIL: current_schema() inesperado: '${CUR_SCHEMA}'." >&2
+             exit 1
+           fi
+-          if [ "${ALEMBIC_REV}" != "0006_dossiers_triage" ] && [ "${ALEMBIC_REV}" != "0007_media_assets_persistence" ]; then
+-            echo "FAIL: alembic_version inesperado: '${ALEMBIC_REV}' (esperado 0006_dossiers_triage ou 0007_media_assets_persistence)." >&2
++          if [ "${ALEMBIC_REV}" != "0006_dossiers_triage" ] && [ "${ALEMBIC_REV}" != "0007_media_assets_persistence" ] && [ "${ALEMBIC_REV}" != "0008_role_permission_bootstrap" ]; then
++            echo "FAIL: alembic_version inesperado: '${ALEMBIC_REV}' (esperado 0006_dossiers_triage, 0007_media_assets_persistence ou 0008_role_permission_bootstrap)." >&2
+             exit 1
+           fi
+ 
+@@ -1271,7 +1271,7 @@
+             SELECT count(*) INTO v_chk FROM pg_constraint WHERE conname='chk_audit_events_outcome' AND conrelid='public.audit_events'::regclass;
+             SELECT count(*) INTO v_trg_audit FROM pg_trigger WHERE tgname='trg_audit_events_append_only' AND tgrelid='public.audit_events'::regclass AND NOT tgisinternal AND tgenabled='O';
+             SELECT count(*) INTO v_trg_meta FROM pg_trigger WHERE tgname='trg_metadata_versions_append_only' AND tgrelid='public.metadata_versions'::regclass AND NOT tgisinternal AND tgenabled='O';
+-            IF v_rev NOT IN ('0006_dossiers_triage', '0007_media_assets_persistence') OR v_tbl <> 8 OR v_idx <> 10 OR v_fk <> 17 OR v_chk <> 1 OR v_trg_audit <> 1 OR v_trg_meta <> 1 THEN
++            IF v_rev NOT IN ('0006_dossiers_triage', '0007_media_assets_persistence', '0008_role_permission_bootstrap') OR v_tbl <> 8 OR v_idx <> 10 OR v_fk <> 17 OR v_chk <> 1 OR v_trg_audit <> 1 OR v_trg_meta <> 1 THEN
+               RAISE EXCEPTION 'FAIL: Invariantes pós-restore divergentes.';
+             END IF;
+           END $$;
+@@ -1410,14 +1410,14 @@
+           print(f"PASS: Precondições de DATABASE_URL validadas (db={db}, scheme={parsed.scheme}).")
+           PY
+ 
+-      - name: Pre-flight linear chain 0004..0007 and apply Alembic upgrade
++      - name: Pre-flight linear chain 0004..0008 and apply Alembic upgrade
+         env:
+           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+         run: |
+           set +x
+           set -euo pipefail
+           cd backend
+-          TARGET_REV="0007_media_assets_persistence"
++          TARGET_REV="0008_role_permission_bootstrap"
+           HEADS_OUT="$(alembic heads | awk 'NF {print $1}')"
+           if [ "${HEADS_OUT}" != "${TARGET_REV}" ]; then
+             echo "FAIL: Grafo Alembic não possui head único '${TARGET_REV}' (obtido: '${HEADS_OUT}')." >&2
+@@ -1426,10 +1426,10 @@
+           CURRENT_OUT="$(alembic current | awk 'NF {print $1}')"
+           echo "ALEMBIC_CURRENT_BEFORE=${CURRENT_OUT:-<empty>}"
+           case "${CURRENT_OUT}" in
+-            ""|0001_initial_foundation|0002_metadata_crosslink_jobs|0003_metadata_ver_append_only|0004_abac_clearance|0005_audit_events_append_only|0006_dossiers_triage|0007_media_assets_persistence)
++            ""|0001_initial_foundation|0002_metadata_crosslink_jobs|0003_metadata_ver_append_only|0004_abac_clearance|0005_audit_events_append_only|0006_dossiers_triage|0007_media_assets_persistence|0008_role_permission_bootstrap)
+               ;;
+             *)
+-              echo "FAIL: Revisão actual '${CURRENT_OUT}' fora da cadeia linear conhecida 0001..0007." >&2
++              echo "FAIL: Revisão actual '${CURRENT_OUT}' fora da cadeia linear conhecida 0001..0008." >&2
+               exit 1
+               ;;
+           esac
