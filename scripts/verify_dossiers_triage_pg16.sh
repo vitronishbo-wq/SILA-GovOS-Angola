@@ -301,8 +301,8 @@ datefmt = %H:%M:%S
 EOF
 
 HEADS_OUT="$(DATABASE_URL="${TEST_SA}" alembic -c "${PROMOTED_INI}" heads | awk 'NF {print $1}')"
-if [[ "${HEADS_OUT}" != "0006_dossiers_triage" ]]; then
-  echo "FAIL: Grafo Alembic activo não possui head único '0006_dossiers_triage' (obtido: '${HEADS_OUT}')" >&2
+if [[ "${HEADS_OUT}" != "0006_dossiers_triage" && "${HEADS_OUT}" != "0007_media_assets_persistence" ]]; then
+  echo "FAIL: Grafo Alembic activo não possui head único esperado ('0006_dossiers_triage' ou '0007_media_assets_persistence') (obtido: '${HEADS_OUT}')" >&2
   exit 1
 fi
 echo "PASS: Grafo Alembic activo linear com head único = ${HEADS_OUT}"
