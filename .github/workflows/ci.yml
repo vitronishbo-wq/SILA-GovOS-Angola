@@ -639,13 +639,13 @@ jobs:
                   pgpass,
                   uri,
                   (
-                      f"SELECT has_table_privilege('{expected_app_role}','public.audit_events','SELECT')"
-                      f"||','||has_table_privilege('{expected_app_role}','public.audit_events','INSERT')"
-                      f"||','||has_table_privilege('{expected_app_role}','public.audit_events','UPDATE')"
-                      f"||','||has_table_privilege('{expected_app_role}','public.audit_events','DELETE')"
-                      f"||','||has_table_privilege('{expected_app_role}','public.audit_events','TRUNCATE')"
-                      f"||','||has_table_privilege('{expected_app_role}','public.audit_events','REFERENCES')"
-                      f"||','||has_table_privilege('{expected_app_role}','public.audit_events','TRIGGER');"
+                      f"SELECT (CASE WHEN has_table_privilege('{expected_app_role}','public.audit_events','SELECT') THEN 't' ELSE 'f' END)"
+                      f"||','||(CASE WHEN has_table_privilege('{expected_app_role}','public.audit_events','INSERT') THEN 't' ELSE 'f' END)"
+                      f"||','||(CASE WHEN has_table_privilege('{expected_app_role}','public.audit_events','UPDATE') THEN 't' ELSE 'f' END)"
+                      f"||','||(CASE WHEN has_table_privilege('{expected_app_role}','public.audit_events','DELETE') THEN 't' ELSE 'f' END)"
+                      f"||','||(CASE WHEN has_table_privilege('{expected_app_role}','public.audit_events','TRUNCATE') THEN 't' ELSE 'f' END)"
+                      f"||','||(CASE WHEN has_table_privilege('{expected_app_role}','public.audit_events','REFERENCES') THEN 't' ELSE 'f' END)"
+                      f"||','||(CASE WHEN has_table_privilege('{expected_app_role}','public.audit_events','TRIGGER') THEN 't' ELSE 'f' END);"
                   ),
               )
               rc2, acl, _ = psql_exec(
@@ -937,147 +937,154 @@ jobs:
               except Exception as exc:
                   results["TEST 3"] = ("FAIL", f"{exc.__class__.__name__}")
 
-              # TEST 4 — Graph & Temporal (repo-level writes + anti-loop/isolation negative checks + HTTP readback)
+              # TEST 4 — Graph & Temporal (real HTTP write routes + HTTP/repo anti-loop/inference/spoof/isolation checks + GET readback)
               try:
                   anti_loop_ok = False
                   inferred_blocked = False
+                  http_spoof_blocked = False
                   synth_mix_blocked = False
-                  with SessionLocal() as db:
-                      repo = SqlAlchemyDossierTriageRepository(db)
-                      repo.attach_artifact(
-                          DossierArtifactCreateInput(
-                              artifact_id=syn_art_id,
-                              dossier_id=syn_dossier_id,
-                              source="ci_synthetic",
-                              artifact_type="note",
-                              bucket=EvidenceBucket.METADATA,
-                              classification_rank=1,
-                              validation_state=ValidationState.UNVERIFIED,
-                              correlation_id=syn_corr_id,
-                              summary="CI synthetic artifact",
-                              is_synthetic=True,
-                              source_triage_item_id=syn_triage_promote,
-                          ),
-                          actor=analyst_ident,
-                          ip_address="127.0.0.1",
-                      )
-                      repo.create_node(
-                          DossierNodeCreateInput(
-                              node_id=syn_node_a,
-                              dossier_id=syn_dossier_id,
-                              label="Synthetic Node A",
-                              node_type="entity",
-                              source="ci_synthetic",
-                              classification_rank=1,
-                              validation_state=ValidationState.UNVERIFIED,
-                              correlation_id=syn_corr_id,
-                              is_synthetic=True,
-                          ),
-                          actor=analyst_ident,
-                          ip_address="127.0.0.1",
-                      )
-                      repo.create_node(
-                          DossierNodeCreateInput(
-                              node_id=syn_node_b,
-                              dossier_id=syn_dossier_id,
-                              label="Synthetic Node B",
-                              node_type="entity",
-                              source="ci_synthetic",
-                              classification_rank=1,
-                              validation_state=ValidationState.UNVERIFIED,
-                              correlation_id=syn_corr_id,
-                              is_synthetic=True,
-                          ),
-                          actor=analyst_ident,
-                          ip_address="127.0.0.1",
-                      )
-                      repo.link_node_artifact(
-                          node_id=syn_node_a,
-                          artifact_id=syn_art_id,
-                          dossier_id=syn_dossier_id,
-                          is_synthetic=True,
-                          actor=analyst_ident,
-                          ip_address="127.0.0.1",
-                      )
-                      repo.create_edge(
-                          DossierEdgeCreateInput(
-                              edge_id=syn_edge_id,
-                              dossier_id=syn_dossier_id,
-                              source_node_id=syn_node_a,
-                              target_node_id=syn_node_b,
-                              relation_type="referenced_in",
-                              explicit_basis="CI synthetic explicit evidence",
-                              evidence_artifact_id=syn_art_id,
-                              source="ci_synthetic",
-                              classification_rank=1,
-                              validation_state=ValidationState.UNVERIFIED,
-                              is_synthetic=True,
-                          ),
-                          actor=analyst_ident,
-                          ip_address="127.0.0.1",
-                      )
-                      repo.create_temporal_event(
-                          DossierTemporalEventCreateInput(
-                              event_id=syn_ev_id,
-                              dossier_id=syn_dossier_id,
-                              artifact_id=syn_art_id,
-                              node_id=syn_node_a,
-                              label="CI synthetic event",
-                              source="ci_synthetic",
-                              bucket=EvidenceBucket.METADATA,
-                              classification_rank=1,
-                              validation_state=ValidationState.UNVERIFIED,
-                              correlation_id=syn_corr_id,
-                              is_synthetic=True,
-                              occurred_at_utc=datetime.now(timezone.utc),
-                          ),
-                          actor=analyst_ident,
-                          ip_address="127.0.0.1",
-                      )
-                  with SessionLocal() as db:
-                      repo = SqlAlchemyDossierTriageRepository(db)
-                      try:
-                          repo.create_edge(
-                              DossierEdgeCreateInput(
-                                  edge_id=f"{syn_edge_id}-loop",
-                                  dossier_id=syn_dossier_id,
-                                  source_node_id=syn_node_a,
-                                  target_node_id=syn_node_a,
-                                  relation_type="referenced_in",
-                                  explicit_basis="loop probe",
-                                  evidence_artifact_id=syn_art_id,
-                                  source="ci_synthetic",
-                                  classification_rank=1,
-                                  validation_state=ValidationState.UNVERIFIED,
-                                  is_synthetic=True,
-                              ),
-                              actor=analyst_ident,
-                              ip_address="127.0.0.1",
-                          )
-                      except DossierTriageDomainError:
-                          anti_loop_ok = True
-                  with SessionLocal() as db:
-                      repo = SqlAlchemyDossierTriageRepository(db)
-                      try:
-                          repo.create_edge(
-                              DossierEdgeCreateInput(
-                                  edge_id=f"{syn_edge_id}-inf",
-                                  dossier_id=syn_dossier_id,
-                                  source_node_id=syn_node_a,
-                                  target_node_id=syn_node_b,
-                                  relation_type="coincidencia",
-                                  explicit_basis="inferred probe",
-                                  evidence_artifact_id=syn_art_id,
-                                  source="ci_synthetic",
-                                  classification_rank=1,
-                                  validation_state=ValidationState.UNVERIFIED,
-                                  is_synthetic=True,
-                              ),
-                              actor=analyst_ident,
-                              ip_address="127.0.0.1",
-                          )
-                      except DossierTriageDomainError:
-                          inferred_blocked = True
+                  st_art, d_art = http_req(
+                      base1,
+                      "POST",
+                      f"/api/dossiers/{syn_dossier_id}/artifacts",
+                      cookie_token=analyst_token,
+                      body={
+                          "artifact_id": syn_art_id,
+                          "source": "ci_synthetic",
+                          "artifact_type": "note",
+                          "bucket": "METADATA",
+                          "classification_rank": 1,
+                          "validation_state": "UNVERIFIED",
+                          "correlation_id": syn_corr_id,
+                          "summary": "CI synthetic artifact",
+                          "source_triage_item_id": syn_triage_promote,
+                      },
+                  )
+                  st_na, d_na = http_req(
+                      base1,
+                      "POST",
+                      f"/api/dossiers/{syn_dossier_id}/nodes",
+                      cookie_token=analyst_token,
+                      body={
+                          "node_id": syn_node_a,
+                          "label": "Synthetic Node A",
+                          "node_type": "entity",
+                          "source": "ci_synthetic",
+                          "classification_rank": 1,
+                          "validation_state": "UNVERIFIED",
+                          "correlation_id": syn_corr_id,
+                      },
+                  )
+                  st_nb, d_nb = http_req(
+                      base1,
+                      "POST",
+                      f"/api/dossiers/{syn_dossier_id}/nodes",
+                      cookie_token=analyst_token,
+                      body={
+                          "node_id": syn_node_b,
+                          "label": "Synthetic Node B",
+                          "node_type": "entity",
+                          "source": "ci_synthetic",
+                          "classification_rank": 1,
+                          "validation_state": "UNVERIFIED",
+                          "correlation_id": syn_corr_id,
+                      },
+                  )
+                  st_link, d_link = http_req(
+                      base1,
+                      "POST",
+                      f"/api/dossiers/{syn_dossier_id}/nodes/{syn_node_a}/artifacts",
+                      cookie_token=analyst_token,
+                      body={"artifact_id": syn_art_id},
+                  )
+                  st_edge, d_edge = http_req(
+                      base1,
+                      "POST",
+                      f"/api/dossiers/{syn_dossier_id}/edges",
+                      cookie_token=analyst_token,
+                      body={
+                          "edge_id": syn_edge_id,
+                          "source_node_id": syn_node_a,
+                          "target_node_id": syn_node_b,
+                          "relation_type": "referenced_in",
+                          "explicit_basis": "CI synthetic explicit evidence",
+                          "evidence_artifact_id": syn_art_id,
+                          "source": "ci_synthetic",
+                          "classification_rank": 1,
+                          "validation_state": "UNVERIFIED",
+                      },
+                  )
+                  st_ev, d_ev = http_req(
+                      base1,
+                      "POST",
+                      f"/api/dossiers/{syn_dossier_id}/timeline",
+                      cookie_token=analyst_token,
+                      body={
+                          "event_id": syn_ev_id,
+                          "artifact_id": syn_art_id,
+                          "node_id": syn_node_a,
+                          "label": "CI synthetic event",
+                          "source": "ci_synthetic",
+                          "bucket": "METADATA",
+                          "classification_rank": 1,
+                          "validation_state": "UNVERIFIED",
+                          "correlation_id": syn_corr_id,
+                          "occurred_at_utc": datetime.now(timezone.utc).isoformat(),
+                      },
+                  )
+                  st_loop, _ = http_req(
+                      base1,
+                      "POST",
+                      f"/api/dossiers/{syn_dossier_id}/edges",
+                      cookie_token=analyst_token,
+                      body={
+                          "edge_id": f"{syn_edge_id}-loop",
+                          "source_node_id": syn_node_a,
+                          "target_node_id": syn_node_a,
+                          "relation_type": "referenced_in",
+                          "explicit_basis": "loop probe",
+                          "evidence_artifact_id": syn_art_id,
+                          "source": "ci_synthetic",
+                          "classification_rank": 1,
+                          "validation_state": "UNVERIFIED",
+                      },
+                  )
+                  anti_loop_ok = st_loop == 400
+                  st_inf, _ = http_req(
+                      base1,
+                      "POST",
+                      f"/api/dossiers/{syn_dossier_id}/edges",
+                      cookie_token=analyst_token,
+                      body={
+                          "edge_id": f"{syn_edge_id}-inf",
+                          "source_node_id": syn_node_a,
+                          "target_node_id": syn_node_b,
+                          "relation_type": "coincidencia",
+                          "explicit_basis": "inferred probe",
+                          "evidence_artifact_id": syn_art_id,
+                          "source": "ci_synthetic",
+                          "classification_rank": 1,
+                          "validation_state": "UNVERIFIED",
+                      },
+                  )
+                  inferred_blocked = st_inf == 400
+                  st_n_spoof, _ = http_req(
+                      base1,
+                      "POST",
+                      f"/api/dossiers/{syn_dossier_id}/nodes",
+                      cookie_token=analyst_token,
+                      body={
+                          "node_id": f"{syn_node_a}-spoof",
+                          "label": "Spoof mix probe",
+                          "node_type": "entity",
+                          "source": "ci_synthetic",
+                          "classification_rank": 1,
+                          "validation_state": "UNVERIFIED",
+                          "correlation_id": syn_corr_id,
+                          "is_synthetic": False,
+                      },
+                  )
+                  http_spoof_blocked = st_n_spoof == 422
                   with SessionLocal() as db:
                       repo = SqlAlchemyDossierTriageRepository(db)
                       try:
@@ -1101,19 +1108,38 @@ jobs:
 
                   st_gd, d_gd = http_req(base1, "GET", f"/api/dossiers/{syn_dossier_id}", cookie_token=analyst_token)
                   dd = d_gd.get("data", {})
+                  http_writes_ok = (
+                      st_art == 200
+                      and d_art.get("data", {}).get("is_synthetic") is True
+                      and st_na == 200
+                      and d_na.get("data", {}).get("is_synthetic") is True
+                      and st_nb == 200
+                      and d_nb.get("data", {}).get("is_synthetic") is True
+                      and st_link == 200
+                      and d_link.get("data", {}).get("linked") is True
+                      and st_edge == 200
+                      and d_edge.get("data", {}).get("is_synthetic") is True
+                      and st_ev == 200
+                      and d_ev.get("data", {}).get("is_synthetic") is True
+                  )
                   if (
-                      st_gd == 200
+                      http_writes_ok
+                      and st_gd == 200
                       and len(dd.get("artifacts", [])) >= 1
                       and len(dd.get("graph", {}).get("nodes", [])) >= 2
                       and len(dd.get("graph", {}).get("edges", [])) >= 1
                       and len(dd.get("timeline", [])) >= 1
                       and anti_loop_ok
                       and inferred_blocked
+                      and http_spoof_blocked
                       and synth_mix_blocked
                   ):
-                      results["TEST 4"] = ("PARTIAL", "sem rotas HTTP de escrita grafo/temporal; repo + anti-loop + isolamento sintético + GET OK")
+                      results["TEST 4"] = ("PASS", "HTTP escrita grafo/temporal + anti-loop/inferência/spoof (400/422) + isolamento sintético repo + GET OK")
                   else:
-                      results["TEST 4"] = ("FAIL", f"st_gd={st_gd}, anti_loop={anti_loop_ok}, inf={inferred_blocked}, mix={synth_mix_blocked}")
+                      results["TEST 4"] = (
+                          "FAIL",
+                          f"writes={(st_art, st_na, st_nb, st_link, st_edge, st_ev)}, st_gd={st_gd}, anti_loop={anti_loop_ok}({st_loop}), inf={inferred_blocked}({st_inf}), spoof={http_spoof_blocked}({st_n_spoof}), mix={synth_mix_blocked}",
+                      )
               except Exception as exc:
                   results["TEST 4"] = ("FAIL", f"{exc.__class__.__name__}")
 
@@ -1141,12 +1167,16 @@ jobs:
                       if rc_au != 0:
                           raise RuntimeError("Ligação ADMIN falhou.")
                       admin_user_name = au_out.strip()
-                      # Audit admin role attributes & recursive memberships
+                      # Audit admin role attributes & recursive memberships (explicit boolean -> 't'/'f' for PG14+/18)
                       rc_chk, chk_out, _ = psql_exec(
                           admin_pgpass,
                           admin_uri,
                           (
-                              "SELECT rolsuper||','||rolcreatedb||','||rolcreaterole||','||rolreplication||','||rolbypassrls "
+                              "SELECT (CASE WHEN rolsuper THEN 't' ELSE 'f' END)"
+                              "||','||(CASE WHEN rolcreatedb THEN 't' ELSE 'f' END)"
+                              "||','||(CASE WHEN rolcreaterole THEN 't' ELSE 'f' END)"
+                              "||','||(CASE WHEN rolreplication THEN 't' ELSE 'f' END)"
+                              "||','||(CASE WHEN rolbypassrls THEN 't' ELSE 'f' END) "
                               "FROM pg_roles WHERE rolname=current_user;"
                           ),
                       )
@@ -1175,7 +1205,7 @@ jobs:
                               rc_hi, hi_out, _ = psql_exec(
                                   app_pgpass,
                                   app_uri,
-                                  f"SELECT has_table_privilege('{expected_app_role}', 'public.audit_events', 'INSERT');",
+                                  f"SELECT CASE WHEN has_table_privilege('{expected_app_role}', 'public.audit_events', 'INSERT') THEN 't' ELSE 'f' END;",
                               )
                               if rc_hi != 0 or hi_out.strip() != "f":
                                   raise RuntimeError(f"has_table_privilege apos REVOKE != false ({hi_out.strip()})")

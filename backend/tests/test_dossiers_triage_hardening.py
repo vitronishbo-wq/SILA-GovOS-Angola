@@ -527,6 +527,15 @@ class DossiersTriageHardeningTests(unittest.TestCase):
         self.assertIn("workflow_dispatch:", ci_src)
         self.assertIn("secrets.STAGING_DOSSIERS_ADMIN_URL", ci_src)
         self.assertIn("secrets.STAGING_DOSSIERS_DATABASE_URL", ci_src)
+        # TEST 2 real compartment route check
+        self.assertNotIn("NOT_IMPLEMENTED_IN_ROUTE", ci_src)
+        self.assertIn("/api/dossiers/{syn_comp_dossier_id}/compartments", ci_src)
+        # TEST 4 real HTTP write routes
+        for suffix in ("artifacts", "nodes", "edges", "timeline"):
+            self.assertIn(f"/api/dossiers/{{syn_dossier_id}}/{suffix}", ci_src)
+        # TEST 6 explicit boolean conversion for PostgreSQL 14+/18
+        self.assertNotIn("rolsuper||','||rolcreatedb", ci_src)
+        self.assertIn("CASE WHEN rolsuper THEN 't' ELSE 'f' END", ci_src)
         for line in ci_src.splitlines():
             stripped = line.strip()
             if stripped.startswith("- uses: actions/"):
