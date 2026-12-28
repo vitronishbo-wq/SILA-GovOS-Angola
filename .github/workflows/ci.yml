@@ -783,8 +783,97 @@ jobs:
               except Exception as exc:
                   results["TEST 1"] = ("FAIL", f"{exc.__class__.__name__}")
 
-              # TEST 2 — Mandatory compartments (not enforced on routes; pep.py:128-134 sets required_compartments=())
-              results["TEST 2"] = ("BLOCKED", "NOT_IMPLEMENTED_IN_ROUTE")
+              # TEST 2 — Mandatory compartments (dedicated synthetic dossier to avoid blocking TEST 3/4/6/7)
+              try:
+                  syn_comp_dossier_id = f"{syn_dossier_id}-comp"
+                  syn_comp_code = "CI_COMP_PROBE"
+                  with SessionLocal() as db:
+                      repo = SqlAlchemyDossierTriageRepository(db)
+                      repo.create_dossier(
+                          DossierCreateInput(
+                              dossier_id=syn_comp_dossier_id,
+                              title=f"CI Synthetic Compartment Dossier {run_id}",
+                              classification_rank=1,
+                              validation_state=ValidationState.UNVERIFIED,
+                              correlation_id=syn_corr_id,
+                              created_by_user_id=analyst_uid,
+                              is_synthetic=True,
+                          ),
+                          actor=analyst_ident,
+                          ip_address="127.0.0.1",
+                      )
+                  comp_path = f"/api/dossiers/{syn_comp_dossier_id}/compartments"
+                  st_comp_401, _ = http_req(
+                      base1,
+                      "POST",
+                      comp_path,
+                      body={"compartment_code": syn_comp_code},
+                  )
+                  st_comp_403, _ = http_req(
+                      base1,
+                      "POST",
+                      comp_path,
+                      cookie_token=auditor_token,
+                      body={"compartment_code": syn_comp_code},
+                  )
+                  st_comp_422, _ = http_req(
+                      base1,
+                      "POST",
+                      comp_path,
+                      cookie_token=analyst_token,
+                      body={"compartment_code": syn_comp_code, "assigned_by_user_id": auditor_uid},
+                  )
+                  st_comp_ok, d_comp_ok = http_req(
+                      base1,
+                      "POST",
+                      comp_path,
+                      cookie_token=analyst_token,
+                      body={"compartment_code": syn_comp_code},
+                  )
+                  comp_data = d_comp_ok.get("data", {})
+                  st_comp_get_denied, _ = http_req(
+                      base1,
+                      "GET",
+                      f"/api/dossiers/{syn_comp_dossier_id}",
+                      cookie_token=analyst_token,
+                  )
+                  st_comp_post_denied, _ = http_req(
+                      base1,
+                      "POST",
+                      comp_path,
+                      cookie_token=analyst_token,
+                      body={"compartment_code": "CI_COMP_PROBE_2"},
+                  )
+                  st_comp_list, d_comp_list = http_req(
+                      base1,
+                      "GET",
+                      "/api/dossiers?is_synthetic=true",
+                      cookie_token=analyst_token,
+                  )
+                  comp_hidden_in_list = not any(
+                      item.get("dossier_id") == syn_comp_dossier_id for item in d_comp_list.get("items", [])
+                  )
+                  if (
+                      st_comp_401 == 401
+                      and st_comp_403 == 403
+                      and st_comp_422 == 422
+                      and st_comp_ok == 200
+                      and comp_data.get("dossier_id") == syn_comp_dossier_id
+                      and comp_data.get("compartment_code") == syn_comp_code
+                      and comp_data.get("assigned_by_user_id") == analyst_uid
+                      and st_comp_get_denied == 403
+                      and st_comp_post_denied == 403
+                      and st_comp_list == 200
+                      and comp_hidden_in_list
+                  ):
+                      results["TEST 2"] = ("PASS", "POST /api/dossiers/{dossier_id}/compartments + RBAC 401/403/422 + bloqueio pós-atribuição em GET/listagem OK")
+                  else:
+                      results["TEST 2"] = (
+                          "FAIL",
+                          f"401={st_comp_401}, 403={st_comp_403}, 422={st_comp_422}, ok={st_comp_ok}, get_denied={st_comp_get_denied}, post_denied={st_comp_post_denied}, list={st_comp_list}, hidden={comp_hidden_in_list}",
+                      )
+              except Exception as exc:
+                  results["TEST 2"] = ("FAIL", f"{exc.__class__.__name__}")
 
               # TEST 3 — Triage (HTTP list/promote/discard real; no HTTP enqueue route exists)
               try:

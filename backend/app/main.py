@@ -2184,21 +2184,17 @@ def list_triage_items(
                     "code": "AUDIT_LOG_FAILED",
                 },
             )
-    subject = _build_trusted_subject(sess, user, db=db)
-    ceiling_rank = int(subject.clearance_rank)
-    if min_rank is not None:
-        _authorize_resource_for_subject(
-            db,
-            request,
-            sess,
-            user,
-            perms,
-            resource_id="api:triage:list",
-            required_permission="search:execute",
-            required_rank=min_rank,
-            correlation_id=correlation_id,
-            subject=subject,
-        )
+    subject, ceiling_rank = _authorize_resource_for_subject(
+        db,
+        request,
+        sess,
+        user,
+        perms,
+        resource_id="api:triage:list",
+        required_permission="search:execute",
+        required_rank=min_rank if min_rank is not None else CLEARANCE_PUBLICO,
+        correlation_id=correlation_id,
+    )
     effective_max_rank = min(max_rank, ceiling_rank) if max_rank is not None else ceiling_rank
     active_compartments = _resolve_subject_active_compartments(subject)
     try:
@@ -2358,6 +2354,22 @@ def promote_triage_item(
         effective_rank=ceiling_rank,
         correlation_id=triage_item.correlation_id,
     )
+    if triage_item.decision_by_user_id is not None and str(triage_item.decision_by_user_id) != str(user.id):
+        _audit_access_denied(
+            db,
+            request,
+            user,
+            resource_id=f"api:triage:{item_id}:promote",
+            permission="metadata:write",
+            reason_code="DENY_OWNER_ISOLATION",
+            effective_rank=ceiling_rank,
+            required_rank=int(triage_item.classification_rank),
+            correlation_id=triage_item.correlation_id,
+        )
+        raise HTTPException(
+            status_code=403,
+            detail="Acesso negado (DENY_OWNER_ISOLATION).",
+        )
     target_detail = repo.get_dossier_detail(payload.promoted_dossier_id)
     if target_detail is None:
         raise HTTPException(status_code=404, detail="Dossier destino não encontrado.")
@@ -2507,20 +2519,16 @@ def list_dossiers(
             status_code=503,
             content=err.to_response_payload(contract_version=settings.api_contract_version),
         )
-    subject = _build_trusted_subject(sess, user, db=db)
-    ceiling_rank = int(subject.clearance_rank)
-    if min_rank is not None:
-        _authorize_resource_for_subject(
-            db,
-            request,
-            sess,
-            user,
-            perms,
-            resource_id="api:dossiers:list",
-            required_permission="search:execute",
-            required_rank=min_rank,
-            subject=subject,
-        )
+    subject, ceiling_rank = _authorize_resource_for_subject(
+        db,
+        request,
+        sess,
+        user,
+        perms,
+        resource_id="api:dossiers:list",
+        required_permission="search:execute",
+        required_rank=min_rank if min_rank is not None else CLEARANCE_PUBLICO,
+    )
     effective_max_rank = min(max_rank, ceiling_rank) if max_rank is not None else ceiling_rank
     active_compartments = _resolve_subject_active_compartments(subject)
     repo = _get_dossiers_triage_repo(db, domain="dossier")

@@ -227,6 +227,29 @@ class DossiersTriageHardeningTests(unittest.TestCase):
                 title_field_provided=True,
             )
 
+        # Whitespace-only title on POST and PATCH is rejected fail-closed
+        with self.assertRaises(DossierTriageValidationError):
+            repo.create_dossier(
+                DossierCreateInput(
+                    dossier_id="dos-title-blank",
+                    title="   ",
+                    classification_rank=CLEARANCE_PUBLICO,
+                    validation_state=ValidationState.UNVERIFIED,
+                    correlation_id="corr-title-blank",
+                    created_by_user_id=OWNER_UID,
+                    is_synthetic=True,
+                ),
+                actor="analyst.test",
+            )
+        with self.assertRaises(DossierTriageValidationError):
+            repo.update_dossier(
+                "dos-title-1",
+                DossierUpdateInput(title="   "),
+                actor="analyst.test",
+                subject_clearance_rank=CLEARANCE_RESERVADO,
+                title_field_provided=True,
+            )
+
         # Updating both title and classification_rank persists title in atomic CAS update
         updated = repo.update_dossier(
             "dos-title-1",
@@ -446,6 +469,32 @@ class DossiersTriageHardeningTests(unittest.TestCase):
             self.assertIn("DOSSIERS_STORAGE_ENABLED", fn_src, f"{fn_name} must gate on DOSSIERS_STORAGE_ENABLED.")
             self.assertNotIn("_record_audit(", fn_src, f"{fn_name} must not call _record_audit.")
 
+        # Verify list routes call _authorize_resource_for_subject unconditionally (even when min_rank is None)
+        for list_fn_name in ("list_triage_items", "list_dossiers"):
+            fn_node = funcs[list_fn_name]
+            top_level_calls = [
+                n
+                for stmt in fn_node.body
+                if not isinstance(stmt, ast.If)
+                for n in ast.walk(stmt)
+                if isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Name)
+                and n.func.id == "_authorize_resource_for_subject"
+            ]
+            self.assertEqual(
+                len(top_level_calls),
+                1,
+                f"{list_fn_name} must call _authorize_resource_for_subject unconditionally at top level.",
+            )
+
+        # Verify promote and discard align decision_by_user_id owner isolation
+        for tri_fn_name in ("promote_triage_item", "discard_triage_item"):
+            self.assertIn(
+                "triage_item.decision_by_user_id",
+                ast.unparse(funcs[tri_fn_name]),
+                f"{tri_fn_name} must enforce decision_by_user_id owner isolation.",
+            )
+
         # Verify explicit title_field_provided wiring in update_dossier
         self.assertIn('title_field_provided=\'title\' in payload.model_fields_set', ast.unparse(funcs["update_dossier"]))
 
@@ -475,6 +524,9 @@ class DossiersTriageHardeningTests(unittest.TestCase):
 
     def test_ci_workflow_actions_use_node20_versions(self) -> None:
         ci_src = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("workflow_dispatch:", ci_src)
+        self.assertIn("secrets.STAGING_DOSSIERS_ADMIN_URL", ci_src)
+        self.assertIn("secrets.STAGING_DOSSIERS_DATABASE_URL", ci_src)
         for line in ci_src.splitlines():
             stripped = line.strip()
             if stripped.startswith("- uses: actions/"):
