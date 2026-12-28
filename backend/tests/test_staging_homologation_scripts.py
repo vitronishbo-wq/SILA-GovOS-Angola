@@ -15,6 +15,15 @@ ALL_NEW_SCRIPTS = (HOMOLOG_SCRIPT, ROLLBACK_SCRIPT, MIG_DRYRUN_SCRIPT)
 
 
 class StagingHomologationScriptsTest(unittest.TestCase):
+    def test_role_permission_bootstrap_migration_exists_and_seeds_canonical_matrix(self) -> None:
+        migration = REPO_ROOT / "backend" / "alembic" / "versions" / "0008_role_permission_bootstrap.py"
+        self.assertTrue(migration.is_file(), f"Missing migration: {migration}")
+        content = migration.read_text(encoding="utf-8")
+        self.assertIn('down_revision = "0007_media_assets_persistence"', content)
+        self.assertIn('"analyst"', content)
+        self.assertIn('"search:execute"', content)
+        self.assertIn('"metadata:write"', content)
+
     def test_all_scripts_exist_and_pass_bash_syntax(self) -> None:
         for script in ALL_NEW_SCRIPTS:
             with self.subTest(script=script.name):

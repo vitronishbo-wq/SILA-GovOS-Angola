@@ -525,8 +525,8 @@ jobs:
               TriageItemCreateInput,
           )
           from backend.app.dossiers_triage_repository import SqlAlchemyDossierTriageRepository
-          from backend.app.models import User, UserSession
-          from backend.app.security import hash_password, hash_token
+          from backend.app.models import Role, RolePermission, User, UserSession
+          from backend.app.security import ROLE_MATRIX, hash_password, hash_token
 
           results: dict[str, tuple[str, str]] = {
               f"TEST {i}": ("BLOCKED", "NOT_EXECUTED") for i in range(1, 9)
@@ -680,6 +680,22 @@ jobs:
           try:
               # Prepare synthetic users + sessions (never touch real accounts)
               with SessionLocal() as db:
+                  # Keep synthetic RBAC rows aligned with the canonical role matrix.
+                  for role_id, (label, perms) in ROLE_MATRIX.items():
+                      if db.get(Role, role_id) is None:
+                          db.add(Role(id=role_id, label=label))
+                          db.flush()
+                      existing_perms = set(
+                          db.scalars(
+                              text("SELECT permission FROM public.role_permissions WHERE role_id = :role_id"),
+                              {"role_id": role_id},
+                          ).all()
+                      )
+                      for perm in perms:
+                          if perm not in existing_perms:
+                              db.add(RolePermission(role_id=role_id, permission=perm))
+                  db.flush()
+
                   ph, ps = hash_password(secrets.token_urlsafe(24))
                   u_an = User(identifier=analyst_ident, role_id="analyst", password_hash=ph, password_salt=ps, active=True)
                   ph2, ps2 = hash_password(secrets.token_urlsafe(24))
