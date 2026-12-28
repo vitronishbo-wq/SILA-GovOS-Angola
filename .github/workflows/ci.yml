@@ -146,9 +146,9 @@ jobs:
       OSINT_LIVE_ENABLED: "false"
       SINSE_ALLOW_MEMORY_REPO: "false"
       FORBIDDEN_PROD_ENDPOINT_ID: ep-raspy-star-bgtuvm5f
-      EXPECTED_STAGING_ENDPOINT_ID: ep-wispy-night-bgd7m2eo
-      EXPECTED_STAGING_FQDN_DIRECT: ep-wispy-night-bgd7m2eo.c-9.eu-central-1.aws.neon.tech
-      EXPECTED_STAGING_FQDN_POOLER: ep-wispy-night-bgd7m2eo-pooler.c-9.eu-central-1.aws.neon.tech
+      EXPECTED_STAGING_ENDPOINT_ID: ep-red-meadow-bgjk3rdp
+      EXPECTED_STAGING_FQDN_DIRECT: ep-red-meadow-bgjk3rdp.c-9.eu-central-1.aws.neon.tech
+      EXPECTED_STAGING_FQDN_POOLER: ep-red-meadow-bgjk3rdp-pooler.c-9.eu-central-1.aws.neon.tech
       EXPECTED_STAGING_DB: neondb
       EXPECTED_STAGING_APP_ROLE: sinse_staging_app
       TARGET_ADMIN_HOST: 127.0.0.1
@@ -293,7 +293,7 @@ jobs:
               db = (parsed.path or "").lstrip("/")
               user = unquote(parsed.username or "")
               if forbidden_ep in host or host not in allowed_hosts:
-                  sys.stderr.write(f"FAIL: Host {label} rejeitado; permitido apenas FQDN exacto de ep-wispy-night-bgd7m2eo.c-9.eu-central-1.aws.neon.tech (ou variante -pooler).\n")
+                  sys.stderr.write(f"FAIL: Host {label} rejeitado; permitido apenas FQDN exacto de ep-red-meadow-bgjk3rdp.c-9.eu-central-1.aws.neon.tech (ou variante -pooler).\n")
                   sys.exit(1)
               if re.search(r"(^|[_-])(prod|production|live|operational)([_-]|$)", db, re.IGNORECASE) or db != expected_db:
                   sys.stderr.write(f"FAIL: Database {label} inválida ou proibida.\n")
@@ -424,7 +424,7 @@ jobs:
           PG_VER_NUM="$(PGPASSFILE="${APP_PGPASS}" PGCONNECT_TIMEOUT=10 "${PG18_PSQL}" "${APP_URI}" -v ON_ERROR_STOP=1 -tAc "SELECT current_setting('server_version_num')::int;" | tr -d '[:space:]')"
           CUR_SCHEMA="$(PGPASSFILE="${APP_PGPASS}" PGCONNECT_TIMEOUT=10 "${PG18_PSQL}" "${APP_URI}" -v ON_ERROR_STOP=1 -tAc "SELECT current_schema();" | tr -d '[:space:]')"
           ALEMBIC_REV="$(PGPASSFILE="${APP_PGPASS}" PGCONNECT_TIMEOUT=10 "${PG18_PSQL}" "${APP_URI}" -v ON_ERROR_STOP=1 -tAc "SELECT version_num FROM alembic_version;" | tr -d '[:space:]')"
-          echo "ORIGIN_RUNTIME=PostgreSQL server_version_num=${PG_VER_NUM} (ep-wispy-night-bgd7m2eo, db=${EXPECTED_STAGING_DB})"
+          echo "ORIGIN_RUNTIME=PostgreSQL server_version_num=${PG_VER_NUM} (ep-red-meadow-bgjk3rdp, db=${EXPECTED_STAGING_DB})"
           if [ "${PG_VER_NUM}" -lt 180000 ] || [ "${PG_VER_NUM}" -ge 190000 ]; then
             echo "FAIL: Origem staging-dossiers esperada PostgreSQL 18.x (obtido ${PG_VER_NUM})." >&2
             exit 1
@@ -1450,7 +1450,7 @@ jobs:
           summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
           if summary_path:
               with open(summary_path, "a", encoding="utf-8") as fh:
-                  fh.write("### SINSE 2.0 — Staging-Dossiers Acceptance (`ep-wispy-night-bgd7m2eo`)\n")
+                  fh.write("### SINSE 2.0 — Staging-Dossiers Acceptance (`ep-red-meadow-bgjk3rdp`)\n")
                   fh.write(f"`RUNTIME_EQUIVALENCE={os.environ.get('RUNTIME_EQUIVALENCE', 'false')}`\n\n")
                   fh.write(table + "\n")
           if any(st == "FAIL" for st, _ in data.values()):
@@ -1522,8 +1522,8 @@ jobs:
           if not host or not db:
               sys.stderr.write("FAIL: DATABASE_URL incompleta (host ou database ausente).\n")
               sys.exit(1)
-          if "ep-wispy-night-bgd7m2eo" in host:
-              sys.stderr.write("FAIL: DATABASE_URL aponta para o endpoint staging-dossiers (ep-wispy-night-bgd7m2eo) — recusado.\n")
+          if "ep-red-meadow-bgjk3rdp" in host:
+              sys.stderr.write("FAIL: DATABASE_URL aponta para o endpoint staging-dossiers (ep-red-meadow-bgjk3rdp) — recusado.\n")
               sys.exit(1)
           if host in {"localhost", "127.0.0.1", "::1"}:
               sys.stderr.write("FAIL: DATABASE_URL aponta para host local/efémero — recusado em migrate-db.\n")
