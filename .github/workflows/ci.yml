@@ -433,8 +433,8 @@ jobs:
             echo "FAIL: current_schema() inesperado: '${CUR_SCHEMA}'." >&2
             exit 1
           fi
-          if [ "${ALEMBIC_REV}" != "0006_dossiers_triage" ]; then
-            echo "FAIL: alembic_version inesperado: '${ALEMBIC_REV}'." >&2
+          if [ "${ALEMBIC_REV}" != "0006_dossiers_triage" ] && [ "${ALEMBIC_REV}" != "0007_media_assets_persistence" ]; then
+            echo "FAIL: alembic_version inesperado: '${ALEMBIC_REV}' (esperado 0006_dossiers_triage ou 0007_media_assets_persistence)." >&2
             exit 1
           fi
 
@@ -1240,7 +1240,7 @@ jobs:
             SELECT count(*) INTO v_chk FROM pg_constraint WHERE conname='chk_audit_events_outcome' AND conrelid='public.audit_events'::regclass;
             SELECT count(*) INTO v_trg_audit FROM pg_trigger WHERE tgname='trg_audit_events_append_only' AND tgrelid='public.audit_events'::regclass AND NOT tgisinternal AND tgenabled='O';
             SELECT count(*) INTO v_trg_meta FROM pg_trigger WHERE tgname='trg_metadata_versions_append_only' AND tgrelid='public.metadata_versions'::regclass AND NOT tgisinternal AND tgenabled='O';
-            IF v_rev <> '0006_dossiers_triage' OR v_tbl <> 8 OR v_idx <> 10 OR v_fk <> 17 OR v_chk <> 1 OR v_trg_audit <> 1 OR v_trg_meta <> 1 THEN
+            IF v_rev NOT IN ('0006_dossiers_triage', '0007_media_assets_persistence') OR v_tbl <> 8 OR v_idx <> 10 OR v_fk <> 17 OR v_chk <> 1 OR v_trg_audit <> 1 OR v_trg_meta <> 1 THEN
               RAISE EXCEPTION 'FAIL: Invariantes pós-restore divergentes.';
             END IF;
           END $$;
@@ -1328,7 +1328,7 @@ jobs:
 
 
   migrate-db:
-    needs: verify-core
+    needs: [verify-core, verify-postgres-ephemeral]
     if: github.event_name == 'workflow_dispatch' && inputs.run_migrations == true
     runs-on: ubuntu-latest
     steps:
@@ -1341,19 +1341,74 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r backend/requirements.txt
 
-      - name: Require DATABASE_URL secret
+      - name: Validate DATABASE_URL and guard target environment
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: |
-          if [ -z "$DATABASE_URL" ]; then
+          set +x
+          set -euo pipefail
+          if [ -z "${DATABASE_URL:-}" ]; then
             echo "DATABASE_URL secret em falta — migração abortada." >&2
             exit 1
           fi
+          python3 - <<'PY'
+          import os, sys
+          from urllib.parse import unquote, urlparse
 
-      - name: Run Alembic migrations (manual approval)
+          raw = os.environ["DATABASE_URL"].strip()
+          if raw and "\n" not in raw and "\r" not in raw:
+              print(f"::add-mask::{raw}", flush=True)
+          parsed = urlparse(raw)
+          if parsed.scheme not in {"postgresql", "postgresql+psycopg"}:
+              sys.stderr.write("FAIL: Esquema de DATABASE_URL inválido (esperado postgresql ou postgresql+psycopg).\n")
+              sys.exit(1)
+          if parsed.password:
+              print(f"::add-mask::{parsed.password}", flush=True)
+              print(f"::add-mask::{unquote(parsed.password)}", flush=True)
+          host = (parsed.hostname or "").strip().lower()
+          db = (parsed.path or "").lstrip("/")
+          if not host or not db:
+              sys.stderr.write("FAIL: DATABASE_URL incompleta (host ou database ausente).\n")
+              sys.exit(1)
+          if "ep-wispy-night-bgd7m2eo" in host:
+              sys.stderr.write("FAIL: DATABASE_URL aponta para o endpoint staging-dossiers (ep-wispy-night-bgd7m2eo) — recusado.\n")
+              sys.exit(1)
+          if host in {"localhost", "127.0.0.1", "::1"}:
+              sys.stderr.write("FAIL: DATABASE_URL aponta para host local/efémero — recusado em migrate-db.\n")
+              sys.exit(1)
+          print(f"PASS: Precondições de DATABASE_URL validadas (db={db}, scheme={parsed.scheme}).")
+          PY
+
+      - name: Pre-flight linear chain 0004..0007 and apply Alembic upgrade
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-        run: cd backend && alembic upgrade head
+        run: |
+          set +x
+          set -euo pipefail
+          cd backend
+          TARGET_REV="0007_media_assets_persistence"
+          HEADS_OUT="$(alembic heads | awk 'NF {print $1}')"
+          if [ "${HEADS_OUT}" != "${TARGET_REV}" ]; then
+            echo "FAIL: Grafo Alembic não possui head único '${TARGET_REV}' (obtido: '${HEADS_OUT}')." >&2
+            exit 1
+          fi
+          CURRENT_OUT="$(alembic current | awk 'NF {print $1}')"
+          echo "ALEMBIC_CURRENT_BEFORE=${CURRENT_OUT:-<empty>}"
+          case "${CURRENT_OUT}" in
+            ""|0001_initial_foundation|0002_metadata_crosslink_jobs|0003_metadata_ver_append_only|0004_abac_clearance|0005_audit_events_append_only|0006_dossiers_triage|0007_media_assets_persistence)
+              ;;
+            *)
+              echo "FAIL: Revisão actual '${CURRENT_OUT}' fora da cadeia linear conhecida 0001..0007." >&2
+              exit 1
+              ;;
+          esac
+          alembic upgrade "${TARGET_REV}"
+          AFTER_OUT="$(alembic current | awk 'NF {print $1}')"
+          if [ "${AFTER_OUT}" != "${TARGET_REV}" ]; then
+            echo "FAIL: Pós-verificação falhou — revisão actual '${AFTER_OUT}' != '${TARGET_REV}'." >&2
+            exit 1
+          fi
+          echo "PASS: Migração linear aplicada e confirmada em ${AFTER_OUT}."
 
   detect-frontend-changes:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
