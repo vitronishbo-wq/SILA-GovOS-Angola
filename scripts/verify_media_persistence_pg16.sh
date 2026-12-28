@@ -180,7 +180,7 @@ catalog_snapshot() {
   PGCONNECT_TIMEOUT=5 psql "${PSQL_URL}" -v ON_ERROR_STOP=1 -tA <<'SQL'
 SELECT 'T|' || tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1;
 SELECT 'I|' || indexname FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1;
-SELECT 'C|' || conrelid::regclass::text || '|' || conname || '|' || contype
+SELECT 'C|' || conrelid::regclass::text || '|' || conname || '|' || contype::text
   FROM pg_constraint
  WHERE connamespace = 'public'::regnamespace
  ORDER BY 1;
