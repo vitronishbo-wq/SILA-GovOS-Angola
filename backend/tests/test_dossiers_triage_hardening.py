@@ -536,6 +536,12 @@ class DossiersTriageHardeningTests(unittest.TestCase):
         # TEST 6 explicit boolean conversion for PostgreSQL 14+/18
         self.assertNotIn("rolsuper||','||rolcreatedb", ci_src)
         self.assertIn("CASE WHEN rolsuper THEN 't' ELSE 'f' END", ci_src)
+        # CI harness sends canonical CSRF header on mutating HTTP requests
+        self.assertIn('headers["X-Requested-With"] = "SINSE-Client"', ci_src)
+        # main.py preserves strict CSRF guard and includes machine-readable error code
+        main_src = (ROOT / "backend" / "app" / "main.py").read_text(encoding="utf-8")
+        self.assertEqual(main_src.count('"code": "CSRF_ORIGIN_INVALID"'), 2)
+        self.assertIn("_derive_http_error_code(exc.status_code, detail_text)", main_src)
         for line in ci_src.splitlines():
             stripped = line.strip()
             if stripped.startswith("- uses: actions/"):

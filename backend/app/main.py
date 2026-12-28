@@ -304,9 +304,35 @@ app = FastAPI(
 )
 
 
+_HTTP_DEFAULT_ERROR_CODES = {
+    400: "BAD_REQUEST",
+    401: "UNAUTHORIZED",
+    403: "FORBIDDEN",
+    404: "NOT_FOUND",
+    409: "CONFLICT",
+    422: "VALIDATION_ERROR",
+    429: "RATE_LIMITED",
+    503: "SERVICE_UNAVAILABLE",
+}
+
+
+def _derive_http_error_code(status_code: int, detail_text: str) -> str:
+    match = re.search(r"\b(DENY_[A-Z0-9_]+|AUDIT_LOG_FAILED|CSRF_ORIGIN_INVALID)\b", detail_text)
+    if match:
+        return match.group(1)
+    return _HTTP_DEFAULT_ERROR_CODES.get(status_code, "HTTP_ERROR")
+
+
 @app.exception_handler(HTTPException)
 async def http_exception_handler(_request: Request, exc: HTTPException):
-    return JSONResponse(status_code=exc.status_code, content={"error": str(exc.detail)})
+    detail_text = str(exc.detail)
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "error": detail_text,
+            "code": _derive_http_error_code(exc.status_code, detail_text),
+        },
+    )
 
 
 @app.exception_handler(PolicyAuditError)
@@ -390,11 +416,20 @@ async def csrf_protection_middleware(request: Request, call_next):
             if not _is_origin_allowed(origin, host):
                 return JSONResponse(
                     status_code=403,
-                    content={"error": "Origem ou cabeçalho de segurança inválido."},
+                    content={
+                        "error": "Origem ou cabeçalho de segurança inválido.",
+                        "code": "CSRF_ORIGIN_INVALID",
+                    },
                     headers={"Vary": "Origin"},
                 )
         elif request.headers.get("x-requested-with") != "SINSE-Client":
-            return JSONResponse(status_code=403, content={"error": "Origem ou cabeçalho de segurança inválido."})
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "error": "Origem ou cabeçalho de segurança inválido.",
+                    "code": "CSRF_ORIGIN_INVALID",
+                },
+            )
     return await call_next(request)
 
 

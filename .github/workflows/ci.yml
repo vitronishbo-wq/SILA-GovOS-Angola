@@ -562,9 +562,11 @@ jobs:
 
           def http_req(base: str, method: str, path: str, *, cookie_token: str | None = None, body: dict | None = None) -> tuple[int, dict]:
               headers = {"Accept": "application/json"}
-              data = None
+              if method.upper() in {"POST", "PUT", "PATCH", "DELETE"}:
+                  headers["X-Requested-With"] = "SINSE-Client"
               if cookie_token:
                   headers["Cookie"] = f"sinse_session={cookie_token}"
+              data = None
               if body is not None:
                   headers["Content-Type"] = "application/json"
                   data = json.dumps(body).encode("utf-8")
