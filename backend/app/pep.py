@@ -126,12 +126,19 @@ PROTECTED_RESOURCE_POLICIES: Final[dict[tuple[str, str], ResourceAttributes]] = 
     ("GET", "/api/connectors/osint/status"): _public_resource("api:connectors:osint:status", "search:execute"),
     ("POST", "/api/connectors/osint/{provider_id}/query"): _public_resource("api:connectors:osint:query", "search:execute"),
     ("GET", "/api/triage"): _public_resource("api:triage:list", "search:execute"),
+    ("POST", "/api/triage"): _public_resource("api:triage:enqueue", "metadata:write"),
     ("POST", "/api/triage/{item_id}/promote"): _public_resource("api:triage:promote", "metadata:write"),
     ("POST", "/api/triage/{item_id}/discard"): _public_resource("api:triage:discard", "metadata:write"),
     ("GET", "/api/dossiers"): _public_resource("api:dossiers:list", "search:execute"),
     ("POST", "/api/dossiers"): _public_resource("api:dossiers:create", "metadata:write"),
     ("GET", "/api/dossiers/{dossier_id}"): _public_resource("api:dossiers:read", "search:execute"),
     ("PATCH", "/api/dossiers/{dossier_id}"): _public_resource("api:dossiers:update", "metadata:write"),
+    ("POST", "/api/dossiers/{dossier_id}/artifacts"): _public_resource("api:dossiers:artifacts:create", "metadata:write"),
+    ("POST", "/api/dossiers/{dossier_id}/nodes"): _public_resource("api:dossiers:nodes:create", "metadata:write"),
+    ("POST", "/api/dossiers/{dossier_id}/nodes/{node_id}/artifacts"): _public_resource("api:dossiers:nodes:link_artifact", "metadata:write"),
+    ("POST", "/api/dossiers/{dossier_id}/edges"): _public_resource("api:dossiers:edges:create", "metadata:write"),
+    ("POST", "/api/dossiers/{dossier_id}/timeline"): _public_resource("api:dossiers:timeline:create", "metadata:write"),
+    ("POST", "/api/dossiers/{dossier_id}/compartments"): _public_resource("api:dossiers:compartments:assign", "metadata:write"),
     ("POST", "/api/media/ingest"): _public_resource("api:media:ingest", "media:ingest"),
     ("GET", "/api/media"): _public_resource("api:media:list", "documents:read"),
     ("GET", "/api/media/{asset_id}"): _public_resource("api:media:read", "documents:read"),
@@ -166,7 +173,7 @@ class RouteAccessPolicy:
     audit_mode: str
 
 
-# Explicit, exhaustive access matrix for all 42 FastAPI route registrations.
+# Explicit, exhaustive access matrix for all 49 FastAPI route registrations.
 # Public routes are declared explicitly — never inferred from missing clearance.
 # Categories:
 #   - public_unauthenticated: health/status/contract endpoints (no session, no clearance)
@@ -207,12 +214,19 @@ ROUTE_ACCESS_MATRIX: Final[dict[tuple[str, str], RouteAccessPolicy]] = {
     ("GET", "/api/connectors/osint/status"): RouteAccessPolicy("protected_public", "search:execute", CLEARANCE_PUBLICO, (), "pre_and_service_mandatory"),
     ("POST", "/api/connectors/osint/{provider_id}/query"): RouteAccessPolicy("protected_public", "search:execute", CLEARANCE_PUBLICO, (), "pre_and_service_mandatory"),
     ("GET", "/api/triage"): RouteAccessPolicy("protected_public", "search:execute", CLEARANCE_PUBLICO, (), "pre_op_mandatory"),
+    ("POST", "/api/triage"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
     ("POST", "/api/triage/{item_id}/promote"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
     ("POST", "/api/triage/{item_id}/discard"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
     ("GET", "/api/dossiers"): RouteAccessPolicy("protected_public", "search:execute", CLEARANCE_PUBLICO, (), "pre_op_mandatory"),
     ("POST", "/api/dossiers"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
     ("GET", "/api/dossiers/{dossier_id}"): RouteAccessPolicy("protected_public", "search:execute", CLEARANCE_PUBLICO, (), "pre_op_mandatory"),
     ("PATCH", "/api/dossiers/{dossier_id}"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
+    ("POST", "/api/dossiers/{dossier_id}/artifacts"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
+    ("POST", "/api/dossiers/{dossier_id}/nodes"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
+    ("POST", "/api/dossiers/{dossier_id}/nodes/{node_id}/artifacts"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
+    ("POST", "/api/dossiers/{dossier_id}/edges"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
+    ("POST", "/api/dossiers/{dossier_id}/timeline"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
+    ("POST", "/api/dossiers/{dossier_id}/compartments"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
     ("POST", "/api/media/ingest"): RouteAccessPolicy("protected_public", "media:ingest", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
     ("GET", "/api/media"): RouteAccessPolicy("protected_public", "documents:read", CLEARANCE_PUBLICO, (), "pre_op_mandatory"),
     ("GET", "/api/media/{asset_id}"): RouteAccessPolicy("protected_public", "documents:read", CLEARANCE_PUBLICO, (), "pre_op_mandatory"),

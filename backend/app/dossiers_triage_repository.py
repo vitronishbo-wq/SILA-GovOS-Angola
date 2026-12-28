@@ -442,11 +442,13 @@ class SqlAlchemyDossierTriageRepository(DossierRepositoryPort, TriageRepositoryP
         include_archived: bool = False,
         min_rank: int | None = None,
         max_rank: int | None = None,
+        created_by_user_id: str | None = None,
+        allowed_compartments: frozenset[str] | None = None,
     ) -> PageResult[DossierDTO]:
+        page = validate_pagination(limit, offset)
         from sqlalchemy import func, select
         from .models import Dossier
 
-        page = validate_pagination(limit, offset)
         filters: list[Any] = []
         if is_synthetic is not None:
             syn_flag = validate_bool(is_synthetic, "is_synthetic")
@@ -461,6 +463,21 @@ class SqlAlchemyDossierTriageRepository(DossierRepositoryPort, TriageRepositoryP
             filters.append(Dossier.classification_rank <= rmax)
         if min_rank is not None and max_rank is not None and min_rank > max_rank:
             raise DossierTriageValidationError("min_rank não pode exceder max_rank.")
+        if created_by_user_id is not None:
+            owner_uuid = uuid.UUID(validate_uuid_str(created_by_user_id, "created_by_user_id"))
+            filters.append(Dossier.created_by_user_id == owner_uuid)
+        if allowed_compartments is not None:
+            from sqlalchemy import exists
+            from .models import DossierRequiredCompartment
+
+            missing_comp_stmt = select(DossierRequiredCompartment.dossier_id).where(
+                DossierRequiredCompartment.dossier_id == Dossier.dossier_id
+            )
+            if allowed_compartments:
+                missing_comp_stmt = missing_comp_stmt.where(
+                    DossierRequiredCompartment.compartment_code.notin_(sorted(allowed_compartments))
+                )
+            filters.append(~exists(missing_comp_stmt))
 
         count_stmt = select(func.count()).select_from(Dossier)
         if filters:
@@ -563,10 +580,14 @@ class SqlAlchemyDossierTriageRepository(DossierRepositoryPort, TriageRepositoryP
         subject_clearance_rank: int | None = None,
         classification_field_provided: bool = False,
         archived_at_provided: bool = False,
+        title_field_provided: bool = False,
     ) -> DossierDTO | None:
         from .models import Dossier
 
         clean_id = validate_safe_id(dossier_id, "dossier_id")
+
+        if title_field_provided and data.title is None:
+            raise DossierTriageValidationError("title não pode ser nulo.")
 
         # Validate partial/inconsistent PATCH attempts BEFORE acquiring mutations
         if (classification_field_provided and data.classification_rank is None) or isinstance(
@@ -685,13 +706,23 @@ class SqlAlchemyDossierTriageRepository(DossierRepositoryPort, TriageRepositoryP
             except ImportError:
                 sa_update = None  # type: ignore[assignment]
             if sa_update is not None:
+                cas_values: dict[str, Any] = {
+                    "classification_rank": requested_rank,
+                    "updated_at_utc": now,
+                }
+                if new_title is not None:
+                    cas_values["title"] = new_title
+                if new_state is not None:
+                    cas_values["validation_state"] = new_state
+                if data.set_archived:
+                    cas_values["archived_at_utc"] = new_archived_dt
                 cas_stmt = (
                     sa_update(Dossier)
                     .where(
                         Dossier.dossier_id == clean_id,
                         Dossier.classification_rank == current_rank,
                     )
-                    .values(classification_rank=requested_rank, updated_at_utc=now)
+                    .values(**cas_values)
                 )
                 cas_res = self._db.execute(cas_stmt)
                 rowcount = getattr(cas_res, "rowcount", None)
@@ -1281,11 +1312,15 @@ class SqlAlchemyDossierTriageRepository(DossierRepositoryPort, TriageRepositoryP
         status: TriageStatus | None = None,
         is_synthetic: bool | None = None,
         correlation_id: str | None = None,
+        min_rank: int | None = None,
+        max_rank: int | None = None,
+        owner_user_id: str | None = None,
+        allowed_compartments: frozenset[str] | None = None,
     ) -> PageResult[TriageItemDTO]:
+        page = validate_pagination(limit, offset)
         from sqlalchemy import func, select
         from .models import TriageItem
 
-        page = validate_pagination(limit, offset)
         filters: list[Any] = []
         if status is not None:
             norm_status = validate_triage_status(status)
@@ -1296,6 +1331,54 @@ class SqlAlchemyDossierTriageRepository(DossierRepositoryPort, TriageRepositoryP
         if correlation_id is not None:
             clean_corr = validate_non_blank_text(correlation_id, "correlation_id", max_len=128)
             filters.append(TriageItem.correlation_id == clean_corr)
+        if min_rank is not None:
+            rmin = validate_classification_rank(min_rank, "min_rank")
+            filters.append(TriageItem.classification_rank >= rmin)
+        if max_rank is not None:
+            rmax = validate_classification_rank(max_rank, "max_rank")
+            filters.append(TriageItem.classification_rank <= rmax)
+        if min_rank is not None and max_rank is not None and min_rank > max_rank:
+            raise DossierTriageValidationError("min_rank não pode exceder max_rank.")
+
+        if owner_user_id is not None:
+            from sqlalchemy import and_, exists, or_
+            from .models import Dossier, DossierRequiredCompartment
+
+            owner_str = validate_uuid_str(owner_user_id, "owner_user_id")
+            owner_uuid = uuid.UUID(owner_str)
+            quarantined_cond = and_(
+                TriageItem.triage_status == TriageStatus.QUARANTINED.value,
+                func.coalesce(TriageItem.payload_json["owner_user_id"].astext, owner_str)
+                == owner_str,
+            )
+            promoted_dossier_stmt = select(Dossier.dossier_id).where(
+                Dossier.dossier_id == TriageItem.promoted_dossier_id,
+                Dossier.created_by_user_id == owner_uuid,
+            )
+            if max_rank is not None:
+                promoted_dossier_stmt = promoted_dossier_stmt.where(
+                    Dossier.classification_rank <= validate_classification_rank(max_rank, "max_rank")
+                )
+            if allowed_compartments is not None:
+                missing_comp_stmt = select(DossierRequiredCompartment.dossier_id).where(
+                    DossierRequiredCompartment.dossier_id == Dossier.dossier_id
+                )
+                if allowed_compartments:
+                    missing_comp_stmt = missing_comp_stmt.where(
+                        DossierRequiredCompartment.compartment_code.notin_(
+                            sorted(allowed_compartments)
+                        )
+                    )
+                promoted_dossier_stmt = promoted_dossier_stmt.where(~exists(missing_comp_stmt))
+            promoted_cond = and_(
+                TriageItem.triage_status == TriageStatus.PROMOTED.value,
+                exists(promoted_dossier_stmt),
+            )
+            discarded_cond = and_(
+                TriageItem.triage_status == TriageStatus.DISCARDED.value,
+                TriageItem.decision_by_user_id == owner_uuid,
+            )
+            filters.append(or_(quarantined_cond, promoted_cond, discarded_cond))
 
         count_stmt = select(func.count()).select_from(TriageItem)
         if filters:

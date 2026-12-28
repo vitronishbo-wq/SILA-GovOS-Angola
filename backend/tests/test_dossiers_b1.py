@@ -474,9 +474,9 @@ class DossiersB1Tests(unittest.TestCase):
             ["DOSSIER_LIST_BLOCKED", "DOSSIER_WRITE_BLOCKED"],
         )
 
-        # Existing B2.2 + v1 + Phase 5.4 + Documents + Media PEP matrices remain intact (33 protected / 42 total routes).
-        self.assertEqual(len(PROTECTED_RESOURCE_POLICIES), 33)
-        self.assertEqual(len(ROUTE_ACCESS_MATRIX), 42)
+        # Existing B2.2 + v1 + Phase 5.4 + Documents + Media + Hardening PEP matrices remain intact (40 protected / 49 total routes).
+        self.assertEqual(len(PROTECTED_RESOURCE_POLICIES), 40)
+        self.assertEqual(len(ROUTE_ACCESS_MATRIX), 49)
         self.assertIn(("GET", "/api/connectors/status"), ROUTE_ACCESS_MATRIX)
         self.assertIn(("GET", "/api/connectors/osint/status"), ROUTE_ACCESS_MATRIX)
 

@@ -228,14 +228,21 @@ class Phase54ApiWiringAndContractsTests(unittest.TestCase):
             ("POST", "/api/dossiers"),
             ("GET", "/api/dossiers/{dossier_id}"),
             ("PATCH", "/api/dossiers/{dossier_id}"),
+            ("POST", "/api/dossiers/{dossier_id}/artifacts"),
+            ("POST", "/api/dossiers/{dossier_id}/nodes"),
+            ("POST", "/api/dossiers/{dossier_id}/nodes/{node_id}/artifacts"),
+            ("POST", "/api/dossiers/{dossier_id}/edges"),
+            ("POST", "/api/dossiers/{dossier_id}/timeline"),
+            ("POST", "/api/dossiers/{dossier_id}/compartments"),
             ("GET", "/api/triage"),
+            ("POST", "/api/triage"),
             ("POST", "/api/triage/{item_id}/promote"),
             ("POST", "/api/triage/{item_id}/discard"),
         }
         self.assertTrue(expected.issubset(set(PROTECTED_RESOURCE_POLICIES.keys())))
         self.assertTrue(expected.issubset(set(ROUTE_ACCESS_MATRIX.keys())))
-        self.assertEqual(len(PROTECTED_RESOURCE_POLICIES), 33)
-        self.assertEqual(len(ROUTE_ACCESS_MATRIX), 42)
+        self.assertEqual(len(PROTECTED_RESOURCE_POLICIES), 40)
+        self.assertEqual(len(ROUTE_ACCESS_MATRIX), 49)
 
     def test_main_py_wiring_gating_pagination_extra_forbid_and_audit_handler(self) -> None:
         main_src = (ROOT / "backend" / "app" / "main.py").read_text(encoding="utf-8")
@@ -257,6 +264,13 @@ class Phase54ApiWiringAndContractsTests(unittest.TestCase):
             "DossierUpdateRequest",
             "TriagePromoteRequest",
             "TriageDiscardRequest",
+            "TriageEnqueueRequest",
+            "DossierArtifactCreateRequest",
+            "DossierNodeCreateRequest",
+            "DossierNodeArtifactLinkRequest",
+            "DossierEdgeCreateRequest",
+            "DossierTemporalEventCreateRequest",
+            "DossierCompartmentAssignRequest",
         ):
             found = False
             for node in ast.walk(tree):

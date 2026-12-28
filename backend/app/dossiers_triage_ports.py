@@ -825,6 +825,8 @@ class DossierRepositoryPort(Protocol):
         include_archived: bool = False,
         min_rank: int | None = None,
         max_rank: int | None = None,
+        created_by_user_id: str | None = None,
+        allowed_compartments: frozenset[str] | None = None,
     ) -> PageResult[DossierDTO]: ...
 
     def update_dossier(
@@ -837,6 +839,7 @@ class DossierRepositoryPort(Protocol):
         subject_clearance_rank: int | None = None,
         classification_field_provided: bool = False,
         archived_at_provided: bool = False,
+        title_field_provided: bool = False,
     ) -> DossierDTO | None: ...
 
     def attach_artifact(
@@ -913,6 +916,10 @@ class TriageRepositoryPort(Protocol):
         status: TriageStatus | None = None,
         is_synthetic: bool | None = None,
         correlation_id: str | None = None,
+        min_rank: int | None = None,
+        max_rank: int | None = None,
+        owner_user_id: str | None = None,
+        allowed_compartments: frozenset[str] | None = None,
     ) -> PageResult[TriageItemDTO]: ...
 
     def promote_triage_item(
