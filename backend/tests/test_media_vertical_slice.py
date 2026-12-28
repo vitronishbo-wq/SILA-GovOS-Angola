@@ -292,6 +292,8 @@ class TestMediaVerticalSlice(unittest.TestCase):
                 audit_port=audit,
             )
             # Client-supplied human_validated=True alone is NOT trusted.
+            # With unified deterministic precedence, EPHEMERAL storage blocks promotion
+            # before the four_eyes_attestation gate.
             with self.assertRaises(MediaIngestHttpError) as ctx_unval:
                 controller.attempt_promotion(
                     asset_id=ingested["assetId"],
@@ -303,7 +305,7 @@ class TestMediaVerticalSlice(unittest.TestCase):
                     validation_note="Apenas cliente",
                 )
             self.assertEqual(ctx_unval.exception.status_code, 409)
-            self.assertEqual(ctx_unval.exception.code, "PROMOTION_REQUIRES_HUMAN_VALIDATION")
+            self.assertEqual(ctx_unval.exception.code, "PROMOTION_REQUIRES_PERSISTED_STORAGE")
 
             # After server-side human validation, EPHEMERAL storage barrier blocks promotion.
             controller.record_human_validation(
@@ -324,6 +326,53 @@ class TestMediaVerticalSlice(unittest.TestCase):
             self.assertEqual(ctx.exception.status_code, 409)
             self.assertEqual(ctx.exception.code, "PROMOTION_REQUIRES_PERSISTED_STORAGE")
             self.assertIn("MEDIA_PROMOTION_DENIED", [e.event for e in audit.events])
+
+            # Invalid requested_classification_rank values fail with 400 INVALID_PROMOTION_PAYLOAD
+            for bad_rank in (True, False, 1.5, float("nan"), 0, 5, "2"):
+                with self.assertRaises(MediaIngestHttpError) as ctx_bad:
+                    controller.attempt_promotion(
+                        asset_id=ingested["assetId"],
+                        actor="analyst.one",
+                        audit_port=audit,
+                        actor_authorized=True,
+                        actor_max_rank=4,
+                        requested_classification_rank=bad_rank,  # type: ignore[arg-type]
+                    )
+                self.assertEqual(ctx_bad.exception.status_code, 400)
+                self.assertEqual(ctx_bad.exception.code, "INVALID_PROMOTION_PAYLOAD")
+
+            # Upgrade above actor clearance is rejected with 403 PROMOTION_CLEARANCE_INSUFFICIENT
+            with self.assertRaises(MediaIngestHttpError) as ctx_up:
+                controller.attempt_promotion(
+                    asset_id=ingested["assetId"],
+                    actor="analyst.one",
+                    audit_port=audit,
+                    actor_authorized=True,
+                    actor_max_rank=1,
+                    requested_classification_rank=2,
+                )
+            self.assertEqual(ctx_up.exception.status_code, 403)
+            self.assertEqual(ctx_up.exception.code, "PROMOTION_CLEARANCE_INSUFFICIENT")
+
+            # Rank-2 asset downgrade to rank 1 is rejected with 403 PROMOTION_CLASSIFICATION_DOWNGRADE_FORBIDDEN
+            rank2 = controller.ingest_pdf(
+                filename="rank2-downgrade.pdf",
+                pdf_bytes=_make_text_pdf("RANK2"),
+                actor="analyst.one",
+                audit_port=audit,
+                classification_rank=2,
+            )
+            with self.assertRaises(MediaIngestHttpError) as ctx_dg:
+                controller.attempt_promotion(
+                    asset_id=rank2["assetId"],
+                    actor="analyst.one",
+                    audit_port=audit,
+                    actor_authorized=True,
+                    actor_max_rank=4,
+                    requested_classification_rank=1,
+                )
+            self.assertEqual(ctx_dg.exception.status_code, 403)
+            self.assertEqual(ctx_dg.exception.code, "PROMOTION_CLASSIFICATION_DOWNGRADE_FORBIDDEN")
 
     def test_task_jobs_lifecycle_and_malformed_or_scanned_pdf_handling(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -437,6 +486,162 @@ class TestMediaVerticalSlice(unittest.TestCase):
         for key in expected:
             self.assertIn(key, discovered)
         self.assertEqual(hashlib.sha256(raw).hexdigest(), hashlib.sha256(decode_pdf_base64(encoded)).hexdigest())
+
+    def test_promote_route_localized_payload_validation(self) -> None:
+        source = (BACKEND_DIR / "app" / "main.py").read_text(encoding="utf-8")
+        tree = ast.parse(source, filename="backend/app/main.py")
+
+        # Confirm no global RequestValidationError handler was added.
+        self.assertNotIn("RequestValidationError", source)
+
+        # Confirm promote_media_asset bypasses Pydantic body interception (no MediaPromoteRequest arg)
+        # and returns 400 INVALID_PROMOTION_PAYLOAD locally.
+        promote_fn = None
+        parse_fn = None
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name == "promote_media_asset":
+                promote_fn = node
+            elif isinstance(node, ast.FunctionDef) and node.name == "_parse_media_promote_payload":
+                parse_fn = node
+        self.assertIsNotNone(promote_fn)
+        self.assertIsNotNone(parse_fn)
+        arg_names = [a.arg for a in promote_fn.args.args]
+        self.assertNotIn("payload", arg_names)
+        self.assertIn("raw_body", arg_names)
+        self.assertIn("ctx", arg_names)
+
+        # Execute the pure validator extracted from main.py with stdlib json only.
+        import json as _json
+        from typing import Any as _Any
+
+        ns: dict[str, object] = {
+            "json": _json,
+            "Any": _Any,
+            "_MEDIA_PROMOTE_ALLOWED_KEYS": frozenset(
+                {"humanValidated", "validationNote", "requestedClassificationRank"}
+            ),
+            "_MEDIA_PROMOTE_MAX_BODY_BYTES": 65536,
+        }
+        exec(compile(ast.Module(body=[parse_fn], type_ignores=[]), "main.py", "exec"), ns)
+        parse_payload = ns["_parse_media_promote_payload"]
+
+        # Valid payloads (omitted, empty, valid fields)
+        self.assertEqual(parse_payload(b""), (None, None, None))
+        self.assertEqual(parse_payload(b"   "), (None, None, None))
+        self.assertEqual(parse_payload(b"{}"), (None, None, None))
+        self.assertEqual(
+            parse_payload(
+                b'{"humanValidated": true, "validationNote": "ok", "requestedClassificationRank": 2}'
+            ),
+            ("ok", 2, None),
+        )
+        self.assertEqual(parse_payload(b'{"validationNote": null}'), (None, None, None))
+        for valid_rank in (1, 2, 3, 4):
+            note, rank, err = parse_payload(
+                _json.dumps({"requestedClassificationRank": valid_rank}).encode("utf-8")
+            )
+            self.assertIsNone(err)
+            self.assertIsNone(note)
+            self.assertEqual(rank, valid_rank)
+
+        # Invalid payloads -> error string (mapped by promote_media_asset to HTTP 400 INVALID_PROMOTION_PAYLOAD)
+        invalid_payloads = [
+            b"{invalid json",
+            b"\xff\xfe",
+            b"[]" ,
+            b'"text"',
+            b"123",
+            b"true",
+            b"null",
+            b'{"extra": 1}',
+            b'{"storageStatus": "PERSISTED"}',
+            b'{"humanValidated": "true"}',
+            b'{"humanValidated": 1}',
+            b'{"humanValidated": null}',
+            b'{"validationNote": 123}',
+            _json.dumps({"validationNote": "x" * 501}).encode("utf-8"),
+            b'{"requestedClassificationRank": null}',
+            b'{"requestedClassificationRank": true}',
+            b'{"requestedClassificationRank": false}',
+            b'{"requestedClassificationRank": 1.5}',
+            b'{"requestedClassificationRank": 2.0}',
+            b'{"requestedClassificationRank": "2"}',
+            b'{"requestedClassificationRank": 0}',
+            b'{"requestedClassificationRank": -1}',
+            b'{"requestedClassificationRank": 5}',
+            b'{"requestedClassificationRank": []}',
+            b'{"requestedClassificationRank": {}}',
+            b'{"requestedClassificationRank": NaN}',
+            b'{"requestedClassificationRank": Infinity}',
+            b" " * 65537,
+        ]
+        for raw in invalid_payloads:
+            _note, _rank, err = parse_payload(raw)
+            self.assertIsInstance(err, str, f"Expected error for payload: {raw!r}")
+            self.assertTrue(len(err) > 0, f"Expected non-empty error for payload: {raw!r}")
+
+    def test_promote_route_openapi_metadata_declaration(self) -> None:
+        source = (BACKEND_DIR / "app" / "main.py").read_text(encoding="utf-8")
+        tree = ast.parse(source, filename="backend/app/main.py")
+
+        promote_dec = None
+        assignments: dict[str, ast.AST] = {}
+        allowed_keys: frozenset[str] | None = None
+        for node in tree.body:
+            if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                assignments[node.target.id] = node.value
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        assignments[target.id] = node.value
+            elif isinstance(node, ast.FunctionDef) and node.name == "promote_media_asset":
+                for dec in node.decorator_list:
+                    if (
+                        isinstance(dec, ast.Call)
+                        and isinstance(dec.func, ast.Attribute)
+                        and dec.func.attr == "post"
+                        and dec.args
+                        and isinstance(dec.args[0], ast.Constant)
+                        and dec.args[0].value == "/api/media/{asset_id}/promote"
+                    ):
+                        promote_dec = dec
+
+        self.assertIsNotNone(promote_dec)
+        kw_map = {kw.arg: kw.value for kw in promote_dec.keywords if kw.arg}
+        self.assertIn("openapi_extra", kw_map)
+        self.assertIn("responses", kw_map)
+        self.assertIsInstance(kw_map["openapi_extra"], ast.Name)
+        self.assertIsInstance(kw_map["responses"], ast.Name)
+
+        extra_val = ast.literal_eval(assignments[kw_map["openapi_extra"].id])
+        responses_val = ast.literal_eval(assignments[kw_map["responses"].id])
+        allowed_keys = frozenset(
+            ast.literal_eval(assignments["_MEDIA_PROMOTE_ALLOWED_KEYS"].args[0])  # type: ignore[attr-defined]
+        )
+
+        # Explicit JSON requestBody schema with strict allowed keys and no null on requestedClassificationRank
+        req_body = extra_val["requestBody"]
+        self.assertIs(req_body["required"], False)
+        schema = req_body["content"]["application/json"]["schema"]
+        self.assertEqual(schema["type"], "object")
+        self.assertIs(schema["additionalProperties"], False)
+        self.assertEqual(frozenset(schema["properties"].keys()), allowed_keys)
+
+        rank_schema = schema["properties"]["requestedClassificationRank"]
+        self.assertEqual(rank_schema["type"], "integer")
+        self.assertEqual(rank_schema["minimum"], 1)
+        self.assertEqual(rank_schema["maximum"], 4)
+
+        # Description must explicitly state humanValidated is ignored and never proof
+        hv_desc = schema["properties"]["humanValidated"]["description"].lower()
+        self.assertIn("ignorado", hv_desc)
+        self.assertIn("nunca", hv_desc)
+        self.assertIn("prova", hv_desc)
+
+        # Relevant HTTP response codes documented
+        for code in (400, 401, 403, 404, 409, 503):
+            self.assertIn(code, responses_val)
+            self.assertTrue(str(responses_val[code].get("description", "")).strip())
 
     def test_abac_and_clearance_precedence_before_ephemeral_storage(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

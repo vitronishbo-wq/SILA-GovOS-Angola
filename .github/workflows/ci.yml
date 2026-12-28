@@ -116,6 +116,9 @@ jobs:
       - name: Verify append-only role enforcement on PostgreSQL 16
         run: bash scripts/verify_append_only_role_pg16.sh
 
+      - name: Verify Phase B Media Persistence 0007 on PostgreSQL 16
+        run: bash scripts/verify_media_persistence_pg16.sh
+
   staging-dossiers-acceptance:
     needs: verify-core
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.run_staging_dossiers == 'true'

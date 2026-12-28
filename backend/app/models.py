@@ -4,6 +4,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CHAR,
     CheckConstraint,
@@ -137,6 +138,235 @@ class TaskJob(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     result_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+# ---------------------------------------------------------------------------
+# Incremental schema 0007_media_assets_persistence (active in versions/)
+# Strictly aligned with backend/alembic/versions/0007_media_assets_persistence.py
+# All foreign keys use ON DELETE RESTRICT. Zero TEXT[] / ARRAY / CASCADE.
+# ---------------------------------------------------------------------------
+
+
+class MediaAssetModel(Base):
+    __tablename__ = "media_assets"
+    __table_args__ = (
+        CheckConstraint("asset_id ~ '^asset-[a-f0-9]{16,64}$'", name="chk_media_assets_id_format"),
+        CheckConstraint("length(btrim(filename)) > 0", name="chk_media_assets_filename_nonempty"),
+        CheckConstraint(
+            "media_kind IN ('PDF','IMAGE','audio','VIDEO')",
+            name="chk_media_assets_kind",
+        ),
+        CheckConstraint(
+            "asset_origin IN ('ORIGINAL','SYNTHETIC')",
+            name="chk_media_assets_origin",
+        ),
+        CheckConstraint(
+            "storage_status IN ('PERSISTED','EPHEMERAL','FAILED')",
+            name="chk_media_assets_storage_status",
+        ),
+        CheckConstraint(
+            "length(btrim(storage_backend)) > 0",
+            name="chk_media_assets_storage_backend_nonempty",
+        ),
+        CheckConstraint("sha256 ~ '^[a-f0-9]{64}$'", name="chk_media_assets_sha256_format"),
+        CheckConstraint("byte_size > 0", name="chk_media_assets_byte_size_positive"),
+        CheckConstraint(
+            "object_key IS NULL OR object_key = substring(sha256, 1, 2) || '/' || sha256",
+            name="chk_media_assets_object_key_cas",
+        ),
+        CheckConstraint(
+            "storage_status <> 'PERSISTED' OR (object_key IS NOT NULL AND read_back_verified = TRUE)",
+            name="chk_media_assets_persisted_verified",
+        ),
+        CheckConstraint(
+            "processing_status IN ("
+            "'RECEIVED','STORED','COMPLETED','PARTIAL',"
+            "'UNAVAILABLE','NOT_CONFIGURED','FAILED','COMPENSATED'"
+            ")",
+            name="chk_media_assets_processing_status",
+        ),
+        CheckConstraint(
+            "extraction_status IN ('COMPLETED','PARTIAL','UNAVAILABLE','NOT_CONFIGURED','FAILED')",
+            name="chk_media_assets_extraction_status",
+        ),
+        CheckConstraint(
+            "ocr_status IS NULL OR ocr_status IN ('COMPLETED','PARTIAL','UNAVAILABLE','NOT_CONFIGURED','FAILED')",
+            name="chk_media_assets_ocr_status",
+        ),
+        CheckConstraint(
+            "transcription_status IS NULL OR transcription_status IN ('COMPLETED','PARTIAL','UNAVAILABLE','NOT_CONFIGURED','FAILED')",
+            name="chk_media_assets_transcription_status",
+        ),
+        CheckConstraint(
+            "extractor_mode IN ('REAL','DEMO','NONE')",
+            name="chk_media_assets_extractor_mode",
+        ),
+        CheckConstraint("classification_rank BETWEEN 1 AND 4", name="chk_media_assets_classification_rank"),
+        CheckConstraint(
+            "is_synthetic = (asset_origin = 'SYNTHETIC')",
+            name="chk_media_assets_synthetic_origin",
+        ),
+        CheckConstraint("promotion_allowed = FALSE", name="chk_media_assets_promotion_blocked"),
+        CheckConstraint("jsonb_typeof(provenance_json) = 'object'", name="chk_media_assets_provenance_object"),
+        CheckConstraint(
+            "jsonb_typeof(technical_metadata_json) = 'object'",
+            name="chk_media_assets_technical_object",
+        ),
+        CheckConstraint("length(btrim(created_by_actor)) > 0", name="chk_media_assets_actor_nonempty"),
+        CheckConstraint("isfinite(received_at_utc)", name="chk_media_assets_received_finite"),
+        CheckConstraint(
+            "isfinite(updated_at_utc) AND updated_at_utc >= received_at_utc",
+            name="chk_media_assets_updated_after_received",
+        ),
+        CheckConstraint(
+            "finished_at_utc IS NULL OR (isfinite(finished_at_utc) AND finished_at_utc >= received_at_utc)",
+            name="chk_media_assets_finished_after_received",
+        ),
+        UniqueConstraint("sha256", name="uq_media_assets_sha256"),
+        ForeignKeyConstraint(
+            ["created_by_user_id"],
+            ["users.id"],
+            name="fk_media_assets_created_by_user",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["job_id"],
+            ["task_jobs.id"],
+            name="fk_media_assets_job",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["received_audit_event_id"],
+            ["audit_events.id"],
+            name="fk_media_assets_received_audit",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["stored_audit_event_id"],
+            ["audit_events.id"],
+            name="fk_media_assets_stored_audit",
+            ondelete="RESTRICT",
+        ),
+        Index("ix_media_assets_status_received", "storage_status", text("received_at_utc DESC")),
+        Index("ix_media_assets_processing_status", "processing_status"),
+        Index("ix_media_assets_classification_rank", "classification_rank"),
+        Index("ix_media_assets_job_id", "job_id"),
+    )
+
+    asset_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    filename: Mapped[str] = mapped_column(String(220), nullable=False)
+    media_kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    asset_origin: Mapped[str] = mapped_column(String(16), nullable=False)
+    storage_status: Mapped[str] = mapped_column(String(16), nullable=False)
+    storage_backend: Mapped[str] = mapped_column(String(64), nullable=False)
+    object_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    sha256: Mapped[str] = mapped_column(CHAR(64), nullable=False)
+    byte_size: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    mime_verified: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    read_back_verified: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    processing_status: Mapped[str] = mapped_column(String(24), nullable=False)
+    extraction_status: Mapped[str] = mapped_column(String(24), nullable=False)
+    ocr_status: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    transcription_status: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    extractor_mode: Mapped[str] = mapped_column(String(16), nullable=False)
+    extractor_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    extractor_version: Mapped[str] = mapped_column(String(40), nullable=False)
+    classification_rank: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    is_synthetic: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    promotion_allowed: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    provenance_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    technical_metadata_json: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, default=dict, server_default=text("'{}'::jsonb"), nullable=False
+    )
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_detail: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    created_by_actor: Mapped[str] = mapped_column(String(120), nullable=False)
+    job_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    received_audit_event_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    stored_audit_event_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    received_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, server_default=text("now()"), nullable=False
+    )
+    updated_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, server_default=text("now()"), nullable=False
+    )
+    finished_at_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class MediaAssetCompartmentModel(Base):
+    __tablename__ = "media_asset_compartments"
+    __table_args__ = (
+        CheckConstraint(
+            "compartment_code ~ '^[A-Z0-9][A-Z0-9_-]{1,63}$'",
+            name="chk_media_asset_comp_code",
+        ),
+        CheckConstraint(
+            "length(btrim(assigned_by_actor)) > 0",
+            name="chk_media_asset_comp_actor_nonempty",
+        ),
+        CheckConstraint("isfinite(assigned_at_utc)", name="chk_media_asset_comp_assigned_finite"),
+        ForeignKeyConstraint(
+            ["asset_id"],
+            ["media_assets.asset_id"],
+            name="fk_media_asset_comp_asset",
+            ondelete="RESTRICT",
+        ),
+        Index("ix_media_asset_compartments_code", "compartment_code"),
+    )
+
+    asset_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    compartment_code: Mapped[str] = mapped_column(String(64), primary_key=True)
+    assigned_by_actor: Mapped[str] = mapped_column(String(120), nullable=False)
+    assigned_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, server_default=text("now()"), nullable=False
+    )
+
+
+class MediaAssetAttestationModel(Base):
+    __tablename__ = "media_asset_attestations"
+    __table_args__ = (
+        CheckConstraint(
+            "length(btrim(attestor_actor)) > 0",
+            name="chk_media_asset_att_actor_nonempty",
+        ),
+        CheckConstraint("isfinite(recorded_at_utc)", name="chk_media_asset_att_recorded_finite"),
+        ForeignKeyConstraint(
+            ["asset_id"],
+            ["media_assets.asset_id"],
+            name="fk_media_asset_att_asset",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["attestor_user_id"],
+            ["users.id"],
+            name="fk_media_asset_att_user",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["audit_event_id"],
+            ["audit_events.id"],
+            name="fk_media_asset_att_audit",
+            ondelete="RESTRICT",
+        ),
+        Index("ix_media_asset_attestations_asset", "asset_id", text("recorded_at_utc DESC")),
+    )
+
+    attestation_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    asset_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    attestor_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    attestor_actor: Mapped[str] = mapped_column(String(120), nullable=False)
+    note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    audit_event_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    recorded_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, server_default=text("now()"), nullable=False
+    )
 
 
 # ---------------------------------------------------------------------------

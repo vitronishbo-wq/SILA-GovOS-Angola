@@ -505,45 +505,158 @@ def validate_transcription_result(result: TranscriptionResult) -> None:
         )
 
 
+def _normalize_actor_id(value: str | None) -> str:
+    return value.strip().lower() if isinstance(value, str) else ""
+
+
 def evaluate_promotion_eligibility(req: PromotionCheckRequest) -> PromotionCheckDecision:
-    """Fail-closed pure policy check for asset promotion.
+    """Fail-closed pure policy check aligned with TS `evaluatePromotionReadiness`.
+
+    Evaluates gates in deterministic precedence order:
+    `clearance_match` -> `integrity_verified` -> `storage_persisted` -> `four_eyes_attestation`.
+
+    Client-supplied `req.human_validated` is explicitly ignored; only verifiable
+    server-side attestation (`req.validator_actor`) counts, and self-approval
+    against `asset.created_by` or `req.actor_id` is rejected.
 
     Stage 1 does NOT implement effective promotion; even when every precondition
     is satisfied, this function explicitly refuses execution with
     `PROMOTION_NOT_ENABLED_IN_STAGE_1`.
     """
+    _ = req.human_validated
+
     if not req.actor_authorized:
+        clearance_gate: dict[str, object] = {
+            "id": "clearance_match",
+            "label": "Autorização & credenciação",
+            "ok": False,
+            "code": "PROMOTION_UNAUTHORIZED",
+            "detail": "Actor não autorizado para promover activos de mídia.",
+        }
+    elif (
+        not isinstance(req.required_classification_rank, int)
+        or isinstance(req.required_classification_rank, bool)
+        or not (1 <= req.required_classification_rank <= 4)
+    ):
+        clearance_gate = {
+            "id": "clearance_match",
+            "label": "Autorização & credenciação",
+            "ok": False,
+            "code": "INVALID_PROMOTION_PAYLOAD",
+            "detail": "requestedClassificationRank deve ser um inteiro entre 1 e 4.",
+        }
+    elif req.required_classification_rank < req.asset.classification_rank:
+        clearance_gate = {
+            "id": "clearance_match",
+            "label": "Autorização & credenciação",
+            "ok": False,
+            "code": "PROMOTION_CLASSIFICATION_DOWNGRADE_FORBIDDEN",
+            "detail": "Promoção bloqueada: rebaixamento de classificação não permitido.",
+        }
+    elif req.actor_max_rank < req.required_classification_rank:
+        clearance_gate = {
+            "id": "clearance_match",
+            "label": "Autorização & credenciação",
+            "ok": False,
+            "code": "PROMOTION_CLEARANCE_INSUFFICIENT",
+            "detail": "Credenciação insuficiente para promover este activo classificado.",
+        }
+    else:
+        clearance_gate = {
+            "id": "clearance_match",
+            "label": "Autorização & credenciação",
+            "ok": True,
+            "code": None,
+            "detail": "Credenciação compatível com a classificação do activo.",
+        }
+
+    sha_ok = (
+        isinstance(req.asset.sha256, str)
+        and is_valid_sha256_hex(req.asset.sha256.lower())
+        and isinstance(req.asset.byte_size, int)
+        and not isinstance(req.asset.byte_size, bool)
+        and req.asset.byte_size > 0
+    )
+    integrity_gate: dict[str, object] = (
+        {
+            "id": "integrity_verified",
+            "label": "Integridade SHA-256",
+            "ok": True,
+            "code": None,
+            "detail": "Resumo SHA-256 e dimensão do activo válidos.",
+        }
+        if sha_ok
+        else {
+            "id": "integrity_verified",
+            "label": "Integridade SHA-256",
+            "ok": False,
+            "code": "PROMOTION_INTEGRITY_FAILED",
+            "detail": "Integridade SHA-256 ou tamanho do activo não verificado.",
+        }
+    )
+
+    storage_gate: dict[str, object] = (
+        {
+            "id": "storage_persisted",
+            "label": "Armazenamento persistente",
+            "ok": True,
+            "code": None,
+            "detail": "Armazenamento persistente confirmado.",
+        }
+        if req.asset.storage_status == StorageStatus.PERSISTED
+        else {
+            "id": "storage_persisted",
+            "label": "Armazenamento persistente",
+            "ok": False,
+            "code": "PROMOTION_REQUIRES_PERSISTED_STORAGE",
+            "detail": "Promoção bloqueada: requer armazenamento persistente confirmado (read-back).",
+        }
+    )
+
+    attestor_norm = _normalize_actor_id(req.validator_actor)
+    owner_norm = _normalize_actor_id(req.asset.created_by)
+    actor_norm = _normalize_actor_id(req.actor_id)
+    if not attestor_norm:
+        four_eyes_gate: dict[str, object] = {
+            "id": "four_eyes_attestation",
+            "label": "Atestação humana independente (4 olhos)",
+            "ok": False,
+            "code": "PROMOTION_REQUIRES_HUMAN_VALIDATION",
+            "detail": "Promoção requer atestação humana registada no servidor.",
+        }
+    elif attestor_norm == owner_norm or (actor_norm and attestor_norm == actor_norm):
+        four_eyes_gate = {
+            "id": "four_eyes_attestation",
+            "label": "Atestação humana independente (4 olhos)",
+            "ok": False,
+            "code": "PROMOTION_SELF_APPROVAL_FORBIDDEN",
+            "detail": (
+                "Auto-aprovação bloqueada: o atestador deve ser distinto do "
+                "remetente e do requerente."
+            ),
+        }
+    else:
+        four_eyes_gate = {
+            "id": "four_eyes_attestation",
+            "label": "Atestação humana independente (4 olhos)",
+            "ok": True,
+            "code": None,
+            "detail": "Atestação humana independente verificada no servidor.",
+        }
+
+    gates = (clearance_gate, integrity_gate, storage_gate, four_eyes_gate)
+    first_failed = next((gate for gate in gates if not gate["ok"]), None)
+    if first_failed is not None:
         return PromotionCheckDecision(
             allowed=False,
-            reason_code="PROMOTION_UNAUTHORIZED",
-            detail="Promoção bloqueada: autorização efectiva ausente.",
+            reason_code=str(first_failed["code"]),
+            detail=str(first_failed["detail"]),
+            gates=gates,
         )
-    if req.required_classification_rank < req.asset.classification_rank:
-        return PromotionCheckDecision(
-            allowed=False,
-            reason_code="PROMOTION_CLASSIFICATION_DOWNGRADE_FORBIDDEN",
-            detail="Promoção bloqueada: rebaixamento de classificação não permitido.",
-        )
-    if req.actor_max_rank < req.required_classification_rank:
-        return PromotionCheckDecision(
-            allowed=False,
-            reason_code="PROMOTION_CLEARANCE_INSUFFICIENT",
-            detail="Promoção bloqueada: credenciação insuficiente para a classificação exigida.",
-        )
-    if not req.human_validated or not (req.validator_actor or "").strip():
-        return PromotionCheckDecision(
-            allowed=False,
-            reason_code="PROMOTION_REQUIRES_HUMAN_VALIDATION",
-            detail="Promoção bloqueada: validação humana explícita obrigatória.",
-        )
-    if req.asset.storage_status != StorageStatus.PERSISTED:
-        return PromotionCheckDecision(
-            allowed=False,
-            reason_code="PROMOTION_REQUIRES_PERSISTED_STORAGE",
-            detail="Promoção bloqueada: requer armazenamento persistente confirmado (read-back).",
-        )
+
     return PromotionCheckDecision(
         allowed=False,
         reason_code="PROMOTION_NOT_ENABLED_IN_STAGE_1",
         detail="Promoção efectiva não implementada na Etapa 1 (apenas fundação vertical PDF).",
+        gates=gates,
     )

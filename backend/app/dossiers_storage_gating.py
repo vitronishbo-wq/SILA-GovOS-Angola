@@ -6,7 +6,8 @@ Mirrors the ADR-0001 ``CLEARANCE_PROVIDER_ENABLED`` pattern:
   ``DossiersStorageActivationError``.
 - ``"true"`` requires verified preconditions before serving traffic:
   1. Non-None SQLAlchemy ``session_factory``.
-  2. Alembic revision strictly equal to ``'0006_dossiers_triage'``.
+  2. Single Alembic revision equal to ``'0006_dossiers_triage'`` or its
+     validated descendant ``'0007_media_assets_persistence'``.
   3. All 8 tables created by ``0006_dossiers_triage`` present in ``public``.
   4. ``public.audit_events`` present with ``INSERT`` privilege for ``current_user``.
 """
@@ -20,6 +21,12 @@ from .dossiers_triage_ports import DOSSIER_TRIAGE_PAGE_DEFAULT
 
 ENV_DOSSIERS_STORAGE_ENABLED: Final[str] = "DOSSIERS_STORAGE_ENABLED"
 REQUIRED_DOSSIERS_ALEMBIC_REVISION: Final[str] = "0006_dossiers_triage"
+SUPPORTED_DOSSIERS_ALEMBIC_REVISIONS: Final[frozenset[str]] = frozenset(
+    {
+        REQUIRED_DOSSIERS_ALEMBIC_REVISION,
+        "0007_media_assets_persistence",
+    }
+)
 REQUIRED_DOSSIERS_TABLES: Final[tuple[str, ...]] = (
     "dossiers",
     "triage_items",
@@ -116,10 +123,10 @@ def verify_dossiers_storage_preconditions(
         revs = list(
             session.execute(text("SELECT version_num FROM alembic_version LIMIT 2")).scalars().all()
         )
-        if revs != [REQUIRED_DOSSIERS_ALEMBIC_REVISION]:
+        if len(revs) != 1 or revs[0] not in SUPPORTED_DOSSIERS_ALEMBIC_REVISIONS:
             raise DossiersStorageActivationError(
                 f"{ENV_DOSSIERS_STORAGE_ENABLED}=true bloqueado: schema Alembic deve ser "
-                f"'{REQUIRED_DOSSIERS_ALEMBIC_REVISION}' (actual: {revs})."
+                f"único e em {sorted(SUPPORTED_DOSSIERS_ALEMBIC_REVISIONS)} (actual: {revs})."
             )
         for table_name in REQUIRED_DOSSIERS_TABLES:
             exists = bool(

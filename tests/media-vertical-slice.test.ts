@@ -284,16 +284,35 @@ test('End-to-end PDF reception: EPHEMERAL badge, SHA-256 dedup, concurrency, tas
     const promoteExtraBody = (await rPromoteExtra.json()) as { code: string };
     assert.equal(promoteExtraBody.code, 'INVALID_PROMOTION_PAYLOAD');
 
-    // Client-supplied humanValidated: true alone is NOT trusted -> 409 PROMOTION_REQUIRES_HUMAN_VALIDATION
+    // Client-supplied humanValidated: true alone is NOT trusted.
+    // Unified contract keeps identical precedence across ingest, GET and promote:
+    // EPHEMERAL storage blocks promotion while four_eyes_attestation gate reports missing attestation.
     const rPromoteUnvalidated = await fetch(`${baseUrl}/api/media/${assetId}/promote`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ humanValidated: true, validationNote: 'cliente' }),
     });
     assert.equal(rPromoteUnvalidated.status, 409);
-    const unvalidatedBody = (await rPromoteUnvalidated.json()) as { code: string; promotionAllowed: boolean };
-    assert.equal(unvalidatedBody.code, 'PROMOTION_REQUIRES_HUMAN_VALIDATION');
+    const unvalidatedBody = (await rPromoteUnvalidated.json()) as {
+      code: string;
+      primaryBlocker: string;
+      promotionAllowed: boolean;
+      gates: Array<{ id: string; ok: boolean; code: string | null }>;
+    };
+    assert.equal(unvalidatedBody.code, 'PROMOTION_REQUIRES_PERSISTED_STORAGE');
+    assert.equal(unvalidatedBody.primaryBlocker, 'PROMOTION_REQUIRES_PERSISTED_STORAGE');
     assert.equal(unvalidatedBody.promotionAllowed, false);
+    assert.equal(unvalidatedBody.primaryBlocker, canonical.promotionBlockedReason);
+    const fourEyesGate = unvalidatedBody.gates.find((g) => g.id === 'four_eyes_attestation');
+    assert.ok(fourEyesGate);
+    assert.equal(fourEyesGate.ok, false);
+    assert.equal(fourEyesGate.code, 'PROMOTION_REQUIRES_HUMAN_VALIDATION');
+    const getReadiness = getBody.data.promotionReadiness as {
+      primaryBlocker: string;
+      gates: Array<{ id: string; ok: boolean; code: string | null }>;
+    };
+    assert.equal(getReadiness.primaryBlocker, unvalidatedBody.primaryBlocker);
+    assert.deepEqual(getReadiness.gates, unvalidatedBody.gates);
 
     // Server-side human validation recorded, still blocked by EPHEMERAL storage barrier
     mediaService.recordHumanValidation(assetId, 'reviewer.one', 'verificado');
@@ -415,13 +434,19 @@ test('Audit failure on MEDIA_RECEIVED aborts fail-closed with 503 AUDIT_LOG_FAIL
   }
 });
 
-test('DocumentWindowBody exposes EPHEMERAL reception badge and fail-closed promotion guard', () => {
+test('DocumentWindowBody exposes EPHEMERAL reception badge, honest media listing states, and read-only promotion gates', () => {
   const wm = fs.readFileSync(path.join(process.cwd(), 'src/components/WindowManager.tsx'), 'utf8');
   assert.match(wm, /RECEPÇÃO EFÉMERA \(NÃO PERSISTIDA\)/);
   assert.match(wm, /hasPermission\('media:ingest'\)/);
   assert.match(wm, /apiClient\.ingestMediaPdf/);
-  assert.match(wm, /apiClient\.promoteMediaAsset/);
+  assert.doesNotMatch(wm, /listMediaAssets\(\)\.catch\(\(\) => null\)/);
+  assert.doesNotMatch(wm, /humanValidated:\s*false/);
+  assert.doesNotMatch(wm, /apiClient\.promoteMediaAsset/);
   assert.match(wm, /data-testid="media-storage-badge"/);
+  assert.match(wm, /data-testid="media-promotion-gates"/);
+  assert.match(wm, /data-testid="media-loading-state"/);
+  assert.match(wm, /data-testid="media-empty-state"/);
+  assert.match(wm, /data-testid="media-error-state"/);
   assert.match(wm, /activeMedia\.storageStatus === 'EPHEMERAL'/);
   assert.match(wm, /FICTÍCIO/);
 });

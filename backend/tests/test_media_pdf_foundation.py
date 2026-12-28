@@ -560,12 +560,122 @@ class MediaPdfFoundationTests(unittest.TestCase):
                 actor_authorized=True,
                 actor_max_rank=4,
                 required_classification_rank=2,
+                actor_id="operator.two",
             )
         )
         self.assertFalse(ephemeral.allowed)
         self.assertEqual(ephemeral.reason_code, "PROMOTION_REQUIRES_PERSISTED_STORAGE")
+        self.assertEqual(
+            [g["id"] for g in ephemeral.gates],
+            [
+                "clearance_match",
+                "integrity_verified",
+                "storage_persisted",
+                "four_eyes_attestation",
+            ],
+        )
+
+        # EPHEMERAL without server attestation keeps storage_persisted as primary blocker
+        # while reporting four_eyes_attestation missing (ignoring human_validated=True).
+        ephemeral_no_att = evaluate_promotion_eligibility(
+            PromotionCheckRequest(
+                asset=base_asset,
+                human_validated=True,
+                validator_actor=None,
+                validation_note="client-only",
+                actor_authorized=True,
+                actor_max_rank=4,
+                required_classification_rank=2,
+                actor_id="operator.two",
+            )
+        )
+        self.assertFalse(ephemeral_no_att.allowed)
+        self.assertEqual(ephemeral_no_att.reason_code, "PROMOTION_REQUIRES_PERSISTED_STORAGE")
+        self.assertEqual(
+            ephemeral_no_att.gates[3]["code"], "PROMOTION_REQUIRES_HUMAN_VALIDATION"
+        )
 
         persisted = MediaAsset(**{**base_asset.__dict__, "storage_status": StorageStatus.PERSISTED})
+        # Client-supplied human_validated=True without validator_actor is ignored.
+        self.assertEqual(
+            evaluate_promotion_eligibility(
+                PromotionCheckRequest(
+                    asset=persisted,
+                    human_validated=True,
+                    validator_actor=None,
+                    validation_note="client-spoof",
+                    actor_authorized=True,
+                    actor_max_rank=4,
+                    required_classification_rank=2,
+                    actor_id="operator.two",
+                )
+            ).reason_code,
+            "PROMOTION_REQUIRES_HUMAN_VALIDATION",
+        )
+        # Invalid SHA-256 or byte_size <= 0 fails integrity_verified before storage/four-eyes.
+        bad_sha = MediaAsset(**{**persisted.__dict__, "sha256": "invalid"})
+        self.assertEqual(
+            evaluate_promotion_eligibility(
+                PromotionCheckRequest(
+                    asset=bad_sha,
+                    human_validated=True,
+                    validator_actor="supervisor",
+                    validation_note="ok",
+                    actor_authorized=True,
+                    actor_max_rank=4,
+                    required_classification_rank=2,
+                    actor_id="operator.two",
+                )
+            ).reason_code,
+            "PROMOTION_INTEGRITY_FAILED",
+        )
+        zero_bytes = MediaAsset(**{**persisted.__dict__, "byte_size": 0})
+        self.assertEqual(
+            evaluate_promotion_eligibility(
+                PromotionCheckRequest(
+                    asset=zero_bytes,
+                    human_validated=True,
+                    validator_actor="supervisor",
+                    validation_note="ok",
+                    actor_authorized=True,
+                    actor_max_rank=4,
+                    required_classification_rank=2,
+                    actor_id="operator.two",
+                )
+            ).reason_code,
+            "PROMOTION_INTEGRITY_FAILED",
+        )
+        # Self-approval by owner or requester is rejected (case-insensitive).
+        self.assertEqual(
+            evaluate_promotion_eligibility(
+                PromotionCheckRequest(
+                    asset=persisted,
+                    human_validated=True,
+                    validator_actor="ANALYST.ONE",
+                    validation_note="self-owner",
+                    actor_authorized=True,
+                    actor_max_rank=4,
+                    required_classification_rank=2,
+                    actor_id="operator.two",
+                )
+            ).reason_code,
+            "PROMOTION_SELF_APPROVAL_FORBIDDEN",
+        )
+        self.assertEqual(
+            evaluate_promotion_eligibility(
+                PromotionCheckRequest(
+                    asset=persisted,
+                    human_validated=True,
+                    validator_actor="operator.two",
+                    validation_note="self-actor",
+                    actor_authorized=True,
+                    actor_max_rank=4,
+                    required_classification_rank=2,
+                    actor_id="OPERATOR.TWO",
+                )
+            ).reason_code,
+            "PROMOTION_SELF_APPROVAL_FORBIDDEN",
+        )
         self.assertEqual(
             evaluate_promotion_eligibility(
                 PromotionCheckRequest(
@@ -608,20 +718,59 @@ class MediaPdfFoundationTests(unittest.TestCase):
             ).reason_code,
             "PROMOTION_CLEARANCE_INSUFFICIENT",
         )
-        # Even with every precondition satisfied, Stage 1 explicitly refuses effective promotion.
+        # Invalid required_classification_rank values fail closed with INVALID_PROMOTION_PAYLOAD.
+        for bad_rank in (True, False, 1.5, float("nan"), 0, 5, "2"):
+            bad_req = evaluate_promotion_eligibility(
+                PromotionCheckRequest(
+                    asset=persisted,
+                    human_validated=True,
+                    validator_actor="supervisor",
+                    validation_note="bad",
+                    actor_authorized=True,
+                    actor_max_rank=4,
+                    required_classification_rank=bad_rank,  # type: ignore[arg-type]
+                    actor_id="operator.two",
+                )
+            )
+            self.assertFalse(bad_req.allowed)
+            self.assertEqual(bad_req.reason_code, "INVALID_PROMOTION_PAYLOAD")
+            self.assertEqual(bad_req.gates[0]["code"], "INVALID_PROMOTION_PAYLOAD")
+
+        # Upgrade request above actor clearance is still rejected.
+        rank1_persisted = MediaAsset(**{**persisted.__dict__, "classification_rank": 1})
+        self.assertEqual(
+            evaluate_promotion_eligibility(
+                PromotionCheckRequest(
+                    asset=rank1_persisted,
+                    human_validated=True,
+                    validator_actor="supervisor",
+                    validation_note="upgrade",
+                    actor_authorized=True,
+                    actor_max_rank=1,
+                    required_classification_rank=2,
+                    actor_id="operator.two",
+                )
+            ).reason_code,
+            "PROMOTION_CLEARANCE_INSUFFICIENT",
+        )
+
+        # Even with every precondition satisfied (and independent server attestation),
+        # Stage 1 explicitly refuses effective promotion even if client flag is False.
         all_ok = evaluate_promotion_eligibility(
             PromotionCheckRequest(
                 asset=persisted,
-                human_validated=True,
+                human_validated=False,
                 validator_actor="supervisor",
                 validation_note="validated",
                 actor_authorized=True,
                 actor_max_rank=4,
                 required_classification_rank=2,
+                actor_id="operator.two",
             )
         )
         self.assertFalse(all_ok.allowed)
         self.assertEqual(all_ok.reason_code, "PROMOTION_NOT_ENABLED_IN_STAGE_1")
+        self.assertTrue(all(g["ok"] for g in all_ok.gates))
 
     def test_negative_audit_failure_aborts_ingestion_before_storing_bytes(self) -> None:
         pdf_bytes = b"%PDF-1.4\n%audit-fail\n%%EOF\n"

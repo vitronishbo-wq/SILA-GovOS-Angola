@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Any, Protocol
 
 from .contracts import (
     AudioMetadata,
@@ -143,3 +143,44 @@ class MediaJobPort(Protocol):
         result_summary: str | None = None,
     ) -> MediaJobRecord:
         ...
+
+
+class MediaAssetRepository(Protocol):
+    """Port for durable metadata persistence of media assets, compartments, and attestations."""
+
+    def get_by_asset_id(self, asset_id: str) -> dict[str, Any] | None:
+        ...
+
+    def get_by_sha256(self, sha256: str) -> dict[str, Any] | None:
+        ...
+
+    def save_received_asset(
+        self,
+        record: dict[str, Any],
+        *,
+        compartments: tuple[str, ...] = (),
+    ) -> dict[str, Any]:
+        ...
+
+    def update_storage_and_processing(self, asset_id: str, **updates: Any) -> dict[str, Any]:
+        ...
+
+    def list_assets(self, *, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+        ...
+
+    def list_compartments(self, asset_id: str) -> tuple[str, ...]:
+        ...
+
+    def record_attestation(
+        self,
+        asset_id: str,
+        *,
+        attestor_actor: str,
+        note: str | None = None,
+        audit_event_id: str | None = None,
+    ) -> None:
+        ...
+
+    def list_attestations(self, asset_id: str) -> tuple[str, ...]:
+        ...
+

@@ -11,7 +11,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session, sessionmaker
 from urllib.parse import urlparse
@@ -2254,8 +2254,28 @@ class MediaIngestRequest(BaseModel):
 class MediaPromoteRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    humanValidated: bool = Field(default=False)
-    validationNote: str | None = Field(default=None, max_length=500)
+    humanValidated: bool = Field(
+        default=False,
+        description=(
+            "Campo opcional ignorado pelo servidor; nunca constitui prova de validação "
+            "humana. Apenas atestação independente registada no servidor é aceite."
+        ),
+    )
+    validationNote: str | None = Field(
+        default=None,
+        max_length=500,
+        description="Nota opcional de contexto (até 500 caracteres).",
+    )
+    requestedClassificationRank: StrictInt | None = Field(
+        default=None,
+        ge=1,
+        le=4,
+        description=(
+            "Classificação alvo opcional (inteiro 1..4). Quando omitido, assume a "
+            "classificação actual do activo. Valores explícitos null, booleanos, "
+            "decimais ou fora de 1..4 devolvem HTTP 400 INVALID_PROMOTION_PAYLOAD."
+        ),
+    )
 
 
 @app.post("/api/media/ingest")
@@ -2359,15 +2379,175 @@ def get_media_asset(
     return _envelope(found)
 
 
-@app.post("/api/media/{asset_id}/promote")
+_MEDIA_PROMOTE_ALLOWED_KEYS = frozenset(
+    {"humanValidated", "validationNote", "requestedClassificationRank"}
+)
+_MEDIA_PROMOTE_MAX_BODY_BYTES = 65536
+
+
+async def _read_media_promote_raw_body(request: Request) -> bytes:
+    return await request.body()
+
+
+def _parse_media_promote_payload(
+    raw_bytes: bytes,
+) -> tuple[str | None, int | None, str | None]:
+    """Validate POST /api/media/{asset_id}/promote body locally as HTTP 400.
+
+    Returns `(validation_note, requested_classification_rank, error_message)`.
+    When `error_message` is not None, the endpoint returns 400 INVALID_PROMOTION_PAYLOAD.
+    """
+    if len(raw_bytes) > _MEDIA_PROMOTE_MAX_BODY_BYTES:
+        return None, None, "Payload de promoção excede o limite permitido."
+    if not raw_bytes or not raw_bytes.strip():
+        return None, None, None
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, None, "Payload de promoção inválido (codificação UTF-8 inválida)."
+
+    def _reject_constant(token: str) -> Any:
+        raise ValueError(f"Constante JSON não permitida: {token}")
+
+    try:
+        body = json.loads(text, parse_constant=_reject_constant)
+    except (ValueError, json.JSONDecodeError):
+        return None, None, "Payload de promoção inválido."
+
+    if not isinstance(body, dict):
+        return None, None, "Payload de promoção inválido."
+
+    extra_keys = sorted(k for k in body.keys() if k not in _MEDIA_PROMOTE_ALLOWED_KEYS)
+    if extra_keys:
+        return (
+            None,
+            None,
+            f"Campos não permitidos no payload de promoção: {', '.join(extra_keys)}.",
+        )
+
+    if "humanValidated" in body and not isinstance(body["humanValidated"], bool):
+        return None, None, "humanValidated deve ser booleano."
+
+    validation_note: str | None = None
+    if "validationNote" in body:
+        raw_note = body["validationNote"]
+        if raw_note is not None and (not isinstance(raw_note, str) or len(raw_note) > 500):
+            return None, None, "validationNote deve ser texto até 500 caracteres."
+        validation_note = raw_note
+
+    requested_rank: int | None = None
+    if "requestedClassificationRank" in body:
+        raw_rank = body["requestedClassificationRank"]
+        if (
+            not isinstance(raw_rank, int)
+            or isinstance(raw_rank, bool)
+            or not (1 <= raw_rank <= 4)
+        ):
+            return None, None, "requestedClassificationRank deve ser um inteiro entre 1 e 4."
+        requested_rank = raw_rank
+
+    return validation_note, requested_rank, None
+
+
+_MEDIA_PROMOTE_OPENAPI_EXTRA: dict[str, Any] = {
+    "requestBody": {
+        "required": False,
+        "description": (
+            "Corpo JSON opcional validado manualmente no endpoint (sem intercepção "
+            "422 do Pydantic). Campos desconhecidos, tipos inválidos ou corpo > 64 KiB "
+            "devolvem HTTP 400 INVALID_PROMOTION_PAYLOAD."
+        ),
+        "content": {
+            "application/json": {
+                "schema": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "humanValidated": {
+                            "type": "boolean",
+                            "description": (
+                                "Campo opcional ignorado pelo servidor; nunca constitui "
+                                "prova de validação humana. Apenas atestação independente "
+                                "(4 olhos) registada no servidor é aceite."
+                            ),
+                        },
+                        "validationNote": {
+                            "anyOf": [
+                                {"type": "string", "maxLength": 500},
+                                {"type": "null"},
+                            ],
+                            "description": "Nota opcional de contexto (até 500 caracteres).",
+                        },
+                        "requestedClassificationRank": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 4,
+                            "description": (
+                                "Classificação alvo opcional (inteiro 1..4). Quando omitido, "
+                                "assume a classificação actual do activo. Explicitamente null, "
+                                "booleanos, decimais ou valores fora de 1..4 devolvem "
+                                "HTTP 400 INVALID_PROMOTION_PAYLOAD."
+                            ),
+                        },
+                    },
+                }
+            }
+        },
+    }
+}
+
+_MEDIA_PROMOTE_RESPONSES: dict[int | str, dict[str, Any]] = {
+    400: {
+        "description": (
+            "INVALID_PROMOTION_PAYLOAD — JSON/UTF-8 inválido, corpo acima de 64 KiB, "
+            "campos desconhecidos, tipos inválidos, booleanos, decimais, null explícito "
+            "ou requestedClassificationRank fora de 1..4."
+        )
+    },
+    401: {"description": "Autenticação obrigatória (sessão ausente ou inválida)."},
+    403: {
+        "description": (
+            "Acesso negado (RBAC metadata:write ausente, PROMOTION_UNAUTHORIZED, "
+            "PROMOTION_CLASSIFICATION_DOWNGRADE_FORBIDDEN ou PROMOTION_CLEARANCE_INSUFFICIENT)."
+        )
+    },
+    404: {"description": "MEDIA_NOT_FOUND — activo de mídia não encontrado ou ID inválido."},
+    409: {
+        "description": (
+            "Promoção bloqueada (PROMOTION_INTEGRITY_FAILED, PROMOTION_REQUIRES_PERSISTED_STORAGE, "
+            "PROMOTION_REQUIRES_HUMAN_VALIDATION, PROMOTION_SELF_APPROVAL_FORBIDDEN ou "
+            "PROMOTION_NOT_ENABLED_IN_STAGE_1)."
+        )
+    },
+    503: {
+        "description": "AUDIT_LOG_FAILED — falha fail-closed ao persistir auditoria."
+    },
+}
+
+
+@app.post(
+    "/api/media/{asset_id}/promote",
+    openapi_extra=_MEDIA_PROMOTE_OPENAPI_EXTRA,
+    responses=_MEDIA_PROMOTE_RESPONSES,
+)
 def promote_media_asset(
     asset_id: str,
-    payload: MediaPromoteRequest,
     request: Request,
     ctx=Depends(_require_permission("metadata:write")),
+    raw_body: bytes = Depends(_read_media_promote_raw_body),
     db: Session = Depends(get_db),
 ):
     sess, user, perms = ctx
+    validation_note, requested_rank, parse_error = _parse_media_promote_payload(raw_body)
+    if parse_error is not None:
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": parse_error,
+                "code": "INVALID_PROMOTION_PAYLOAD",
+                "promotionAllowed": False,
+            },
+        )
     if not is_valid_asset_id(asset_id) or MEDIA_CONTROLLER.get_asset(asset_id) is None:
         return JSONResponse(
             status_code=404,
@@ -2404,7 +2584,8 @@ def promote_media_asset(
             actor_authorized=bool(authz_decision.allowed),
             actor_max_rank=int(subject.clearance_rank),
             human_validated=False,
-            validation_note=payload.validationNote,
+            validation_note=validation_note,
+            requested_classification_rank=requested_rank,
         )
     except MediaIngestHttpError as exc:
         return JSONResponse(

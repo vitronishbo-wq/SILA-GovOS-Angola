@@ -1624,6 +1624,17 @@ class MediaVerticalSliceController:
 
         asset = _asset_from_record(record)
         effective_human_validated = server_validator is not None
+        if requested_classification_rank is not None:
+            if (
+                not isinstance(requested_classification_rank, int)
+                or isinstance(requested_classification_rank, bool)
+                or not (1 <= requested_classification_rank <= 4)
+            ):
+                raise MediaIngestHttpError(
+                    400,
+                    "INVALID_PROMOTION_PAYLOAD",
+                    "requestedClassificationRank deve ser um inteiro entre 1 e 4.",
+                )
         required_rank = (
             asset.classification_rank
             if requested_classification_rank is None
@@ -1638,15 +1649,21 @@ class MediaVerticalSliceController:
             actor_authorized=actor_authorized,
             actor_max_rank=actor_max_rank,
             required_classification_rank=required_rank,
+            actor_id=actor,
         )
         try:
             decision = service.check_promotion_guard(req=req, actor=actor)
         except CustodyAuditError as exc:
             raise MediaIngestHttpError(503, exc.code, exc.message) from exc
 
-        status_code = 403 if decision.reason_code in {
+        if decision.reason_code == "INVALID_PROMOTION_PAYLOAD":
+            status_code = 400
+        elif decision.reason_code in {
             "PROMOTION_UNAUTHORIZED",
             "PROMOTION_CLEARANCE_INSUFFICIENT",
             "PROMOTION_CLASSIFICATION_DOWNGRADE_FORBIDDEN",
-        } else 409
+        }:
+            status_code = 403
+        else:
+            status_code = 409
         raise MediaIngestHttpError(status_code, decision.reason_code, decision.detail)

@@ -79,6 +79,39 @@ export interface MediaExtractedPage {
   hasText: boolean;
 }
 
+export type PromotionGateId =
+  | 'clearance_match'
+  | 'integrity_verified'
+  | 'storage_persisted'
+  | 'four_eyes_attestation';
+
+export interface PromotionGateResult {
+  id: PromotionGateId;
+  label: string;
+  ok: boolean;
+  code: string | null;
+  detail: string;
+}
+
+export interface PromotionActorContext {
+  actorId: string;
+  authorized: boolean;
+  maxRank: number;
+}
+
+export interface PromotionAttestation {
+  attestorId: string;
+  note?: string | null;
+  recordedAt?: string | null;
+}
+
+export interface PromotionReadiness {
+  promotionAllowed: false;
+  primaryBlocker: string;
+  httpStatus: 400 | 403 | 409;
+  gates: PromotionGateResult[];
+}
+
 export interface MediaAssetRecord {
   assetId: string;
   filename: string;
@@ -123,6 +156,7 @@ export interface MediaAssetRecord {
   eligibleForOperationalSearch: boolean;
   promotionAllowed: boolean;
   promotionBlockedReason: string;
+  promotionReadiness: PromotionReadiness;
   jobId: string | null;
   jobStatus: string | null;
   jobError: string | null;
@@ -665,6 +699,173 @@ export function isEligibleForOperationalSearch(
   return true;
 }
 
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
+
+function normalizeActorId(value: string | null | undefined): string {
+  return typeof value === 'string' ? value.trim().toLowerCase() : '';
+}
+
+/**
+ * Pure single-source-of-truth promotion readiness contract.
+ * Deterministic gate precedence shared by ingest, GET /api/media*, and POST /api/media/:assetId/promote:
+ *   1. clearance_match (403)
+ *   2. integrity_verified (409)
+ *   3. storage_persisted (409)
+ *   4. four_eyes_attestation (409)
+ * Client-supplied `humanValidated` flags are never accepted here; only verifiable server attestations count,
+ * and self-approval (`attestorId === actorId` or `attestorId === ownerId`) is strictly rejected.
+ */
+function isValidClassificationRank(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 4;
+}
+
+export function evaluatePromotionReadiness(
+  asset: Pick<MediaAssetRecord, 'storageStatus' | 'sha256' | 'byteSize' | 'classificationRank' | 'createdBy'>,
+  actor: PromotionActorContext,
+  attestations: ReadonlyArray<PromotionAttestation> = [],
+  requestedClassificationRank?: number,
+): PromotionReadiness {
+  const actorNorm = normalizeActorId(actor.actorId);
+  const ownerNorm = normalizeActorId(asset.createdBy);
+  const targetRank =
+    requestedClassificationRank === undefined
+      ? asset.classificationRank
+      : requestedClassificationRank;
+  const targetRankValid = isValidClassificationRank(targetRank);
+
+  const clearanceGate: PromotionGateResult = !actor.authorized
+    ? {
+        id: 'clearance_match',
+        label: 'Autorização & credenciação',
+        ok: false,
+        code: 'PROMOTION_UNAUTHORIZED',
+        detail: 'Actor não autorizado para promover activos de mídia.',
+      }
+    : !targetRankValid
+      ? {
+          id: 'clearance_match',
+          label: 'Autorização & credenciação',
+          ok: false,
+          code: 'INVALID_PROMOTION_PAYLOAD',
+          detail: 'requestedClassificationRank deve ser um inteiro entre 1 e 4.',
+        }
+      : targetRank < asset.classificationRank
+        ? {
+            id: 'clearance_match',
+            label: 'Autorização & credenciação',
+            ok: false,
+            code: 'PROMOTION_CLASSIFICATION_DOWNGRADE_FORBIDDEN',
+            detail: 'Promoção bloqueada: rebaixamento de classificação não permitido.',
+          }
+        : actor.maxRank < targetRank
+          ? {
+              id: 'clearance_match',
+              label: 'Autorização & credenciação',
+              ok: false,
+              code: 'PROMOTION_CLEARANCE_INSUFFICIENT',
+              detail: 'Credenciação insuficiente para promover este activo classificado.',
+            }
+          : {
+              id: 'clearance_match',
+              label: 'Autorização & credenciação',
+              ok: true,
+              code: null,
+              detail: 'Credenciação compatível com a classificação do activo.',
+            };
+
+  const integrityOk =
+    typeof asset.sha256 === 'string' &&
+    SHA256_HEX_RE.test(asset.sha256) &&
+    Number.isFinite(asset.byteSize) &&
+    asset.byteSize > 0;
+  const integrityGate: PromotionGateResult = integrityOk
+    ? {
+        id: 'integrity_verified',
+        label: 'Integridade SHA-256',
+        ok: true,
+        code: null,
+        detail: 'Resumo SHA-256 e dimensão do activo válidos.',
+      }
+    : {
+        id: 'integrity_verified',
+        label: 'Integridade SHA-256',
+        ok: false,
+        code: 'PROMOTION_INTEGRITY_FAILED',
+        detail: 'Integridade SHA-256 ou tamanho do activo não verificado.',
+      };
+
+  const storageGate: PromotionGateResult =
+    asset.storageStatus === 'PERSISTED'
+      ? {
+          id: 'storage_persisted',
+          label: 'Armazenamento persistente',
+          ok: true,
+          code: null,
+          detail: 'Armazenamento persistente confirmado.',
+        }
+      : {
+          id: 'storage_persisted',
+          label: 'Armazenamento persistente',
+          ok: false,
+          code: 'PROMOTION_REQUIRES_PERSISTED_STORAGE',
+          detail: 'Promoção bloqueada: requer armazenamento persistente confirmado (read-back).',
+        };
+
+  const nonEmptyAttestations = attestations.filter(
+    (att) => normalizeActorId(att.attestorId).length > 0,
+  );
+  const hasIndependentAttestation = nonEmptyAttestations.some((att) => {
+    const attestorNorm = normalizeActorId(att.attestorId);
+    return attestorNorm !== actorNorm && attestorNorm !== ownerNorm;
+  });
+
+  const fourEyesGate: PromotionGateResult =
+    nonEmptyAttestations.length === 0
+      ? {
+          id: 'four_eyes_attestation',
+          label: 'Atestação humana independente (4 olhos)',
+          ok: false,
+          code: 'PROMOTION_REQUIRES_HUMAN_VALIDATION',
+          detail: 'Promoção requer atestação humana registada no servidor.',
+        }
+      : !hasIndependentAttestation
+        ? {
+            id: 'four_eyes_attestation',
+            label: 'Atestação humana independente (4 olhos)',
+            ok: false,
+            code: 'PROMOTION_SELF_APPROVAL_FORBIDDEN',
+            detail:
+              'Auto-aprovação bloqueada: o atestador deve ser distinto do remetente e do requerente.',
+          }
+        : {
+            id: 'four_eyes_attestation',
+            label: 'Atestação humana independente (4 olhos)',
+            ok: true,
+            code: null,
+            detail: 'Atestação humana independente verificada no servidor.',
+          };
+
+  const gates: PromotionGateResult[] = [
+    clearanceGate,
+    integrityGate,
+    storageGate,
+    fourEyesGate,
+  ];
+  const firstFailed = gates.find((g) => !g.ok);
+
+  return {
+    promotionAllowed: false,
+    primaryBlocker: firstFailed?.code ?? 'PROMOTION_NOT_ENABLED_IN_STAGE_1',
+    httpStatus:
+      firstFailed?.code === 'INVALID_PROMOTION_PAYLOAD'
+        ? 400
+        : firstFailed?.id === 'clearance_match'
+          ? 403
+          : 409,
+    gates,
+  };
+}
+
 function storageBadgeForStatus(storageStatus: MediaStorageStatus): string {
   if (storageStatus === 'EPHEMERAL') return EPHEMERAL_STORAGE_BADGE;
   if (storageStatus === 'PERSISTED') return 'PERSISTIDO (VERIFICADO)';
@@ -713,7 +914,11 @@ const ALLOWED_INGEST_KEYS = new Set([
   'assetOrigin',
   'classificationRank',
 ]);
-const ALLOWED_PROMOTE_KEYS = new Set(['humanValidated', 'validationNote']);
+const ALLOWED_PROMOTE_KEYS = new Set([
+  'humanValidated',
+  'validationNote',
+  'requestedClassificationRank',
+]);
 const TERMINAL_JOB_STATUSES = new Set([
   'completed',
   'partial',
@@ -1006,6 +1211,40 @@ export class MediaPreviewService {
     });
   }
 
+  public getHumanAttestations(assetId: string): PromotionAttestation[] {
+    const validator = this.getHumanValidator(assetId);
+    return validator ? [{ attestorId: validator }] : [];
+  }
+
+  private resolveActorContext(
+    assetOwnerId: string,
+    actor?: PromotionActorContext,
+  ): PromotionActorContext {
+    if (actor) return actor;
+    return {
+      actorId: assetOwnerId,
+      authorized: true,
+      maxRank: 1,
+    };
+  }
+
+  private attachPromotionReadiness(
+    record: MediaAssetRecord,
+    actor?: PromotionActorContext,
+  ): MediaAssetRecord {
+    const readiness = evaluatePromotionReadiness(
+      record,
+      this.resolveActorContext(record.createdBy, actor),
+      this.getHumanAttestations(record.assetId),
+    );
+    return {
+      ...record,
+      promotionAllowed: readiness.promotionAllowed,
+      promotionBlockedReason: readiness.primaryBlocker,
+      promotionReadiness: readiness,
+    };
+  }
+
   public getFallbackJob(jobId: string): PreviewJobRecord | null {
     const found = this.fallbackJobs.get(jobId);
     return found ? { ...found } : null;
@@ -1043,15 +1282,22 @@ export class MediaPreviewService {
     return recovered;
   }
 
-  public getAsset(assetId: string, repo?: CoreRepository | null): MediaAssetRecord | null {
+  public getAsset(
+    assetId: string,
+    repo?: CoreRepository | null,
+    actor?: PromotionActorContext,
+  ): MediaAssetRecord | null {
     if (!ASSET_ID_RE.test(assetId)) return null;
     const found = this.lookupByAssetId(assetId);
     if (!found) return null;
     const live = this.resolveLiveJobState(found, repo);
-    return { ...found, ...live, deduplicated: false };
+    return this.attachPromotionReadiness({ ...found, ...live, deduplicated: false }, actor);
   }
 
-  public listAssets(repo?: CoreRepository | null): MediaAssetRecord[] {
+  public listAssets(
+    repo?: CoreRepository | null,
+    actor?: PromotionActorContext,
+  ): MediaAssetRecord[] {
     const entries = this.withStateLockSync(false, () => {
       const state = this.readStateUnlocked();
       return Object.values(state.byAssetId).map((rec) => ({ ...rec }));
@@ -1060,7 +1306,7 @@ export class MediaPreviewService {
       .sort((a, b) => b.receivedAt.localeCompare(a.receivedAt))
       .map((entry) => {
         const live = this.resolveLiveJobState(entry, repo);
-        return { ...entry, ...live, deduplicated: false };
+        return this.attachPromotionReadiness({ ...entry, ...live, deduplicated: false }, actor);
       });
   }
 
@@ -1087,7 +1333,14 @@ export class MediaPreviewService {
     classificationRank: number;
     store: SecurityStore;
     repo: CoreRepository | null;
+    actorAuthorized?: boolean;
+    actorMaxRank?: number;
   }): Promise<MediaAssetRecord> {
+    const actorContext: PromotionActorContext = {
+      actorId: params.actor,
+      authorized: params.actorAuthorized ?? true,
+      maxRank: params.actorMaxRank ?? 1,
+    };
     const sha256 = sha256Hex(params.pdfBytes);
     const existing = this.lookupBySha256(sha256);
     if (existing) {
@@ -1099,7 +1352,7 @@ export class MediaPreviewService {
         detail: `[asset=${existing.assetId}] Submissão duplicada deduplicada (sha256=${sha256}, filename=${params.filename}).`,
       });
       const live = this.resolveLiveJobState(existing, params.repo);
-      return { ...existing, ...live, deduplicated: true };
+      return this.attachPromotionReadiness({ ...existing, ...live, deduplicated: true }, actorContext);
     }
 
     const active = this.inFlight.get(sha256);
@@ -1113,7 +1366,7 @@ export class MediaPreviewService {
         detail: `[asset=${canonical.assetId}] Submissão concorrente deduplicada (sha256=${sha256}, filename=${params.filename}).`,
       });
       const live = this.resolveLiveJobState(canonical, params.repo);
-      return { ...canonical, ...live, deduplicated: true };
+      return this.attachPromotionReadiness({ ...canonical, ...live, deduplicated: true }, actorContext);
     }
 
     const runPromise = this.blobStore.withSha256Lock(
@@ -1129,9 +1382,12 @@ export class MediaPreviewService {
             detail: `[asset=${recheckExisting.assetId}] Submissão duplicada deduplicada (sha256=${sha256}, filename=${params.filename}).`,
           });
           const live = this.resolveLiveJobState(recheckExisting, params.repo);
-          return { ...recheckExisting, ...live, deduplicated: true };
+          return this.attachPromotionReadiness(
+            { ...recheckExisting, ...live, deduplicated: true },
+            actorContext,
+          );
         }
-        return this.performIngest(params, sha256);
+        return this.performIngest(params, sha256, actorContext);
       },
       { timeoutMs: this.maxWaitMs },
     );
@@ -1154,8 +1410,11 @@ export class MediaPreviewService {
       classificationRank: number;
       store: SecurityStore;
       repo: CoreRepository | null;
+      actorAuthorized?: boolean;
+      actorMaxRank?: number;
     },
     sha256: string,
+    actorContext: PromotionActorContext,
   ): Promise<MediaAssetRecord> {
     const assetId = `asset-${crypto.randomBytes(16).toString('hex')}`;
     const receivedAt = new Date().toISOString();
@@ -1370,6 +1629,18 @@ export class MediaPreviewService {
         ? extraction.extractionStatus
         : null;
 
+      const promotionReadiness = evaluatePromotionReadiness(
+        {
+          storageStatus,
+          sha256: stored.sha256,
+          byteSize: stored.byteSize,
+          classificationRank: params.classificationRank,
+          createdBy: params.actor,
+        },
+        actorContext,
+        [],
+      );
+
       const record: MediaAssetRecord = {
         assetId,
         filename: params.filename,
@@ -1410,8 +1681,9 @@ export class MediaPreviewService {
           storageStatus,
           extraction.extractorMode,
         ),
-        promotionAllowed: false,
-        promotionBlockedReason: 'PROMOTION_REQUIRES_PERSISTED_STORAGE',
+        promotionAllowed: promotionReadiness.promotionAllowed,
+        promotionBlockedReason: promotionReadiness.primaryBlocker,
+        promotionReadiness,
         jobId,
         jobStatus: honestJobStatus,
         jobError: extraction.errorCode,
@@ -1533,16 +1805,24 @@ export function registerMediaPreviewRoutes(
         return;
       }
 
+      const promotionActor: PromotionActorContext = {
+        actorId: req.sinseSession!.identifier,
+        authorized: Boolean(req.effectivePermissions?.includes('metadata:write')),
+        maxRank: 1, // Fail-closed baseline public ceiling when no clearance provider is active.
+      };
+
       try {
         const record = await mediaService.ingest({
           filename,
           pdfBytes: decoded.data,
-          actor: req.sinseSession!.identifier,
+          actor: promotionActor.actorId,
           ip: getClientIp(req),
           assetOrigin: rawOrigin,
           classificationRank: rawRank,
           store,
           repo,
+          actorAuthorized: promotionActor.authorized,
+          actorMaxRank: promotionActor.maxRank,
         });
         res.status(record.deduplicated ? 200 : 201).json(envelope(record));
       } catch (err) {
@@ -1580,11 +1860,16 @@ export function registerMediaPreviewRoutes(
   );
 
   app.get('/api/media', requirePermission(store, 'documents:read'), (req: AuthedRequest, res) => {
-    const items = mediaService.listAssets(repo);
+    const actorContext: PromotionActorContext = {
+      actorId: req.sinseSession!.identifier,
+      authorized: Boolean(req.effectivePermissions?.includes('metadata:write')),
+      maxRank: 1,
+    };
+    const items = mediaService.listAssets(repo, actorContext);
     try {
       store.recordAuditFailClosed({
         event: 'MEDIA_LIST_VIEWED',
-        actor: req.sinseSession!.identifier,
+        actor: actorContext.actorId,
         outcome: 'ALLOWED',
         ip: getClientIp(req),
         detail: `Lista de activos de mídia consultada (${items.length} itens).`,
@@ -1614,7 +1899,12 @@ export function registerMediaPreviewRoutes(
         res.status(404).json({ error: 'Activo de mídia não encontrado.', code: 'MEDIA_NOT_FOUND' });
         return;
       }
-      const found = mediaService.getAsset(assetId, repo);
+      const actorContext: PromotionActorContext = {
+        actorId: req.sinseSession!.identifier,
+        authorized: Boolean(req.effectivePermissions?.includes('metadata:write')),
+        maxRank: 1,
+      };
+      const found = mediaService.getAsset(assetId, repo, actorContext);
       if (!found) {
         res.status(404).json({ error: 'Activo de mídia não encontrado.', code: 'MEDIA_NOT_FOUND' });
         return;
@@ -1622,7 +1912,7 @@ export function registerMediaPreviewRoutes(
       try {
         store.recordAuditFailClosed({
           event: 'MEDIA_VIEWED',
-          actor: req.sinseSession!.identifier,
+          actor: actorContext.actorId,
           outcome: 'ALLOWED',
           ip: getClientIp(req),
           detail: `[asset=${found.assetId}] Activo de mídia consultado (storageStatus=${found.storageStatus}).`,
@@ -1643,6 +1933,7 @@ export function registerMediaPreviewRoutes(
     requirePermission(store, 'metadata:write'),
     (req: AuthedRequest, res) => {
       const body = req.body;
+      let requestedClassificationRank: number | undefined;
       if (body !== undefined && body !== null) {
         if (typeof body !== 'object' || Array.isArray(body)) {
           res.status(400).json({
@@ -1682,6 +1973,17 @@ export function registerMediaPreviewRoutes(
           });
           return;
         }
+        if (obj.requestedClassificationRank !== undefined) {
+          if (!isValidClassificationRank(obj.requestedClassificationRank)) {
+            res.status(400).json({
+              error: 'requestedClassificationRank deve ser um inteiro entre 1 e 4.',
+              code: 'INVALID_PROMOTION_PAYLOAD',
+              promotionAllowed: false,
+            });
+            return;
+          }
+          requestedClassificationRank = obj.requestedClassificationRank;
+        }
       }
 
       const assetId = String(req.params.assetId ?? '').trim();
@@ -1693,7 +1995,12 @@ export function registerMediaPreviewRoutes(
         });
         return;
       }
-      const found = mediaService.getAsset(assetId, repo);
+      const actorContext: PromotionActorContext = {
+        actorId: req.sinseSession!.identifier,
+        authorized: Boolean(req.effectivePermissions?.includes('metadata:write')),
+        maxRank: 1, // Fail-closed baseline public ceiling when no clearance provider is active.
+      };
+      const found = mediaService.getAsset(assetId, repo, actorContext);
       if (!found) {
         res.status(404).json({
           error: 'Activo de mídia não encontrado.',
@@ -1703,40 +2010,24 @@ export function registerMediaPreviewRoutes(
         return;
       }
 
-      // Evaluate ABAC / clearance / server-side human validation BEFORE storage barrier.
-      const actorAuthorized = Boolean(req.effectivePermissions?.includes('metadata:write'));
-      const actorMaxRank = 1; // Fail-closed baseline public ceiling when no clearance provider is active.
-      const serverValidator = mediaService.getHumanValidator(found.assetId);
-
-      let status = 409;
-      let code = 'PROMOTION_NOT_ENABLED_IN_STAGE_1';
-      let message = 'Promoção operacional não está habilitada nesta etapa.';
-
-      if (!actorAuthorized) {
-        status = 403;
-        code = 'PROMOTION_UNAUTHORIZED';
-        message = 'Actor não autorizado para promover activos de mídia.';
-      } else if (actorMaxRank < found.classificationRank) {
-        status = 403;
-        code = 'PROMOTION_CLEARANCE_INSUFFICIENT';
-        message = 'Credenciação insuficiente para promover este activo classificado.';
-      } else if (!serverValidator) {
-        status = 409;
-        code = 'PROMOTION_REQUIRES_HUMAN_VALIDATION';
-        message = 'Promoção requer validação humana registada no servidor.';
-      } else if (found.storageStatus !== 'PERSISTED') {
-        status = 409;
-        code = 'PROMOTION_REQUIRES_PERSISTED_STORAGE';
-        message = 'Promoção bloqueada: requer armazenamento persistente confirmado (read-back).';
-      }
+      // Single pure contract (client-supplied humanValidated is explicitly ignored).
+      const readiness = evaluatePromotionReadiness(
+        found,
+        actorContext,
+        mediaService.getHumanAttestations(found.assetId),
+        requestedClassificationRank,
+      );
+      const blockerGate = readiness.gates.find((g) => g.code === readiness.primaryBlocker);
+      const message =
+        blockerGate?.detail ?? 'Promoção operacional não está habilitada nesta etapa.';
 
       try {
         store.recordAuditFailClosed({
           event: 'MEDIA_PROMOTION_DENIED',
-          actor: req.sinseSession!.identifier,
+          actor: actorContext.actorId,
           outcome: 'DENIED',
           ip: getClientIp(req),
-          detail: `[asset=${found.assetId}] code=${code}: ${message}`,
+          detail: `[asset=${found.assetId}] code=${readiness.primaryBlocker}: ${message}`,
         });
       } catch (err) {
         if (err instanceof AuditLogFailedError) {
@@ -1749,11 +2040,13 @@ export function registerMediaPreviewRoutes(
         }
         throw err;
       }
-      res.status(status).json({
+      res.status(readiness.httpStatus).json({
         error: message,
-        code,
+        code: readiness.primaryBlocker,
         storageStatus: found.storageStatus,
-        promotionAllowed: false,
+        promotionAllowed: readiness.promotionAllowed,
+        primaryBlocker: readiness.primaryBlocker,
+        gates: readiness.gates,
       });
     },
   );

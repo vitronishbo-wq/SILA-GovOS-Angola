@@ -660,6 +660,27 @@ export interface MediaProvenance {
   notes: string | null;
 }
 
+export type PromotionGateId =
+  | 'clearance_match'
+  | 'integrity_verified'
+  | 'storage_persisted'
+  | 'four_eyes_attestation';
+
+export interface PromotionGateResult {
+  id: PromotionGateId;
+  label: string;
+  ok: boolean;
+  code: string | null;
+  detail: string;
+}
+
+export interface PromotionReadiness {
+  promotionAllowed: false;
+  primaryBlocker: string;
+  httpStatus: 400 | 403 | 409;
+  gates: PromotionGateResult[];
+}
+
 export interface MediaAssetRecord {
   assetId: string;
   filename: string;
@@ -698,6 +719,7 @@ export interface MediaAssetRecord {
   eligibleForOperationalSearch: boolean;
   promotionAllowed: boolean;
   promotionBlockedReason: string | null;
+  promotionReadiness?: PromotionReadiness;
   jobId: string | null;
   jobStatus: string | null;
   jobError: string | null;

@@ -30,9 +30,9 @@ def _extract_revision_meta(py_file: Path) -> tuple[str | None, str | None]:
 
 
 class AlembicChainAndCandidateTest(unittest.TestCase):
-    def test_active_alembic_head_is_strictly_0006(self) -> None:
+    def test_active_alembic_head_is_strictly_0007(self) -> None:
         files = sorted(p for p in VERSIONS_DIR.glob("*.py") if not p.name.startswith("__"))
-        self.assertEqual(len(files), 6, f"Unexpected active Alembic revisions: {[f.name for f in files]}")
+        self.assertEqual(len(files), 7, f"Unexpected active Alembic revisions: {[f.name for f in files]}")
 
         revisions: dict[str, str | None] = {}
         for py_file in files:
@@ -43,7 +43,8 @@ class AlembicChainAndCandidateTest(unittest.TestCase):
 
         parents = {down for down in revisions.values() if down is not None}
         heads = sorted(set(revisions.keys()) - parents)
-        self.assertEqual(heads, ["0006_dossiers_triage"])
+        self.assertEqual(heads, ["0007_media_assets_persistence"])
+        self.assertEqual(revisions["0007_media_assets_persistence"], "0006_dossiers_triage")
         self.assertEqual(revisions["0006_dossiers_triage"], "0005_audit_events_append_only")
         self.assertEqual(revisions["0005_audit_events_append_only"], "0004_abac_clearance")
         self.assertEqual(revisions["0004_abac_clearance"], "0003_metadata_ver_append_only")
@@ -81,15 +82,18 @@ class AlembicChainAndCandidateTest(unittest.TestCase):
         self.assertIn("chk_audit_events_outcome", models_src)
         self.assertIn("outcome IN ('ALLOWED', 'DENIED', 'INFO')", models_src)
 
-    def test_promoted_linear_chain_0001_to_0006_single_head(self) -> None:
+    def test_promoted_linear_chain_0001_to_0007_single_head(self) -> None:
         candidate_dir = ROOT / "backend" / "alembic" / "versions_candidate"
         promoted_audit = VERSIONS_DIR / "0005_audit_events_append_only.py"
         promoted_dossiers = VERSIONS_DIR / "0006_dossiers_triage.py"
+        promoted_media = VERSIONS_DIR / "0007_media_assets_persistence.py"
         self.assertTrue(promoted_audit.is_file())
         self.assertTrue(promoted_dossiers.is_file())
+        self.assertTrue(promoted_media.is_file())
         self.assertFalse((candidate_dir / "0005_audit_events_append_only.py").exists())
         self.assertFalse((candidate_dir / "0005_dossiers_triage.py").exists())
         self.assertFalse((candidate_dir / "0006_dossiers_triage.py").exists())
+        self.assertFalse((candidate_dir / "0007_media_assets_persistence.py").exists())
         self.assertEqual(
             [p for p in candidate_dir.glob("*.py") if not p.name.startswith("__")],
             [],
@@ -98,9 +102,11 @@ class AlembicChainAndCandidateTest(unittest.TestCase):
 
         dossiers_src = promoted_dossiers.read_text(encoding="utf-8")
         self.assertIn("Revises: 0005_audit_events_append_only", dossiers_src)
+        media_src = promoted_media.read_text(encoding="utf-8")
+        self.assertIn("Revises: 0006_dossiers_triage", media_src)
 
         all_files = sorted(p for p in VERSIONS_DIR.glob("*.py") if not p.name.startswith("__"))
-        self.assertEqual(len(all_files), 6, f"Unexpected active Alembic files: {[f.name for f in all_files]}")
+        self.assertEqual(len(all_files), 7, f"Unexpected active Alembic files: {[f.name for f in all_files]}")
 
         revisions: dict[str, str | None] = {}
         for py_file in all_files:
@@ -119,7 +125,7 @@ class AlembicChainAndCandidateTest(unittest.TestCase):
 
         parents = {down for down in revisions.values() if down is not None}
         heads = sorted(set(revisions.keys()) - parents)
-        self.assertEqual(heads, ["0006_dossiers_triage"])
+        self.assertEqual(heads, ["0007_media_assets_persistence"])
 
         # Walk from single head back to root and verify zero cycles and exact linear order
         walked: list[str] = []
@@ -141,6 +147,7 @@ class AlembicChainAndCandidateTest(unittest.TestCase):
                 "0004_abac_clearance",
                 "0005_audit_events_append_only",
                 "0006_dossiers_triage",
+                "0007_media_assets_persistence",
             ],
         )
 

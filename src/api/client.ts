@@ -1244,7 +1244,11 @@ export const apiClient = {
 
   promoteMediaAsset: (
     assetId: string,
-    payload: { humanValidated?: boolean; validationNote?: string } = {},
+    payload: {
+      humanValidated?: boolean;
+      validationNote?: string;
+      requestedClassificationRank?: number;
+    } = {},
     timeoutMs = 8000,
   ) =>
     requestJson<{ error: string; code: string; promotionAllowed: boolean }>(

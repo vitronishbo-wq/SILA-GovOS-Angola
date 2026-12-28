@@ -325,6 +325,7 @@ class PromotionCheckRequest:
     actor_authorized: bool
     actor_max_rank: int
     required_classification_rank: int
+    actor_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -332,6 +333,7 @@ class PromotionCheckDecision:
     allowed: bool
     reason_code: str
     detail: str
+    gates: tuple[dict[str, object], ...] = ()
 
 
 @dataclass(frozen=True)

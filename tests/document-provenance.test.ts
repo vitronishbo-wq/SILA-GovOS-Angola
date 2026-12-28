@@ -121,7 +121,7 @@ test('DocumentWindowBody enforces 3-axis Propriedades, permission/stale guards, 
   assert.match(wmSrc, /hasPermission\('documents:read'\)/);
   assert.match(wmSrc, /listSeqRef/);
   assert.match(wmSrc, /docOriginRef/);
-  assert.match(wmSrc, /disabled=\{docsLoading \|\| !canReadRemote\}/);
+  assert.match(wmSrc, /disabled=\{docsLoading \|\| mediaLoading \|\| !canReadRemote\}/);
   assert.match(wmSrc, /partitionDocumentsByOrigin<DocumentRecord>\(\s*availableDocs,\s*docsSourceConnected,\s*\)/);
 
   // 3 explicit axes in Propriedades
