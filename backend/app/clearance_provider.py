@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Protocol
+from typing import Any, Final, Protocol
 
 from .authz_abac import (
     COMPARTMENT_CODE_RE,
@@ -674,6 +674,14 @@ def activate_clearance_provider(
 
 
 REQUIRED_CLEARANCE_ALEMBIC_REVISION: str = "0004_abac_clearance"
+SUPPORTED_CLEARANCE_ALEMBIC_REVISIONS: Final[frozenset[str]] = frozenset(
+    {
+        REQUIRED_CLEARANCE_ALEMBIC_REVISION,
+        "0005_audit_events_append_only",
+        "0006_dossiers_triage",
+        "0007_media_assets_persistence",
+    }
+)
 ENV_CLEARANCE_PROVIDER_ENABLED: str = "CLEARANCE_PROVIDER_ENABLED"
 
 
@@ -732,10 +740,11 @@ def verify_clearance_provider_preconditions(
     try:
         session = session_factory()
         revs = list(session.execute(text("SELECT version_num FROM alembic_version LIMIT 2")).scalars().all())
-        if revs != [REQUIRED_CLEARANCE_ALEMBIC_REVISION]:
+        if len(revs) != 1 or revs[0] not in SUPPORTED_CLEARANCE_ALEMBIC_REVISIONS:
             raise ClearanceActivationError(
                 f"{ENV_CLEARANCE_PROVIDER_ENABLED}=true bloqueado: schema Alembic deve ser "
-                f"'{REQUIRED_CLEARANCE_ALEMBIC_REVISION}' (actual: {revs})."
+                f"'{REQUIRED_CLEARANCE_ALEMBIC_REVISION}' ou descendente validado "
+                f"(actual: {revs})."
             )
         sc_exists = bool(
             session.execute(text("SELECT to_regclass('public.subject_clearances') IS NOT NULL")).scalar()

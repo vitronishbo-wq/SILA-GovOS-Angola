@@ -507,7 +507,7 @@ jobs:
           os.environ["APP_ENV"] = "staging"
           os.environ["DATABASE_URL"] = sa_app_url
           os.environ["DOSSIERS_STORAGE_ENABLED"] = "true"
-          os.environ["CLEARANCE_PROVIDER_ENABLED"] = "false"
+          os.environ["CLEARANCE_PROVIDER_ENABLED"] = "true"
           os.environ["OSINT_LIVE_ENABLED"] = "false"
           os.environ["SINSE_ALLOW_MEMORY_REPO"] = "false"
 
@@ -586,7 +586,7 @@ jobs:
               child_env["APP_ENV"] = "staging"
               child_env["DATABASE_URL"] = sa_app_url
               child_env["DOSSIERS_STORAGE_ENABLED"] = "true"
-              child_env["CLEARANCE_PROVIDER_ENABLED"] = "false"
+              child_env["CLEARANCE_PROVIDER_ENABLED"] = "true"
               child_env["OSINT_LIVE_ENABLED"] = "false"
               child_env["SINSE_ALLOW_MEMORY_REPO"] = "false"
               proc = subprocess.Popen(
@@ -693,6 +693,33 @@ jobs:
                       UserSession(token_hash=hash_token(analyst_token), user_id=u_an.id, ip_address="127.0.0.1", expires_at=exp),
                       UserSession(token_hash=hash_token(auditor_token), user_id=u_au.id, ip_address="127.0.0.1", expires_at=exp),
                   ])
+                  # Verify analyst role_permissions exist (build_effective_role_matrix intersects DB with ROLE_MATRIX)
+                  analyst_perms = set(
+                      db.execute(
+                          text("SELECT permission FROM public.role_permissions WHERE role_id = 'analyst'")
+                      ).scalars().all()
+                  )
+                  missing_analyst_perms = sorted({"search:execute", "metadata:write"} - analyst_perms)
+                  if missing_analyst_perms:
+                      print(f"MISSING_ANALYST_ROLE_PERMISSIONS={missing_analyst_perms}")
+                  # Seed ephemeral rank-1 (PUBLICO) clearance for synthetic analyst granted by synthetic auditor (no self-grant)
+                  granted_at = datetime.now(timezone.utc) - timedelta(seconds=5)
+                  db.execute(
+                      text(
+                          """
+                          INSERT INTO public.subject_clearances
+                            (user_id, clearance_rank, compartment_code, is_break_glass, granted_by_user_id, reason_ref, granted_at_utc, expires_at_utc)
+                          VALUES
+                            (:uid, 1, NULL, FALSE, :grantor_id, 'CI-STAGING-DOSSIERS-PROBE', :granted_at, :expires_at)
+                          """
+                      ),
+                      {
+                          "uid": u_an.id,
+                          "grantor_id": u_au.id,
+                          "granted_at": granted_at,
+                          "expires_at": exp,
+                      },
+                  )
                   db.commit()
 
               # Start uvicorn PID 1 BEFORE any Test 6 REVOKE (dossiers_storage_gating checks INSERT at startup)
@@ -1142,6 +1169,10 @@ jobs:
                           for uid in (analyst_uid, auditor_uid):
                               if not uid:
                                   continue
+                              db.execute(
+                                  text("UPDATE public.subject_clearances SET revoked_at_utc = :now WHERE user_id = :uid AND reason_ref = 'CI-STAGING-DOSSIERS-PROBE' AND revoked_at_utc IS NULL"),
+                                  {"now": now_utc, "uid": uuid.UUID(uid)},
+                              )
                               db.execute(
                                   text("UPDATE public.sessions SET revoked_at = :now WHERE user_id = :uid AND revoked_at IS NULL"),
                                   {"now": now_utc, "uid": uuid.UUID(uid)},

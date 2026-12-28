@@ -190,6 +190,7 @@ class ClearanceProviderGatingTests(unittest.TestCase):
                 ("0003_head", _FakePreconditionSession(alembic_revs=["0003_metadata_ver_append_only"])),
                 ("empty_alembic", _FakePreconditionSession(alembic_revs=[])),
                 ("multi_head", _FakePreconditionSession(alembic_revs=["0003", "0004_abac_clearance"])),
+                ("unknown_head", _FakePreconditionSession(alembic_revs=["9999_unknown"])),
                 ("missing_subject_clearances", _FakePreconditionSession(sc_exists=False)),
             ):
                 with self.subTest(case=label):
@@ -201,6 +202,25 @@ class ClearanceProviderGatingTests(unittest.TestCase):
                             audit_writer=lambda *_a: None,
                         )
                     self.assertTrue(sess.closed)
+
+    def test_flag_true_accepts_validated_descendant_revisions(self) -> None:
+        with mock.patch.dict(sys.modules, {"sqlalchemy": _fake_sqlalchemy_module()}):
+            for rev in (
+                "0004_abac_clearance",
+                "0005_audit_events_append_only",
+                "0006_dossiers_triage",
+                "0007_media_assets_persistence",
+            ):
+                with self.subTest(rev=rev):
+                    sess = _FakePreconditionSession(alembic_revs=[rev])
+                    provider = resolve_runtime_clearance_provider(
+                        raw_flag="true",
+                        use_env=False,
+                        session_factory=lambda s=sess: s,
+                        audit_writer=lambda *_a: None,
+                    )
+                    self.assertTrue(sess.closed)
+                    self.assertIsInstance(provider, SqlAlchemyDraftClearanceProvider)
 
     def test_flag_true_blocks_startup_when_audit_writer_unavailable(self) -> None:
         with mock.patch.dict(sys.modules, {"sqlalchemy": _fake_sqlalchemy_module()}):
