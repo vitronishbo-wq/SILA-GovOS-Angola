@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sinse.ao/schemas/contracts/geo.v1.json",
+  "title": "SINSE Geospatial Capabilities Contract v1",
+  "description": "Contrato declarativo de capacidades, proveniência e invariantes da camada geoespacial (G2). Não constitui fonte paralela de configuração runtime; os valores efectivos de flags residem exclusivamente em backend/app/config.py.",
+  "x-sinse-geo-meta": {
+    "contractId": "sinse.geo.capabilities.v1",
+    "contractVersion": "1.0.0",
+    "masterConfigOwner": "backend/app/config.py",
+    "coreContractPath": "schemas/contracts/core.v1.json",
+    "seedReference": {
+      "path": "schemas/geo/angola_territorial_seed.v1.json",
+      "schemaVersion": "1.0.0",
+      "datasetVersion": "angola-rdpa-2024.14.2-provisional.v1",
+      "seedOrigin": "Lei n.º 14/24 (D.R. I Série)",
+      "seedVersion": "2024.14.2",
+      "srid": "EPSG:4326",
+      "geometryStatus": "PROVISIONAL_DERIVED"
+    },
+    "provenance": {
+      "allowedOrigins": [
+        "OFFICIAL_IGCA",
+        "PROVISIONAL_DERIVED",
+        "LICENSED_VENDOR",
+        "USER_AUTHORIZED_GPS",
+        "MANUAL_DECLARED",
+        "SYNTHETIC_DEMO",
+        "UNAVAILABLE"
+      ],
+      "officialJurisdictionOrigins": [
+        "OFFICIAL_IGCA"
+      ],
+      "prohibitedJurisdictionOrigins": [
+        "PROVISIONAL_DERIVED",
+        "LICENSED_VENDOR",
+        "USER_AUTHORIZED_GPS",
+        "MANUAL_DECLARED",
+        "SYNTHETIC_DEMO",
+        "UNAVAILABLE"
+      ],
+      "noImplicitPromotion": true,
+      "provisionalDatasetMarkers": [
+        "provisional",
+        "angola-rdpa-2024.14.2-provisional.v1"
+      ]
+    },
+    "capabilities": {
+      "territorial_catalog_read": {
+        "envFlag": "GEO_CATALOG_ENABLED",
+        "category": "reference",
+        "authoritativeJurisdiction": false,
+        "requiresOfficialSource": false,
+        "requiresCapabilities": [],
+        "requiredFields": [],
+        "description": "Leitura de referência do catálogo territorial (21 províncias, 326 municípios, 378 comunas) com selo explícito de proveniência."
+      },
+      "svg_visual_projection": {
+        "envFlag": "GEO_VISUAL_PROJECTION_ENABLED",
+        "category": "visualization",
+        "authoritativeJurisdiction": false,
+        "requiresOfficialSource": false,
+        "requiresCapabilities": [
+          "territorial_catalog_read"
+        ],
+        "requiredFields": [],
+        "description": "Projecção visual SVG provisória (0..500 x 0..550). Nunca substitui resolução jurisdicional oficial."
+      },
+      "jurisdictional_resolution": {
+        "envFlag": "GEO_JURISDICTION_ENABLED",
+        "category": "jurisdiction",
+        "authoritativeJurisdiction": true,
+        "requiresOfficialSource": true,
+        "requiresCapabilities": [],
+        "requiredFields": [
+          "GEO_DATASET_VERSION",
+          "GEO_DATASET_CHECKSUM_SHA256"
+        ],
+        "description": "Resolução autoritativa de fronteiras/jurisdição. Bloqueada por defeito enquanto a fonte for PROVISIONAL_DERIVED."
+      },
+      "external_tiles": {
+        "envFlag": "GEO_EXTERNAL_TILES_ENABLED",
+        "category": "external_layer",
+        "authoritativeJurisdiction": false,
+        "requiresOfficialSource": false,
+        "requiresCapabilities": [],
+        "requiredFields": [
+          "GEO_TILES_PROVIDER_ID",
+          "GEO_TILES_LICENSE_REF"
+        ],
+        "description": "Camadas externas licenciadas (estradas/satélite). Sem fallback implícito para fornecedores gratuitos."
+      },
+      "gps_capture": {
+        "envFlag": "GEO_GPS_CAPTURE_ENABLED",
+        "category": "observation",
+        "authoritativeJurisdiction": false,
+        "requiresOfficialSource": false,
+        "requiresCapabilities": [],
+        "requiredFields": [
+          "GEO_GPS_MAX_ACCURACY_METERS"
+        ],
+        "description": "Captura GPS única consentida e auditada (geo_ops). Sem rastreamento contínuo em segundo plano."
+      }
+    },
+    "planes": {
+      "referencePlane": "geo_ref",
+      "operationalPlane": "geo_ops"
+    },
+    "privacyInvariants": {
+      "coordinatesForbiddenInLogs": true,
+      "coordinatesForbiddenInCoreMetadata": true,
+      "failClosedOnConfigError": true,
+      "noPartialActivation": true
+    },
+    "knownLimitations": [
+      "Polígonos derivados provisoriamente a partir de base pré-2024 agregada no cliente (sem GeoJSON oficial pós-Lei n.º 14/24).",
+      "Limite sub-municipal de Sequele (Icolo e Bengo) omitido/fundido na geometria vectorial por falta de polígono ADM2 próprio.",
+      "11 vértices ajustados ao enquadramento [1.5, 498.5] x [1.5, 548.5] apenas em fronteiras externas/costeiras.",
+      "Topónimos da sementeira carecem de conferência final contra Diário da República / IGCA antes de promoção a OFFICIAL_IGCA.",
+      "Sem fonte oficial IGCA validada, a capacidade jurisdictional_resolution permanece estritamente indisponível."
+    ]
+  }
+}

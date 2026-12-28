@@ -517,6 +517,17 @@ class DossiersTriageHardeningTests(unittest.TestCase):
         self.assertIn("CLEARANCE_PROVIDER_ENABLED=false", env_example)
         self.assertIn("OSINT_LIVE_ENABLED=false", env_example)
         self.assertIn("DOSSIERS_STORAGE_ENABLED=false", env_example)
+        self.assertIn("ALLOW_SYNTHETIC_HTTP_WRITES=false", env_example)
+
+        # Verify synthetic HTTP write guard is fail-closed and hard-blocked in production
+        self.assertIn("ALLOW_SYNTHETIC_HTTP_WRITES: bool = False", main_src)
+        self.assertIn('if resolved_env == "production":', main_src)
+        for fn_name in ("create_dossier", "enqueue_triage_item"):
+            self.assertIn(
+                "_resolve_requested_synthetic_flag",
+                ast.unparse(funcs[fn_name]),
+                f"{fn_name} must enforce _resolve_requested_synthetic_flag.",
+            )
 
         # Verify PEP matrix counts remain synchronized
         self.assertEqual(len(PROTECTED_RESOURCE_POLICIES), 40)
@@ -527,6 +538,10 @@ class DossiersTriageHardeningTests(unittest.TestCase):
         self.assertIn("workflow_dispatch:", ci_src)
         self.assertIn("secrets.STAGING_DOSSIERS_ADMIN_URL", ci_src)
         self.assertIn("secrets.STAGING_DOSSIERS_DATABASE_URL", ci_src)
+        # TEST 1 and TEST 3 validate flag-off 422 and use HTTP POST routes
+        self.assertIn("allow_synthetic_http_writes=False", ci_src)
+        self.assertIn("allow_synthetic_http_writes=True", ci_src)
+        self.assertIn("CLIENT_AUTHORITY_OVERRIDE_FORBIDDEN", ci_src)
         # TEST 2 real compartment route check
         self.assertNotIn("NOT_IMPLEMENTED_IN_ROUTE", ci_src)
         self.assertIn("/api/dossiers/{syn_comp_dossier_id}/compartments", ci_src)

@@ -11,7 +11,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session, sessionmaker
 from urllib.parse import urlparse
@@ -155,6 +155,29 @@ OSINT_REGISTRY: OsintProviderRegistry = build_osint_registry()
 POLICY_CONFIG: TrustedPolicyConfig = TrustedPolicyConfig.from_env()
 CLEARANCE_PROVIDER: ClearanceProvider = UnconfiguredClearanceProvider()
 DOSSIERS_STORAGE_ENABLED: bool = False
+ALLOW_SYNTHETIC_HTTP_WRITES: bool = False
+
+
+def _parse_allow_synthetic_http_writes(
+    raw_flag: str | None = None,
+    *,
+    app_env: str | None = None,
+) -> bool:
+    """Fail-closed guard enabling synthetic HTTP writes ONLY outside production."""
+    resolved_env = (app_env if app_env is not None else settings.app_env).strip().lower()
+    if resolved_env == "production":
+        return False
+    raw = os.environ.get("ALLOW_SYNTHETIC_HTTP_WRITES") if raw_flag is None else raw_flag
+    if raw is None:
+        return False
+    norm = raw.strip().lower()
+    if norm in ("", "false"):
+        return False
+    if norm == "true":
+        return True
+    raise ValueError(
+        "ALLOW_SYNTHETIC_HTTP_WRITES inválido: permitidos 'true', 'false' ou ausente."
+    )
 
 
 def _write_clearance_audit_fail_closed(
@@ -271,7 +294,7 @@ class CredentialRequest(BaseModel):
 
 @asynccontextmanager
 async def _app_lifespan(_app: FastAPI):
-    global CLEARANCE_PROVIDER, DOSSIERS_STORAGE_ENABLED
+    global CLEARANCE_PROVIDER, DOSSIERS_STORAGE_ENABLED, ALLOW_SYNTHETIC_HTTP_WRITES
     raw_flag = os.environ.get("CLEARANCE_PROVIDER_ENABLED")
     if parse_clearance_provider_enabled_flag(raw_flag):
         CLEARANCE_PROVIDER = resolve_runtime_clearance_provider(
@@ -293,6 +316,8 @@ async def _app_lifespan(_app: FastAPI):
         )
     else:
         DOSSIERS_STORAGE_ENABLED = False
+
+    ALLOW_SYNTHETIC_HTTP_WRITES = _parse_allow_synthetic_http_writes()
     yield
 
 
@@ -317,7 +342,10 @@ _HTTP_DEFAULT_ERROR_CODES = {
 
 
 def _derive_http_error_code(status_code: int, detail_text: str) -> str:
-    match = re.search(r"\b(DENY_[A-Z0-9_]+|AUDIT_LOG_FAILED|CSRF_ORIGIN_INVALID)\b", detail_text)
+    match = re.search(
+        r"\b(DENY_[A-Z0-9_]+|AUDIT_LOG_FAILED|CSRF_ORIGIN_INVALID|CLIENT_AUTHORITY_OVERRIDE_FORBIDDEN)\b",
+        detail_text,
+    )
     if match:
         return match.group(1)
     return _HTTP_DEFAULT_ERROR_CODES.get(status_code, "HTTP_ERROR")
@@ -1840,6 +1868,7 @@ class DossierCreateRequest(BaseModel):
     classification_rank: int = Field(default=CLEARANCE_PUBLICO, ge=1, le=4)
     validation_state: str = Field(default=ValidationState.UNVERIFIED.value, min_length=1, max_length=24)
     correlation_id: str = Field(min_length=1, max_length=128)
+    is_synthetic: StrictBool | None = None
 
 
 class DossierUpdateRequest(BaseModel):
@@ -1875,6 +1904,7 @@ class TriageEnqueueRequest(BaseModel):
     query_hash: str = Field(min_length=64, max_length=64)
     classification_rank: int = Field(default=CLEARANCE_PUBLICO, ge=1, le=4)
     payload_json: dict[str, Any]
+    is_synthetic: StrictBool | None = None
 
 
 class DossierArtifactCreateRequest(BaseModel):
@@ -1950,6 +1980,44 @@ def _get_dossiers_triage_repo(db: Session, *, domain: str) -> SqlAlchemyDossierT
     if not DOSSIERS_STORAGE_ENABLED:
         raise DossiersStorageDisabledError(domain=domain)
     return SqlAlchemyDossierTriageRepository(db)
+
+
+def _resolve_requested_synthetic_flag(
+    db: Session,
+    request: Request,
+    user: User,
+    *,
+    is_synthetic_provided: bool,
+    requested_is_synthetic: bool | None,
+    resource_id: str,
+    required_rank: int,
+    effective_rank: int | None,
+    correlation_id: str | None = None,
+) -> bool:
+    if not is_synthetic_provided:
+        return False
+    if not ALLOW_SYNTHETIC_HTTP_WRITES or settings.app_env.strip().lower() == "production":
+        _audit_access_denied(
+            db,
+            request,
+            user,
+            resource_id=resource_id,
+            permission="metadata:write",
+            reason_code="CLIENT_AUTHORITY_OVERRIDE_FORBIDDEN",
+            effective_rank=effective_rank,
+            required_rank=required_rank,
+            correlation_id=correlation_id,
+        )
+        raise HTTPException(
+            status_code=422,
+            detail="Autoridade de marcação is_synthetic pertence ao servidor (CLIENT_AUTHORITY_OVERRIDE_FORBIDDEN).",
+        )
+    if not isinstance(requested_is_synthetic, bool):
+        raise HTTPException(
+            status_code=422,
+            detail="is_synthetic deve ser booleano estrito (CLIENT_AUTHORITY_OVERRIDE_FORBIDDEN).",
+        )
+    return requested_is_synthetic
 
 
 def _resolve_subject_active_compartments(subject: Any) -> frozenset[str]:
@@ -2310,6 +2378,17 @@ def enqueue_triage_item(
         effective_rank=ceiling_rank,
         correlation_id=payload.correlation_id,
     )
+    is_synthetic_flag = _resolve_requested_synthetic_flag(
+        db,
+        request,
+        user,
+        is_synthetic_provided="is_synthetic" in payload.model_fields_set,
+        requested_is_synthetic=payload.is_synthetic,
+        resource_id=f"api:triage:{payload.item_id}",
+        required_rank=payload.classification_rank,
+        effective_rank=ceiling_rank,
+        correlation_id=payload.correlation_id,
+    )
     repo = _get_dossiers_triage_repo(db, domain="triage")
     item = repo.enqueue_triage_item(
         TriageItemCreateInput(
@@ -2320,7 +2399,7 @@ def enqueue_triage_item(
             query_hash=payload.query_hash,
             classification_rank=payload.classification_rank,
             payload_json=payload.payload_json,
-            is_synthetic=False,
+            is_synthetic=is_synthetic_flag,
         ),
         actor=user.identifier,
         ip_address=_client_ip(request),
@@ -2614,7 +2693,7 @@ def create_dossier(
             status_code=503,
             content=err.to_response_payload(contract_version=settings.api_contract_version),
         )
-    _authorize_resource_for_subject(
+    _subject, ceiling_rank = _authorize_resource_for_subject(
         db,
         request,
         sess,
@@ -2623,6 +2702,17 @@ def create_dossier(
         resource_id=f"api:dossiers:{payload.dossier_id}",
         required_permission="metadata:write",
         required_rank=payload.classification_rank,
+        correlation_id=payload.correlation_id,
+    )
+    is_synthetic_flag = _resolve_requested_synthetic_flag(
+        db,
+        request,
+        user,
+        is_synthetic_provided="is_synthetic" in payload.model_fields_set,
+        requested_is_synthetic=payload.is_synthetic,
+        resource_id=f"api:dossiers:{payload.dossier_id}",
+        required_rank=payload.classification_rank,
+        effective_rank=ceiling_rank,
         correlation_id=payload.correlation_id,
     )
     try:
@@ -2638,7 +2728,7 @@ def create_dossier(
             validation_state=state,
             correlation_id=payload.correlation_id,
             created_by_user_id=str(user.id),
-            is_synthetic=False,
+            is_synthetic=is_synthetic_flag,
         ),
         actor=user.identifier,
         ip_address=_client_ip(request),

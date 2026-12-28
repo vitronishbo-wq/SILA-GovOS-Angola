@@ -255,7 +255,8 @@ class Phase54ApiWiringAndContractsTests(unittest.TestCase):
         self.assertIn("SqlAlchemyDossierTriageRepository", main_src)
         self.assertIn("DOSSIER_TRIAGE_PAGE_DEFAULT", main_src)
         self.assertIn("DOSSIER_TRIAGE_PAGE_MAX", main_src)
-        self.assertIn("is_synthetic=False", main_src)
+        self.assertIn("ALLOW_SYNTHETIC_HTTP_WRITES: bool = False", main_src)
+        self.assertIn("_resolve_requested_synthetic_flag", main_src)
         self.assertIn("AUDIT_LOG_FAILED", main_src)
 
         # Verify request models reject extra client fields (prevent spoofing is_synthetic / actor)

@@ -583,7 +583,7 @@ jobs:
                       parsed = {}
                   return exc.code, parsed
 
-          def start_uvicorn(port: int) -> subprocess.Popen:
+          def start_uvicorn(port: int, *, allow_synthetic_http_writes: bool = False) -> subprocess.Popen:
               child_env = dict(os.environ)
               child_env["APP_ENV"] = "staging"
               child_env["DATABASE_URL"] = sa_app_url
@@ -591,6 +591,7 @@ jobs:
               child_env["CLEARANCE_PROVIDER_ENABLED"] = "true"
               child_env["OSINT_LIVE_ENABLED"] = "false"
               child_env["SINSE_ALLOW_MEMORY_REPO"] = "false"
+              child_env["ALLOW_SYNTHETIC_HTTP_WRITES"] = "true" if allow_synthetic_http_writes else "false"
               proc = subprocess.Popen(
                   [sys.executable, "-m", "uvicorn", "backend.app.main:app", "--host", "127.0.0.1", "--port", str(port), "--log-level", "warning"],
                   env=child_env,
@@ -669,6 +670,7 @@ jobs:
 
           engine = create_engine(sa_app_url, pool_pre_ping=True)
           SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+          proc_off: subprocess.Popen | None = None
           proc1: subprocess.Popen | None = None
           proc2: subprocess.Popen | None = None
           analyst_uid: str | None = None
@@ -724,40 +726,76 @@ jobs:
                   )
                   db.commit()
 
-              # Start uvicorn PID 1 BEFORE any Test 6 REVOKE (dossiers_storage_gating checks INSERT at startup)
+              # First verify fail-closed 422 with ALLOW_SYNTHETIC_HTTP_WRITES=false (default)
+              port_off = free_port()
+              base_off = f"http://127.0.0.1:{port_off}"
+              proc_off = start_uvicorn(port_off, allow_synthetic_http_writes=False)
+              st_spoof_off, d_spoof_off = http_req(
+                  base_off,
+                  "POST",
+                  "/api/dossiers",
+                  cookie_token=analyst_token,
+                  body={
+                      "dossier_id": f"{syn_dossier_id}-spoof-off",
+                      "title": "Should Reject When Flag Off",
+                      "classification_rank": 1,
+                      "validation_state": "UNVERIFIED",
+                      "correlation_id": syn_corr_id,
+                      "is_synthetic": True,
+                  },
+              )
+              st_tri_spoof_off, d_tri_spoof_off = http_req(
+                  base_off,
+                  "POST",
+                  "/api/triage",
+                  cookie_token=analyst_token,
+                  body={
+                      "item_id": f"{syn_triage_promote}-spoof-off",
+                      "provider_id": "gdelt_events",
+                      "source_id": "ci_synthetic",
+                      "correlation_id": syn_corr_id,
+                      "query_hash": "c" * 64,
+                      "classification_rank": 1,
+                      "payload_json": {"synthetic": True, "kind": "flag_off_probe"},
+                      "is_synthetic": True,
+                  },
+              )
+              stop_uvicorn(proc_off)
+              proc_off = None
+
+              # Start uvicorn PID 1 BEFORE any Test 6 REVOKE (flag enabled ONLY inside test subprocess)
               port1 = free_port()
               base1 = f"http://127.0.0.1:{port1}"
-              proc1 = start_uvicorn(port1)
+              proc1 = start_uvicorn(port1, allow_synthetic_http_writes=True)
 
-              # TEST 1 — CRUD Dossiers (synthetic only; POST /api/dossiers hardcodes is_synthetic=False at main.py:2142)
+              # TEST 1 — Full HTTP CRUD Dossiers (422 flag-off anti-spoof + 422 extra-field + POST/GET/list/PATCH)
               try:
-                  with SessionLocal() as db:
-                      repo = SqlAlchemyDossierTriageRepository(db)
-                      repo.create_dossier(
-                          DossierCreateInput(
-                              dossier_id=syn_dossier_id,
-                              title=f"CI Synthetic Dossier {run_id}",
-                              classification_rank=1,
-                              validation_state=ValidationState.UNVERIFIED,
-                              correlation_id=syn_corr_id,
-                              created_by_user_id=analyst_uid,
-                              is_synthetic=True,
-                          ),
-                          actor=analyst_ident,
-                          ip_address="127.0.0.1",
-                      )
-                  st_spoof, _ = http_req(
+                  st_create, d_create = http_req(
+                      base1,
+                      "POST",
+                      "/api/dossiers",
+                      cookie_token=analyst_token,
+                      body={
+                          "dossier_id": syn_dossier_id,
+                          "title": f"CI Synthetic Dossier {run_id}",
+                          "classification_rank": 1,
+                          "validation_state": "UNVERIFIED",
+                          "correlation_id": syn_corr_id,
+                          "is_synthetic": True,
+                      },
+                  )
+                  st_spoof_extra, _ = http_req(
                       base1,
                       "POST",
                       "/api/dossiers",
                       cookie_token=analyst_token,
                       body={
                           "dossier_id": f"{syn_dossier_id}-spoof",
-                          "title": "Should Reject",
+                          "title": "Should Reject Extra Field",
                           "classification_rank": 1,
                           "validation_state": "UNVERIFIED",
                           "correlation_id": syn_corr_id,
-                          "is_synthetic": True,
+                          "created_by_user_id": auditor_uid,
                       },
                   )
                   st_list, d_list = http_req(base1, "GET", "/api/dossiers?is_synthetic=true", cookie_token=analyst_token)
@@ -771,7 +809,11 @@ jobs:
                   )
                   found_in_list = any(item.get("dossier_id") == syn_dossier_id for item in d_list.get("items", []))
                   if (
-                      st_spoof == 422
+                      st_spoof_off == 422
+                      and d_spoof_off.get("code") == "CLIENT_AUTHORITY_OVERRIDE_FORBIDDEN"
+                      and st_create == 200
+                      and d_create.get("data", {}).get("is_synthetic") is True
+                      and st_spoof_extra == 422
                       and st_list == 200
                       and found_in_list
                       and st_get == 200
@@ -779,9 +821,12 @@ jobs:
                       and st_patch == 200
                       and d_patch.get("data", {}).get("title") == updated_title
                   ):
-                      results["TEST 1"] = ("PARTIAL", "POST /api/dossiers força is_synthetic=False (criação sintética via repo); GET/PATCH/422 anti-spoof OK")
+                      results["TEST 1"] = ("PASS", "POST/GET/list/PATCH sintético via HTTP + 422 flag-off e extra-field OK")
                   else:
-                      results["TEST 1"] = ("FAIL", f"st_spoof={st_spoof}, st_list={st_list}, found={found_in_list}, st_get={st_get}, st_patch={st_patch}")
+                      results["TEST 1"] = (
+                          "FAIL",
+                          f"spoof_off={st_spoof_off}({d_spoof_off.get('code')}), create={st_create}, extra={st_spoof_extra}, st_list={st_list}, found={found_in_list}, st_get={st_get}, st_patch={st_patch}",
+                      )
               except Exception as exc:
                   results["TEST 1"] = ("FAIL", f"{exc.__class__.__name__}")
 
@@ -877,38 +922,56 @@ jobs:
               except Exception as exc:
                   results["TEST 2"] = ("FAIL", f"{exc.__class__.__name__}")
 
-              # TEST 3 — Triage (HTTP list/promote/discard real; no HTTP enqueue route exists)
+              # TEST 3 — Full HTTP Triage (422 flag-off anti-spoof + 422 extra-field + POST/GET/promote/discard)
               try:
-                  with SessionLocal() as db:
-                      repo = SqlAlchemyDossierTriageRepository(db)
-                      repo.enqueue_triage_item(
-                          TriageItemCreateInput(
-                              item_id=syn_triage_promote,
-                              provider_id="gdelt_events",
-                              source_id="ci_synthetic",
-                              correlation_id=syn_corr_id,
-                              query_hash="a" * 64,
-                              classification_rank=1,
-                              payload_json={"synthetic": True, "kind": "promote_probe"},
-                              is_synthetic=True,
-                          ),
-                          actor=analyst_ident,
-                          ip_address="127.0.0.1",
-                      )
-                      repo.enqueue_triage_item(
-                          TriageItemCreateInput(
-                              item_id=syn_triage_discard,
-                              provider_id="gdelt_events",
-                              source_id="ci_synthetic",
-                              correlation_id=syn_corr_id,
-                              query_hash="b" * 64,
-                              classification_rank=1,
-                              payload_json={"synthetic": True, "kind": "discard_probe"},
-                              is_synthetic=True,
-                          ),
-                          actor=analyst_ident,
-                          ip_address="127.0.0.1",
-                      )
+                  st_enq_p, d_enq_p = http_req(
+                      base1,
+                      "POST",
+                      "/api/triage",
+                      cookie_token=analyst_token,
+                      body={
+                          "item_id": syn_triage_promote,
+                          "provider_id": "gdelt_events",
+                          "source_id": "ci_synthetic",
+                          "correlation_id": syn_corr_id,
+                          "query_hash": "a" * 64,
+                          "classification_rank": 1,
+                          "payload_json": {"synthetic": True, "kind": "promote_probe"},
+                          "is_synthetic": True,
+                      },
+                  )
+                  st_enq_d, d_enq_d = http_req(
+                      base1,
+                      "POST",
+                      "/api/triage",
+                      cookie_token=analyst_token,
+                      body={
+                          "item_id": syn_triage_discard,
+                          "provider_id": "gdelt_events",
+                          "source_id": "ci_synthetic",
+                          "correlation_id": syn_corr_id,
+                          "query_hash": "b" * 64,
+                          "classification_rank": 1,
+                          "payload_json": {"synthetic": True, "kind": "discard_probe"},
+                          "is_synthetic": True,
+                      },
+                  )
+                  st_tri_extra, _ = http_req(
+                      base1,
+                      "POST",
+                      "/api/triage",
+                      cookie_token=analyst_token,
+                      body={
+                          "item_id": f"{syn_triage_promote}-extra",
+                          "provider_id": "gdelt_events",
+                          "source_id": "ci_synthetic",
+                          "correlation_id": syn_corr_id,
+                          "query_hash": "d" * 64,
+                          "classification_rank": 1,
+                          "payload_json": {"synthetic": True, "kind": "extra_probe"},
+                          "triage_status": "PROMOTED",
+                      },
+                  )
                   st_tl, d_tl = http_req(base1, "GET", "/api/triage?is_synthetic=true", cookie_token=analyst_token)
                   st_pr, d_pr = http_req(
                       base1,
@@ -926,16 +989,26 @@ jobs:
                   )
                   tri_ids = {it.get("item_id") for it in d_tl.get("items", [])}
                   if (
-                      st_tl == 200
+                      st_tri_spoof_off == 422
+                      and d_tri_spoof_off.get("code") == "CLIENT_AUTHORITY_OVERRIDE_FORBIDDEN"
+                      and st_enq_p == 200
+                      and d_enq_p.get("data", {}).get("is_synthetic") is True
+                      and st_enq_d == 200
+                      and d_enq_d.get("data", {}).get("is_synthetic") is True
+                      and st_tri_extra == 422
+                      and st_tl == 200
                       and {syn_triage_promote, syn_triage_discard}.issubset(tri_ids)
                       and st_pr == 200
                       and d_pr.get("data", {}).get("triage_status") == "PROMOTED"
                       and st_di == 200
                       and d_di.get("data", {}).get("triage_status") == "DISCARDED"
                   ):
-                      results["TEST 3"] = ("PARTIAL", "HTTP ingestão/enqueue ausente (enqueue via repo); GET/promote/discard OK")
+                      results["TEST 3"] = ("PASS", "POST/GET/promote/discard sintético via HTTP + 422 flag-off e extra-field OK")
                   else:
-                      results["TEST 3"] = ("FAIL", f"st_tl={st_tl}, st_pr={st_pr}, st_di={st_di}")
+                      results["TEST 3"] = (
+                          "FAIL",
+                          f"spoof_off={st_tri_spoof_off}({d_tri_spoof_off.get('code')}), enq_p={st_enq_p}, enq_d={st_enq_d}, extra={st_tri_extra}, st_tl={st_tl}, st_pr={st_pr}, st_di={st_di}",
+                      )
               except Exception as exc:
                   results["TEST 3"] = ("FAIL", f"{exc.__class__.__name__}")
 
@@ -1280,6 +1353,7 @@ jobs:
               except Exception as exc:
                   results["TEST 7"] = ("FAIL", f"{exc.__class__.__name__}")
           finally:
+              stop_uvicorn(proc_off)
               stop_uvicorn(proc1)
               stop_uvicorn(proc2)
               # Best-effort cleanup of synthetic sessions & deactivate synthetic users (never touch audit_events)
