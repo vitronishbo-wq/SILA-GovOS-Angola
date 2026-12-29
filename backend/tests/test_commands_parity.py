@@ -20,6 +20,7 @@ EXPECTED_IDS = [
     "open-access-tearline",
     "open-connectors",
     "open-workspace",
+    "open-geo",
     "open-status",
 ]
 
@@ -70,7 +71,7 @@ def _parse_express_commands() -> list[dict[str, object]]:
 
 
 class TestCommandsParity(unittest.TestCase):
-    def test_exact_8_commands_match_server_core_ts(self) -> None:
+    def test_exact_9_commands_match_server_core_ts(self) -> None:
         fastapi_cmds = _parse_fastapi_commands()
         express_cmds = _parse_express_commands()
 
