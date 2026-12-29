@@ -166,6 +166,61 @@ class SearchFtsDomainTests(unittest.TestCase):
         alembic_versions = sorted(p.name for p in (ROOT / "backend" / "alembic" / "versions").glob("*.py"))
         self.assertEqual(alembic_versions[-1], "0009_watchlists_outbox_persistence.py")
 
+    def test_search_port_purity_and_reference_adapter_fail_closed(self) -> None:
+        from backend.app.search.reference_adapter import ReferenceSearchAdapter
+
+        ports_path = ROOT / "backend" / "app" / "search" / "ports.py"
+        tree = ast.parse(ports_path.read_text(encoding="utf-8"))
+        imported: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    imported.add(alias.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported.add(node.module.split(".")[0])
+        self.assertEqual(imported & FORBIDDEN_INFRA_IMPORTS, set())
+
+        adapter = ReferenceSearchAdapter(
+            [
+                {
+                    "id": "real-1",
+                    "scope": "documents",
+                    "title": "Nota Luanda",
+                    "excerpt": "<b>Porto</b> de Luanda",
+                    "assetOrigin": "ORIGINAL",
+                    "storageStatus": "PERSISTED",
+                    "extractorMode": "REAL",
+                    "updatedAt": "2026-12-29T12:00:00Z",
+                },
+                {
+                    "id": "syn-1",
+                    "scope": "documents",
+                    "title": "Nota Luanda Sintética",
+                    "isSynthetic": True,
+                    "updatedAt": "2026-12-29T12:01:00Z",
+                },
+                {
+                    "id": "fail-1",
+                    "scope": "documents",
+                    "title": "Nota Luanda Falhada",
+                    "storageStatus": "FAILED",
+                    "updatedAt": "2026-12-29T12:02:00Z",
+                },
+                {
+                    "id": "demo-1",
+                    "scope": "documents",
+                    "title": "Nota Luanda Demo",
+                    "extractorMode": "DEMO",
+                    "updatedAt": "2026-12-29T12:03:00Z",
+                },
+            ]
+        )
+        res = adapter.search_page(SearchPageRequest(query="Luanda", scope="documents"))
+        self.assertEqual(res["engine"], "offline_reference_keyset")
+        self.assertEqual(res["targetPgEngine"], "pg_fts_portuguese_trgm")
+        self.assertEqual([item["id"] for item in res["items"]], ["real-1"])
+        self.assertNotIn("<b>", res["items"][0]["excerpt"])
+
 
 if __name__ == "__main__":
     unittest.main()

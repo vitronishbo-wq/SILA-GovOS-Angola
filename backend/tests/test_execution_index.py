@@ -442,6 +442,101 @@ class ExecutionIndexGovernanceTests(unittest.TestCase):
                 "test.md",
             )
 
+    def test_local_work_slices_prevent_premature_zero_eligibility(self) -> None:
+        base_blk = _make_task(
+            "PG16",
+            priority="P0",
+            state="BLOQUEADA_HUMANO",
+            human_blockers=["Sem PG16 no sandbox"],
+        )
+        parent = _make_task(
+            "TD-20",
+            priority="P1",
+            state="IMPLEMENTADA",
+            depends_on=["PG16"],
+            operational_required=True,
+        )
+        parent["local_work_slices"] = [
+            {
+                "id": "TD-20.L1",
+                "title": "Code-splitting Vite (<500 kB)",
+                "execution_domain": "frontend-build",
+                "status": "OPEN",
+                "operational_impact": 4,
+                "risk": 3,
+                "effort": 2,
+                "acceptance_criterion": "Zero aviso Vite >500 kB",
+                "next_step": "Configurar manualChunks em vite.config.ts",
+            },
+            {
+                "id": "TD-20.L2",
+                "title": "Auditoria pós-split",
+                "execution_domain": "frontend-build",
+                "status": "OPEN",
+                "depends_on_local": ["TD-20.L1"],
+                "operational_impact": 3,
+                "risk": 2,
+                "effort": 1,
+                "acceptance_criterion": "npm test e build verdes",
+                "next_step": "Executar build e testes",
+            },
+            {
+                "id": "TD-20.E1",
+                "title": "Carga p95 k6 em staging",
+                "execution_domain": "staging-load",
+                "status": "BLOCKED_EXTERNAL",
+                "external_blocker": "Exige staging PG16 real",
+                "acceptance_criterion": "p95 medido",
+                "next_step": "Executar k6 em staging",
+            },
+        ]
+        plan = bei.validate_and_build_plan(
+            {"schema_version": "1.2.0", "reference_date": "2026-12-29", "tasks": [base_blk, parent]},
+            "test.md",
+        )
+        by_id = {t.id: t for t in plan.tasks}
+        # Whole parent remains operationally blocked (anti-inflation!)
+        self.assertTrue(by_id["TD-20"].is_blocked)
+        self.assertEqual(by_id["TD-20"].operational_readiness, "BLOQUEADA")
+        self.assertEqual(plan.eligible_ids, ())
+        # Selector still picks TD-20.L1 while TD-20.L2 waits on L1
+        self.assertEqual(plan.selected_next_kind, "local_slice")
+        self.assertEqual(plan.selected_next_id, "TD-20.L1")
+        self.assertEqual([s.id for s in plan.actionable_slices], ["TD-20.L1"])
+
+        report = bei.build_selection_report(plan)
+        self.assertEqual(report["blocked_operational_count"], 2)
+        self.assertEqual(report["actionable_local_slices_count"], 1)
+        self.assertEqual(report["selected"]["id"], "TD-20.L1")
+
+        # Duplicate / colliding slice ID and local cycle rejected
+        dup_slice = copy.deepcopy(parent)
+        dup_slice["local_work_slices"] = [
+            {
+                "id": "TD-20",
+                "title": "Colisão",
+                "status": "OPEN",
+                "acceptance_criterion": "ok",
+                "next_step": "ok",
+            }
+        ]
+        with self.assertRaisesRegex(bei.ManifestError, "colide"):
+            bei.validate_and_build_plan(
+                {"schema_version": "1.2.0", "reference_date": "2026-12-29", "tasks": [base_blk, dup_slice]},
+                "test.md",
+            )
+
+        cyc_slice = copy.deepcopy(parent)
+        cyc_slice["local_work_slices"] = [
+            {"id": "S1", "title": "A", "status": "OPEN", "depends_on_local": ["S2"], "acceptance_criterion": "ok", "next_step": "ok"},
+            {"id": "S2", "title": "B", "status": "OPEN", "depends_on_local": ["S1"], "acceptance_criterion": "ok", "next_step": "ok"},
+        ]
+        with self.assertRaisesRegex(bei.ManifestError, "Dependência circular"):
+            bei.validate_and_build_plan(
+                {"schema_version": "1.2.0", "reference_date": "2026-12-29", "tasks": [base_blk, cyc_slice]},
+                "test.md",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

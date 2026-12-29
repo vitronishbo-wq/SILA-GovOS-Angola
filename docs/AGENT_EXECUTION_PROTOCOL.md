@@ -78,15 +78,16 @@ Cada tarefa possui **três indicadores independentes**, derivados exclusivamente
 
 O gerador `scripts/build_execution_index.py` separa rigorosamente duas camadas:
 
-1. **Elegibilidade (barreira obrigatória):** exige zero `unmet_deps`, zero `human_blockers`, estado diferente de `BLOQUEADA_HUMANO`/`CONCLUIDA`/`REABERTA`, sem impacto de regressão `REABERTA` a montante e `owner != "humano"`. Nenhuma pontuação contorna esta barreira.
-2. **Prioridade estratégica (pontuação 0–100):** aplicada **apenas** às tarefas elegíveis com base em:
+1. **Elegibilidade da tarefa inteira (barreira obrigatória):** exige zero `unmet_deps`, zero `human_blockers`, estado diferente de `BLOQUEADA_HUMANO`/`CONCLUIDA`/`REABERTA`, sem impacto de regressão `REABERTA` a montante e `owner != "humano"`. Nenhuma pontuação contorna esta barreira.
+2. **Fatias locais independentes (`local_work_slices`):** quando uma tarefa está operacionalmente bloqueada (ex.: `TD-20` à espera de PG16 em `TD-03`), fases locais sem dependência externa (`OPEN` e sem `depends_on_local` pendentes) permanecem **acionáveis** pelo selector. Concluir uma fatia local **nunca** remove bloqueios externos nem promove a tarefa mãe a `VALIDADA_CI`/`VALIDADA_REAL`/`CONCLUIDA`.
+3. **Prioridade estratégica (pontuação 0–100):** aplicada às tarefas elegíveis **e** às fatias locais acionáveis com base em:
    - `impacto operacional` (**30 pts**, perfil `1..5`)
    - `risco` (**20 pts**, perfil `1..5`)
    - `desbloqueios DAG transitivos` (**25 pts**, calculado automaticamente excluindo dependentes `CONCLUIDA`; saturação em 6)
    - `ROI de esforço` (**15 pts**, perfil `1..5`, onde esforço menor gera maior retorno)
-   - `paralelismo seguro` (**10 pts**, quando existe outra tarefa elegível em `execution_domain` distinto)
+   - `paralelismo seguro` (**10 pts**, quando existe outro item acionável em `execution_domain` distinto)
 
-Desempates determinísticos: mais desbloqueios transitivos → prioridade (`P0 < P1 < P2`) → maior impacto operacional → menor esforço → ID alfabético.
+Desempates determinísticos: mais desbloqueios transitivos → prioridade (`P0 < P1 < P2`) → tarefa integral antes de fatia → ID alfabético.
 
 Comando de selecção directa:
 ```bash
@@ -94,6 +95,7 @@ python3 scripts/build_execution_index.py --select-next
 python3 scripts/build_execution_index.py --select-next --format json
 ```
 
+> **Distinção de contagens:** `BLOCKED_OPERATIONAL_COUNT` soma **todas** as tarefas que ainda não podem ir a `CONCLUIDA`/`VALIDADA_REAL` (`BLOQUEADA_HUMANO` + tarefas `IMPLEMENTADA`/`VALIDADA_LOCALMENTE` com dependências ou validações externas pendentes). Isso não significa ausência de trabalho local acionável (`ACTIONABLE_LOCAL_SLICES`).
 > **Limite operacional honesto:** A execução automática e re-selecção ocorrem **apenas** enquanto o agente está activo numa sessão. Não existe daemon persistente nem agendamento em segundo plano quando o agente está inactivo.
 
 ---

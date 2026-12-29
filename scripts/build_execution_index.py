@@ -116,6 +116,30 @@ class StrategicBreakdown:
     is_defaulted: bool
 
 
+VALID_SLICE_STATUSES = ("OPEN", "DONE", "BLOCKED_EXTERNAL")
+VALID_SLICE_STATUSES_SET = frozenset(VALID_SLICE_STATUSES)
+
+
+@dataclass(frozen=True)
+class LocalSliceComputed:
+    id: str
+    parent_task_id: str
+    parent_priority: str
+    title: str
+    execution_domain: str
+    status: str  # OPEN | DONE | BLOCKED_EXTERNAL
+    depends_on_local: tuple[str, ...]
+    unmet_local_deps: tuple[str, ...]
+    operational_impact: int
+    risk: int
+    effort: int
+    acceptance_criterion: str
+    next_step: str
+    external_blocker: str | None
+    is_actionable: bool
+    strategic_score: float
+
+
 @dataclass(frozen=True)
 class TaskComputed:
     id: str
@@ -140,6 +164,7 @@ class TaskComputed:
     blocked_reasons: tuple[str, ...]
     execution_domain: str
     strategic: StrategicBreakdown
+    local_slices: tuple[LocalSliceComputed, ...]
 
 
 @dataclass(frozen=True)
@@ -164,6 +189,10 @@ class ExecutionPlan:
     eligible_ids: tuple[str, ...]
     ranked_eligible_ids: tuple[str, ...]
     selected_next_id: str | None
+    selected_next_kind: str | None  # "task" | "local_slice" | None
+    actionable_slices: tuple[LocalSliceComputed, ...]
+    local_slices_total: int
+    local_slices_done: int
     blocked_ids: tuple[str, ...]
     parallel_ids: tuple[str, ...]
     reopened_ids: tuple[str, ...]
@@ -608,6 +637,12 @@ def validate_and_build_plan(manifest: dict[str, Any], source_path: str) -> Execu
             item.get("strategic_profile"), priority, tid
         )
 
+        raw_slices = item.get("local_work_slices", [])
+        if raw_slices is None:
+            raw_slices = []
+        if not isinstance(raw_slices, list):
+            raise ManifestError(f"{tid}: 'local_work_slices' deve ser uma lista.")
+
         impl_pct = _compute_weighted_pct(item.get("implementation_criteria"), tid, "implementation_criteria")
         val_pct = _compute_weighted_pct(item.get("validation_criteria"), tid, "validation_criteria")
 
@@ -631,6 +666,7 @@ def validate_and_build_plan(manifest: dict[str, Any], source_path: str) -> Execu
             "strat_risk": strat_risk,
             "strat_effort": strat_effort,
             "strat_defaulted": strat_defaulted,
+            "raw_slices": raw_slices,
         }
         ordered_ids.append(tid)
 
@@ -719,6 +755,137 @@ def validate_and_build_plan(manifest: dict[str, Any], source_path: str) -> Execu
 
     eligible_set = [tid for tid in sorted_ids if eligibility_prelim[tid][0]]
 
+    # Validate local_work_slices across all tasks (globally unique IDs, acyclic depends_on_local)
+    raw_slice_map: dict[str, dict[str, Any]] = {}
+    slice_deps_map: dict[str, tuple[str, ...]] = {}
+    slice_status_map: dict[str, str] = {}
+    for tid in sorted_ids:
+        d = prelim[tid]
+        for idx, rs in enumerate(d["raw_slices"]):
+            if not isinstance(rs, dict):
+                raise ManifestError(f"{tid}.local_work_slices[{idx}] deve ser um objecto.")
+            sid = _require_non_empty_str(rs, "id", f"{tid}.local_work_slices[{idx}]")
+            if sid in prelim or sid in seen_aliases or sid in raw_slice_map:
+                raise ManifestError(f"ID de fatia local duplicado ou colide com tarefa/alias: '{sid}'.")
+            stitle = _require_non_empty_str(rs, "title", f"local_slice.{sid}")
+            sstatus = _require_non_empty_str(rs, "status", f"local_slice.{sid}")
+            if sstatus not in VALID_SLICE_STATUSES_SET:
+                raise ManifestError(f"local_slice.{sid}: status inválido '{sstatus}'.")
+            sdomain_raw = rs.get("execution_domain")
+            sdomain = (
+                sdomain_raw.strip().lower()
+                if isinstance(sdomain_raw, str) and sdomain_raw.strip()
+                else d["execution_domain"]
+            )
+            sdeps_raw = rs.get("depends_on_local", [])
+            if not isinstance(sdeps_raw, list) or not all(isinstance(x, str) and x.strip() for x in sdeps_raw):
+                raise ManifestError(f"local_slice.{sid}: 'depends_on_local' deve ser lista de IDs.")
+            if len(set(sdeps_raw)) != len(sdeps_raw):
+                raise ManifestError(f"local_slice.{sid}: 'depends_on_local' contém duplicatas.")
+            if sid in sdeps_raw:
+                raise ManifestError(f"local_slice.{sid}: auto-dependência circular detectada.")
+            s_imp = rs.get("operational_impact", d["strat_impact"])
+            s_rsk = rs.get("risk", d["strat_risk"])
+            s_eff = rs.get("effort", d["strat_effort"])
+            for fn, fv in (("operational_impact", s_imp), ("risk", s_rsk), ("effort", s_eff)):
+                if isinstance(fv, bool) or not isinstance(fv, int) or not (1 <= fv <= 5):
+                    raise ManifestError(f"local_slice.{sid}.{fn}: esperado inteiro entre 1 e 5.")
+            s_acc = _require_non_empty_str(rs, "acceptance_criterion", f"local_slice.{sid}")
+            s_next = _require_non_empty_str(rs, "next_step", f"local_slice.{sid}")
+            s_blk_raw = rs.get("external_blocker")
+            s_blk: str | None = None
+            if s_blk_raw is not None:
+                if not isinstance(s_blk_raw, str) or not s_blk_raw.strip():
+                    raise ManifestError(f"local_slice.{sid}: 'external_blocker' deve ser string não vazia.")
+                s_blk = s_blk_raw.strip()
+            if sstatus == "BLOCKED_EXTERNAL" and not s_blk:
+                raise ManifestError(f"local_slice.{sid}: BLOCKED_EXTERNAL exige 'external_blocker'.")
+
+            raw_slice_map[sid] = {
+                "id": sid,
+                "parent_task_id": tid,
+                "parent_priority": d["priority"],
+                "title": stitle,
+                "execution_domain": sdomain,
+                "status": sstatus,
+                "depends_on_local": tuple(x.strip() for x in sdeps_raw),
+                "operational_impact": s_imp,
+                "risk": s_rsk,
+                "effort": s_eff,
+                "acceptance_criterion": s_acc,
+                "next_step": s_next,
+                "external_blocker": s_blk,
+            }
+            slice_deps_map[sid] = tuple(x.strip() for x in sdeps_raw)
+            slice_status_map[sid] = sstatus
+
+    for sid, sdeps in slice_deps_map.items():
+        for sd in sdeps:
+            if sd not in raw_slice_map:
+                raise ManifestError(f"local_slice.{sid}: dependência local inexistente '{sd}'.")
+    if slice_deps_map:
+        _topological_sort(sorted(slice_deps_map.keys()), slice_deps_map)
+
+    computed_slices_by_task: dict[str, list[LocalSliceComputed]] = {tid: [] for tid in sorted_ids}
+    all_computed_slices: list[LocalSliceComputed] = []
+    # Preliminary actionable slice set for parallel peer bonus across independent local slices
+    prelim_actionable_slices = [
+        sid
+        for sid, sd in raw_slice_map.items()
+        if sd["status"] == "OPEN"
+        and all(slice_status_map[dep] == "DONE" for dep in sd["depends_on_local"])
+    ]
+    for sid in sorted(raw_slice_map):
+        sd = raw_slice_map[sid]
+        unmet_local = tuple(dep for dep in sd["depends_on_local"] if slice_status_map[dep] != "DONE")
+        is_actionable = sd["status"] == "OPEN" and not unmet_local
+        parent_u_direct, parent_u_trans = unlock_counts[sd["parent_task_id"]]
+        peer_domains_distinct = any(
+            raw_slice_map[other]["execution_domain"] != sd["execution_domain"]
+            for other in prelim_actionable_slices
+            if other != sid
+        ) or any(
+            prelim[etid]["execution_domain"] != sd["execution_domain"]
+            for etid in eligible_set
+        )
+        sb = _compute_strategic_breakdown(
+            operational_impact=sd["operational_impact"],
+            risk=sd["risk"],
+            effort=sd["effort"],
+            is_defaulted=False,
+            unlocked_direct=parent_u_direct,
+            unlocked_transitive=parent_u_trans,
+            parallel_peers=(),
+            parallel_safe=(is_actionable and peer_domains_distinct),
+        )
+        sc = LocalSliceComputed(
+            id=sd["id"],
+            parent_task_id=sd["parent_task_id"],
+            parent_priority=sd["parent_priority"],
+            title=sd["title"],
+            execution_domain=sd["execution_domain"],
+            status=sd["status"],
+            depends_on_local=sd["depends_on_local"],
+            unmet_local_deps=unmet_local,
+            operational_impact=sd["operational_impact"],
+            risk=sd["risk"],
+            effort=sd["effort"],
+            acceptance_criterion=sd["acceptance_criterion"],
+            next_step=sd["next_step"],
+            external_blocker=sd["external_blocker"],
+            is_actionable=is_actionable,
+            strategic_score=sb.total_score,
+        )
+        computed_slices_by_task[sd["parent_task_id"]].append(sc)
+        all_computed_slices.append(sc)
+
+    actionable_slices = tuple(
+        sorted(
+            (s for s in all_computed_slices if s.is_actionable),
+            key=lambda s: (-s.strategic_score, PRIORITY_RANK[s.parent_priority], s.effort, s.id),
+        )
+    )
+
     # Third pass: compute strategic breakdown strictly separated from eligibility
     computed_map: dict[str, TaskComputed] = {}
     for tid in sorted_ids:
@@ -770,6 +937,7 @@ def validate_and_build_plan(manifest: dict[str, Any], source_path: str) -> Execu
             blocked_reasons=blocked_reasons,
             execution_domain=d["execution_domain"],
             strategic=strategic,
+            local_slices=tuple(computed_slices_by_task[tid]),
         )
 
     tasks_sorted = tuple(
@@ -780,7 +948,32 @@ def validate_and_build_plan(manifest: dict[str, Any], source_path: str) -> Execu
     )
     eligible_ids = tuple(t.id for t in tasks_sorted if t.is_eligible)
     ranked_eligible_ids = tuple(t.id for t in ranked_eligible)
-    selected_next_id = ranked_eligible_ids[0] if ranked_eligible_ids else None
+
+    # Combined candidate selection: whole eligible tasks AND actionable local slices
+    combined_candidates: list[tuple[tuple[Any, ...], str, str]] = []
+    for t in ranked_eligible:
+        combined_candidates.append(
+            (
+                (-t.strategic.total_score, -t.strategic.unlocked_transitive, PRIORITY_RANK[t.priority], 0, t.id),
+                "task",
+                t.id,
+            )
+        )
+    for s in actionable_slices:
+        parent_t = computed_map[s.parent_task_id]
+        combined_candidates.append(
+            (
+                (-s.strategic_score, -parent_t.strategic.unlocked_transitive, PRIORITY_RANK[s.parent_priority], 1, s.id),
+                "local_slice",
+                s.id,
+            )
+        )
+    combined_candidates.sort(key=lambda row: row[0])
+    if combined_candidates:
+        selected_next_kind, selected_next_id = combined_candidates[0][1], combined_candidates[0][2]
+    else:
+        selected_next_kind, selected_next_id = None, None
+
     blocked_ids = tuple(t.id for t in tasks_sorted if t.is_blocked)
     parallel_ids = tuple(t.id for t in ranked_eligible if t.strategic.parallel_safe)
 
@@ -799,6 +992,10 @@ def validate_and_build_plan(manifest: dict[str, Any], source_path: str) -> Execu
         eligible_ids=eligible_ids,
         ranked_eligible_ids=ranked_eligible_ids,
         selected_next_id=selected_next_id,
+        selected_next_kind=selected_next_kind,
+        actionable_slices=actionable_slices,
+        local_slices_total=len(all_computed_slices),
+        local_slices_done=sum(1 for s in all_computed_slices if s.status == "DONE"),
         blocked_ids=blocked_ids,
         parallel_ids=parallel_ids,
         reopened_ids=tuple(reopened_ids),
@@ -808,13 +1005,15 @@ def validate_and_build_plan(manifest: dict[str, Any], source_path: str) -> Execu
 
 
 def build_selection_report(plan: ExecutionPlan) -> dict[str, Any]:
-    """Build explicit strategic selection report separating eligibility from strategic priority."""
+    """Build explicit strategic selection report separating operational blocking from local phase actionability."""
     task_by_id = {t.id: t for t in plan.tasks}
-    selected_task = task_by_id[plan.selected_next_id] if plan.selected_next_id else None
+    slice_by_id = {s.id: s for t in plan.tasks for s in t.local_slices}
 
     def _task_entry(t: TaskComputed) -> dict[str, Any]:
         return {
+            "kind": "task",
             "id": t.id,
+            "parent_task_id": t.id,
             "title": t.title,
             "priority": t.priority,
             "state": t.state,
@@ -837,19 +1036,54 @@ def build_selection_report(plan: ExecutionPlan) -> dict[str, Any]:
             "next_step": t.next_step,
         }
 
-    rejected_eligible: list[dict[str, Any]] = []
-    for tid in plan.ranked_eligible_ids[1:]:
-        alt = task_by_id[tid]
-        delta = round((selected_task.strategic.total_score - alt.strategic.total_score), 2) if selected_task else 0.0
-        entry = _task_entry(alt)
-        entry["score_delta_vs_selected"] = delta
-        entry["rejection_reason"] = (
-            f"Elegível, mas pontuação estratégica inferior ({alt.strategic.total_score:.2f} vs "
-            f"{selected_task.strategic.total_score:.2f}; Δ={delta:.2f}) face a `{selected_task.id}`."
-            if selected_task
-            else "Sem tarefa seleccionada."
+    def _slice_entry(s: LocalSliceComputed) -> dict[str, Any]:
+        parent = task_by_id[s.parent_task_id]
+        return {
+            "kind": "local_slice",
+            "id": s.id,
+            "parent_task_id": s.parent_task_id,
+            "title": s.title,
+            "priority": s.parent_priority,
+            "state": f"SLICE_{s.status}",
+            "parent_state": parent.state,
+            "execution_domain": s.execution_domain,
+            "strategic_score": s.strategic_score,
+            "factors": {
+                "operational_impact": s.operational_impact,
+                "risk": s.risk,
+                "effort": s.effort,
+                "unlocked_direct": parent.strategic.unlocked_direct,
+                "unlocked_transitive": parent.strategic.unlocked_transitive,
+            },
+            "acceptance_criterion": s.acceptance_criterion,
+            "next_step": s.next_step,
+        }
+
+    combined: list[dict[str, Any]] = [_task_entry(task_by_id[tid]) for tid in plan.ranked_eligible_ids]
+    combined += [_slice_entry(s) for s in plan.actionable_slices]
+    combined.sort(
+        key=lambda e: (
+            -float(e["strategic_score"]),
+            -int(e["factors"]["unlocked_transitive"]),
+            PRIORITY_RANK[e["priority"]],
+            0 if e["kind"] == "task" else 1,
+            e["id"],
         )
-        rejected_eligible.append(entry)
+    )
+
+    selected_entry = combined[0] if combined else None
+    rejected_eligible: list[dict[str, Any]] = []
+    for alt in combined[1:]:
+        delta = round(float(selected_entry["strategic_score"]) - float(alt["strategic_score"]), 2) if selected_entry else 0.0
+        item = dict(alt)
+        item["score_delta_vs_selected"] = delta
+        item["rejection_reason"] = (
+            f"Acionável, mas pontuação estratégica inferior ({alt['strategic_score']:.2f} vs "
+            f"{selected_entry['strategic_score']:.2f}; Δ={delta:.2f}) face a `{selected_entry['id']}`."
+            if selected_entry
+            else "Sem item seleccionado."
+        )
+        rejected_eligible.append(item)
 
     blocked_summary = [
         {
@@ -857,6 +1091,7 @@ def build_selection_report(plan: ExecutionPlan) -> dict[str, Any]:
             "priority": t.priority,
             "state": t.state,
             "strategic_score_if_unblocked": t.strategic.total_score,
+            "has_open_local_slices": any(s.is_actionable for s in t.local_slices),
             "blocked_reasons": list(t.blocked_reasons),
         }
         for t in (task_by_id[bid] for bid in plan.blocked_ids)
@@ -867,8 +1102,11 @@ def build_selection_report(plan: ExecutionPlan) -> dict[str, Any]:
         "reference_date": plan.reference_date,
         "execution_mode": "SESSION_ACTIVE_ONLY_NO_DAEMON",
         "weights": dict(STRATEGIC_WEIGHTS),
-        "selected": _task_entry(selected_task) if selected_task else None,
-        "ranked_eligible": [_task_entry(task_by_id[tid]) for tid in plan.ranked_eligible_ids],
+        "blocked_operational_count": len(plan.blocked_ids),
+        "actionable_local_slices_count": len(plan.actionable_slices),
+        "state_counts": dict(plan.state_counts),
+        "selected": selected_entry,
+        "ranked_eligible": combined,
         "rejected_eligible": rejected_eligible,
         "blocked": blocked_summary,
     }
@@ -892,8 +1130,9 @@ def render_execution_index(plan: ExecutionPlan) -> str:
         "## Resumo de Estado",
         "",
         f"- **Total de tarefas:** {len(plan.tasks)}",
-        f"- **Elegíveis agora (dependências satisfeitas):** {len(plan.eligible_ids)}",
-        f"- **Bloqueadas (dependência, humano ou regressão):** {len(plan.blocked_ids)}",
+        f"- **Tarefas elegíveis integrais (prontas de ponta a ponta):** {len(plan.eligible_ids)}",
+        f"- **Fatias locais acionáveis (`local_work_slices` OPEN sem bloqueio local):** {len(plan.actionable_slices)} (total declaradas: {plan.local_slices_total}, concluídas: {plan.local_slices_done})",
+        f"- **Tarefas bloqueadas operacionalmente (não podem ir a `CONCLUIDA`/`VALIDADA_REAL`):** {len(plan.blocked_ids)} *(inclui `BLOQUEADA_HUMANO` + tarefas `IMPLEMENTADA`/`VALIDADA_LOCALMENTE` com dependências/validações externas pendentes)*",
         f"- **Reabertas por regressão (`REABERTA`):** {len(plan.reopened_ids)}",
         f"- **Concluídas (`CONCLUIDA`):** {plan.state_counts['CONCLUIDA']}",
         f"- **Validadas em ambiente real (`VALIDADA_REAL`):** {plan.state_counts['VALIDADA_REAL']}",
@@ -911,30 +1150,51 @@ def render_execution_index(plan: ExecutionPlan) -> str:
         "## Selecção Estratégica Automática (Elegibilidade ≠ Prioridade Estratégica)",
         "",
         "> **Nota operacional:** A selecção automática abaixo aplica-se apenas quando um agente está activo em sessão. **Não** existe daemon nem agendamento persistente em segundo plano neste repositório.",
-        "> **Fórmula determinística (máx. 100 pts):** `impacto operacional (30)` + `risco (20)` + `desbloqueios DAG transitivos, saturação 6 (25)` + `ROI de esforço (15)` + `paralelismo seguro sem conflito de domínio (10)`. Tarefas bloqueadas **nunca** entram no ranking executável independentemente da pontuação.",
+        "> **Separação fase vs tarefa inteira:** Uma tarefa bloqueada operacionalmente (ex.: à espera de PG16) **continua bloqueada** para `CONCLUIDA`/`VALIDADA_REAL`, mas as suas `local_work_slices` independentes permanecem acionáveis pelo selector.",
+        "> **Fórmula determinística (máx. 100 pts):** `impacto operacional (30)` + `risco (20)` + `desbloqueios DAG transitivos, saturação 6 (25)` + `ROI de esforço (15)` + `paralelismo seguro sem conflito de domínio (10)`.",
         "",
     ]
-    if not plan.selected_next_id:
-        lines.append("- **Próxima tarefa seleccionada:** nenhuma (todas as tarefas restantes estão concluídas, reabertas ou bloqueadas).")
+    sel_report = build_selection_report(plan)
+    sel = sel_report["selected"]
+    if sel is None:
+        lines.append("- **Próximo item seleccionado:** nenhum (sem tarefas integrais elegíveis nem fatias locais acionáveis).")
     else:
-        sel = task_by_id[plan.selected_next_id]
         lines += [
-            f"- **Próxima tarefa seleccionada:** `{sel.id}` (`{sel.priority}`, score **`{sel.strategic.total_score:.2f}`**) — {sel.title}",
-            f"- **Próximo passo:** {sel.next_step}",
+            f"- **Próximo item seleccionado:** `{sel['id']}` (`{sel['kind']}`, `{sel['priority']}`, score **`{sel['strategic_score']:.2f}`**) — {sel['title']}",
+            f"- **Próximo passo:** {sel['next_step']}",
             "",
-            "| Ordem | ID | Prio | Domínio | Impacto (30) | Risco (20) | Desbloq. Dir./Trans. (25) | ROI Esforço (15) | Paralelo (10) | Score | Estado |",
-            "| :---: | :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |",
+            "| Ordem | ID | Tipo | Tarefa Mãe | Prio | Domínio | Score | Estado |",
+            "| :---: | :--- | :---: | :--- | :---: | :--- | :---: | :--- |",
         ]
-        for rank_idx, tid in enumerate(plan.ranked_eligible_ids, start=1):
-            t = task_by_id[tid]
-            s = t.strategic
+        for rank_idx, entry in enumerate(sel_report["ranked_eligible"], start=1):
             lines.append(
-                f"| {rank_idx} | `{t.id}` | `{t.priority}` | `{t.execution_domain}` | "
-                f"{s.impact_pts:.1f} ({s.operational_impact}/5) | {s.risk_pts:.1f} ({s.risk}/5) | "
-                f"{s.unlock_pts:.1f} ({s.unlocked_direct}/{s.unlocked_transitive}) | "
-                f"{s.effort_roi_pts:.1f} (esf. {s.effort}/5) | {s.parallel_pts:.1f} | "
-                f"**{s.total_score:.2f}** | `{t.state}` |"
+                f"| {rank_idx} | `{entry['id']}` | `{entry['kind']}` | `{entry['parent_task_id']}` | "
+                f"`{entry['priority']}` | `{entry['execution_domain']}` | "
+                f"**{entry['strategic_score']:.2f}** | `{entry['state']}` |"
             )
+
+    lines += [
+        "",
+        "---",
+        "",
+        "## Fatias Locais Independentes (`local_work_slices`)",
+        "",
+    ]
+    all_slices = [s for t in plan.tasks for s in t.local_slices]
+    if not all_slices:
+        lines.append("- Nenhuma fatia local declarada.")
+    else:
+        lines += [
+            "| Slice ID | Tarefa | Domínio | Estado | Acionável? | Score | Critério de Aceitação / Bloqueio |",
+            "| :--- | :--- | :--- | :--- | :---: | :---: | :--- |",
+        ]
+        for s in sorted(all_slices, key=lambda x: (0 if x.is_actionable else 1, -x.strategic_score, x.id)):
+            note = s.external_blocker if s.status == "BLOCKED_EXTERNAL" and s.external_blocker else s.acceptance_criterion
+            lines.append(
+                f"| `{s.id}` | `{s.parent_task_id}` | `{s.execution_domain}` | `{s.status}` | "
+                f"{'SIM' if s.is_actionable else 'NÃO'} | `{s.strategic_score:.2f}` | {note.replace('|', '/')} |"
+            )
+
     lines += [
         "",
         "---",
@@ -1144,18 +1404,22 @@ def select_next(register_path: Path, output_format: str) -> int:
 
     sel = report["selected"]
     if sel is None:
-        print("SELECTED: NONE (sem tarefas elegíveis desbloqueadas)")
+        print("SELECTED: NONE (sem tarefas elegíveis nem fatias locais acionáveis)")
     else:
         f = sel["factors"]
         print(
-            f"SELECTED: {sel['id']} ({sel['priority']}, score={sel['strategic_score']:.2f}, "
+            f"SELECTED: {sel['id']} (kind={sel['kind']}, parent={sel['parent_task_id']}, "
+            f"{sel['priority']}, score={sel['strategic_score']:.2f}, "
             f"impact={f['operational_impact']}/5, risk={f['risk']}/5, effort={f['effort']}/5, "
-            f"unlocks={f['unlocked_direct']}/{f['unlocked_transitive']}, parallel_safe={f['parallel_safe']})"
+            f"unlocks={f['unlocked_direct']}/{f['unlocked_transitive']})"
         )
         print(f"NEXT_STEP: {sel['next_step']}")
     for alt in report["rejected_eligible"]:
-        print(f"REJECTED_ELIGIBLE: {alt['id']} ({alt['rejection_reason']})")
-    print(f"BLOCKED_COUNT: {len(report['blocked'])}")
+        print(f"REJECTED_ACTIONABLE: {alt['id']} ({alt['rejection_reason']})")
+    print(
+        f"BLOCKED_OPERATIONAL_COUNT: {report['blocked_operational_count']} "
+        f"(ACTIONABLE_LOCAL_SLICES: {report['actionable_local_slices_count']})"
+    )
     return 0
 
 

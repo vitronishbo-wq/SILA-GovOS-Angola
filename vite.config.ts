@@ -199,6 +199,54 @@ export default defineConfig(({command}) => {
         '@': path.resolve(__dirname, '.'),
       },
     },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            const normalized = id.replaceAll('\\', '/');
+            if (normalized.includes('/node_modules/')) {
+              if (
+                normalized.includes('/react/') ||
+                normalized.includes('/react-dom/') ||
+                normalized.includes('/scheduler/')
+              ) {
+                return 'vendor-react';
+              }
+              if (normalized.includes('/lucide-react/')) {
+                return 'vendor-icons';
+              }
+              return undefined;
+            }
+            if (
+              normalized.includes('/src/geo/') ||
+              normalized.includes('/src/components/GeoSituationalPanel')
+            ) {
+              return 'module-geo';
+            }
+            if (normalized.includes('/src/components/ConnectorsPanel')) {
+              return 'panel-connectors';
+            }
+            if (normalized.includes('/src/components/DossiersWorkspacePanel')) {
+              return 'panel-dossiers';
+            }
+            if (normalized.includes('/src/components/WatchlistsPanel')) {
+              return 'panel-watchlists';
+            }
+            if (
+              normalized.includes('/src/components/AdminConsoleView') ||
+              normalized.includes('/src/components/MetadataRegistryPanel') ||
+              normalized.includes('/src/components/CorrelationPanel') ||
+              normalized.includes('/src/components/AccessControl') ||
+              normalized.includes('/src/components/AuditService') ||
+              normalized.includes('/src/components/SystemStatus')
+            ) {
+              return 'panel-admin';
+            }
+            return undefined;
+          },
+        },
+      },
+    },
     server: {
       host: '0.0.0.0',
       port: 3000,

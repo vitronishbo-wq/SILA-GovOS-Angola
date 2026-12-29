@@ -466,7 +466,7 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
 <!-- EXECUTION_MANIFEST_START -->
 ```json
 {
-  "schema_version": "1.1.0",
+  "schema_version": "1.2.0",
   "reference_date": "2026-12-29",
   "tasks": [
     {
@@ -710,14 +710,27 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "human_blockers": ["Fornecimento de golden dataset não-sensível para medir precisão/revocação"],
       "implementation_criteria": [
         { "id": "I1", "description": "Motor determinístico v1 (CORR-KEY-01, CORR-ENTITY-01, CORR-WINDOW-01) com penalizações", "weight": 2, "done": true },
-        { "id": "I2", "description": "Normalização de aliases angolanos, fuzzy matching e fusão reversível", "weight": 2, "done": false }
+        { "id": "I2", "description": "Normalização determinística de aliases angolanos, fuzzy matching (JW+trigram) e fusão reversível (backend/app/entity_resolution/domain.py, server/entityResolution.ts)", "weight": 2, "done": true }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "Paridade analítica offline validada (Python e TS)", "weight": 1, "done": true },
+        { "id": "V1", "description": "Paridade analítica offline validada (Python e TS, incluindo test_entity_resolution.py e entity-resolution.test.ts)", "weight": 1, "done": true },
         { "id": "V2", "description": "Precisão/revocação/F1 medidas em golden dataset realista", "weight": 3, "done": false }
       ],
       "completion_criterion": "Taxas de falsos positivos/negativos medidas em benchmark reproduzível com reversão auditada.",
-      "next_step": "Definir golden dataset não-sensível e evoluir normalização de aliases."
+      "next_step": "Aguardar golden dataset não-sensível humano para medir precisão/revocação/F1.",
+      "local_work_slices": [
+        {
+          "id": "TD-08.L1",
+          "title": "Normalização determinística de aliases angolanos e fuzzy matching reversível (sem ML)",
+          "execution_domain": "analytics-entity",
+          "status": "DONE",
+          "operational_impact": 4,
+          "risk": 3,
+          "effort": 3,
+          "acceptance_criterion": "Módulo puro testado offline em Python e TS preservando reversibilidade e proveniência (test_entity_resolution.py, entity-resolution.test.ts).",
+          "next_step": "Concluída localmente."
+        }
+      ]
     },
     {
       "id": "TD-09",
@@ -754,14 +767,27 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "human_blockers": [],
       "implementation_criteria": [
         { "id": "I1", "description": "Outbox transaccional SKIP LOCKED, leases, backoff e dead-letter ledger", "weight": 2, "done": true },
-        { "id": "I2", "description": "Métricas operacionais de fila (idade, taxa dead-letter, recuperação)", "weight": 1, "done": false }
+        { "id": "I2", "description": "Contratos puros de métricas de fila (idade, taxa dead-letter, recuperação) em backend/app/watchlists/metrics.py (sem exporter externo)", "weight": 1, "done": true }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "Lógica de domínio e lifecycle validados offline", "weight": 1, "done": true },
+        { "id": "V1", "description": "Lógica de domínio, lifecycle e métricas puras de fila validados offline", "weight": 1, "done": true },
         { "id": "V2", "description": "Concorrência multi-worker e recuperação após crash em PG16 real", "weight": 2, "done": false }
       ],
       "completion_criterion": "verify_watchlists_pg16.sh verde com múltiplos workers concorrentes sem duplicação nem perda de auditoria.",
-      "next_step": "Após TD-03 em PG16, validar concorrência multi-worker e adicionar métricas de fila."
+      "next_step": "Aguardar TD-03 em PG16 para concorrência multi-worker e ligação operacional das métricas de outbox.",
+      "local_work_slices": [
+        {
+          "id": "TD-10.L1",
+          "title": "Contratos puros de métricas de fila (idade, taxa dead-letter, tempo de recuperação)",
+          "execution_domain": "async-worker-metrics",
+          "status": "DONE",
+          "operational_impact": 4,
+          "risk": 3,
+          "effort": 2,
+          "acceptance_criterion": "Snapshot determinístico e alertas de saturação testados offline sem Prometheus/PG16 (test_outbox_metrics.py).",
+          "next_step": "Concluída localmente."
+        }
+      ]
     },
     {
       "id": "TD-11",
@@ -776,16 +802,51 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "human_blockers": ["Execução real e benchmark FTS (10k–100k docs) em PostgreSQL 16 com extensão pg_trgm (após TD-03)"],
       "implementation_criteria": [
         { "id": "I1", "description": "Endpoint /api/search com RBAC, auditoria fail-closed e proveniência", "weight": 1, "done": true },
-        { "id": "I2", "description": "Domínio puro FTS PT/cursor/excerto seguro (backend/app/search/domain.py) e rascunho SQL (schemas/migrations_draft/0010_search_fts_pg16.sql)", "weight": 2, "done": true },
+        { "id": "I2", "description": "Domínio puro FTS PT/cursor/excerto seguro (backend/app/search/domain.py), porta/adapter de referência (backend/app/search/ports.py, reference_adapter.py) e rascunho SQL (schemas/migrations_draft/0010_search_fts_pg16.sql)", "weight": 2, "done": true },
         { "id": "I3", "description": "Adapter SQLAlchemy ligado a /api/search e promoção controlada do rascunho SQL sobre o head Alembic vigente", "weight": 1, "done": false }
       ],
       "validation_criteria": [
         { "id": "V1", "description": "Testes offline de desacoplamento e proveniência documental", "weight": 1, "done": true },
-        { "id": "V2", "description": "Testes unitários offline do domínio FTS, cursor keyset e rascunho SQL (test_search_fts_domain.py)", "weight": 1, "done": true },
+        { "id": "V2", "description": "Testes unitários offline do domínio FTS, cursor keyset, porta e rascunho SQL (test_search_fts_domain.py)", "weight": 1, "done": true },
         { "id": "V3", "description": "Benchmark de latência em volume 10k–100k docs em PG16 respeitando tear-line", "weight": 2, "done": false }
       ],
       "completion_criterion": "Pesquisa FTS em PG16 com latência controlada em 10k–100k docs mantendo classificação e auditoria.",
-      "next_step": "Aguardar PostgreSQL 16 com pg_trgm (após TD-03) para promover 0010_search_fts_pg16.sql, ligar adapter SQLAlchemy e executar benchmark 10k–100k docs."
+      "next_step": "Aguardar PostgreSQL 16 com pg_trgm (após TD-03) para promover 0010_search_fts_pg16.sql, ligar adapter SQLAlchemy e executar benchmark 10k–100k docs.",
+      "local_work_slices": [
+        {
+          "id": "TD-11.L1",
+          "title": "Domínio puro FTS PT, cursor keyset, excertos seguros e rascunho SQL 0010",
+          "execution_domain": "search-fts",
+          "status": "DONE",
+          "operational_impact": 5,
+          "risk": 4,
+          "effort": 3,
+          "acceptance_criterion": "Domínio puro e draft SQL validados por test_search_fts_domain.py.",
+          "next_step": "Concluída localmente."
+        },
+        {
+          "id": "TD-11.L2",
+          "title": "Porta SearchIndexPort e ReferenceSearchAdapter fail-closed offline",
+          "execution_domain": "search-fts",
+          "status": "DONE",
+          "depends_on_local": ["TD-11.L1"],
+          "operational_impact": 4,
+          "risk": 3,
+          "effort": 2,
+          "acceptance_criterion": "Porta pura sem imports de infra e adapter excluindo SYNTHETIC/FAILED/DEMO testados offline.",
+          "next_step": "Concluída localmente."
+        },
+        {
+          "id": "TD-11.E1",
+          "title": "Adapter SQLAlchemy e benchmark FTS 10k–100k docs em PG16 real",
+          "execution_domain": "search-fts-pg16",
+          "status": "BLOCKED_EXTERNAL",
+          "depends_on_local": ["TD-11.L2"],
+          "external_blocker": "Exige PostgreSQL 16 com pg_trgm e execução de TD-03.",
+          "acceptance_criterion": "Latência p95 controlada em 10k–100k docs respeitando tear-line.",
+          "next_step": "Executar após TD-03 em PG16."
+        }
+      ]
     },
     {
       "id": "TD-12",
@@ -827,11 +888,46 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       ],
       "validation_criteria": [
         { "id": "V1", "description": "Paridade de contratos core.v1 offline", "weight": 1, "done": true },
-        { "id": "V2", "description": "Testes offline ontology.v1/high-water-mark/divulgação (test_ontology_contract.py)", "weight": 1, "done": true },
+        { "id": "V2", "description": "Testes offline ontology.v1/high-water-mark/divulgação em Python e TS (test_ontology_contract.py, ontology-contract.test.ts)", "weight": 1, "done": true },
         { "id": "V3", "description": "Consulta consistente em pesquisa, dossiers, grafo, GEO e alertas em staging/PG16", "weight": 2, "done": false }
       ],
       "completion_criterion": "Entidade definida uma vez consultável em todos os módulos preservando origem e classificação.",
-      "next_step": "Integrar project_metadata_record_to_ontology nos adapters operacionais após PG16/clearance/GEO reais (TD-03, TD-06, TD-07)."
+      "next_step": "Integrar project_metadata_record_to_ontology nos adapters operacionais após PG16/clearance/GEO reais (TD-03, TD-06, TD-07).",
+      "local_work_slices": [
+        {
+          "id": "TD-13.L1",
+          "title": "Contrato ontology.v1.json e validador/projecção Python puros",
+          "execution_domain": "ontology-schema",
+          "status": "DONE",
+          "operational_impact": 4,
+          "risk": 3,
+          "effort": 2,
+          "acceptance_criterion": "Paridade com core.v1.json e regras high-water-mark aprovadas em test_ontology_contract.py.",
+          "next_step": "Concluída localmente."
+        },
+        {
+          "id": "TD-13.L2",
+          "title": "Paridade cross-runtime TypeScript/Node (tests/ontology-contract.test.ts)",
+          "execution_domain": "ontology-schema",
+          "status": "DONE",
+          "depends_on_local": ["TD-13.L1"],
+          "operational_impact": 3,
+          "risk": 3,
+          "effort": 1,
+          "acceptance_criterion": "npm test valida ontology.v1.json contra core.v1.json sem PII.",
+          "next_step": "Concluída localmente."
+        },
+        {
+          "id": "TD-13.E1",
+          "title": "Integração transversal em runtime multi-módulo em staging/PG16",
+          "execution_domain": "ontology-runtime",
+          "status": "BLOCKED_EXTERNAL",
+          "depends_on_local": ["TD-13.L2"],
+          "external_blocker": "Exige PG16, clearance e GEO reais (TD-03, TD-06, TD-07).",
+          "acceptance_criterion": "Entidade consultável com proveniência/classificação preservadas nos 5 módulos.",
+          "next_step": "Executar após TD-03, TD-06 e TD-07."
+        }
+      ]
     },
     {
       "id": "TD-14",
@@ -846,14 +942,27 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "human_blockers": [],
       "implementation_criteria": [
         { "id": "I1", "description": "Versionamento append-only (0003/0005/0007/0009), SHA-256 e flags de conflito", "weight": 2, "done": true },
-        { "id": "I2", "description": "Rastreamento completo da cadeia analítica e detecção de obsolescência", "weight": 2, "done": false }
+        { "id": "I2", "description": "Contrato puro da cadeia de linhagem e propagação de obsolescência (backend/app/lineage/domain.py); falta integração persistida em runtime", "weight": 2, "done": false }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "Testes offline de auditoria e proveniência", "weight": 1, "done": true },
+        { "id": "V1", "description": "Testes offline de auditoria, proveniência e propagação de obsolescência (test_lineage_domain.py)", "weight": 1, "done": true },
         { "id": "V2", "description": "verify_append_only_role_pg16.sh verde em PG16 real", "weight": 2, "done": false }
       ],
       "completion_criterion": "Cada conclusão expõe cadeia de proveniência consultável, versões e limitações verificadas em PG16.",
-      "next_step": "Validar role append-only em PG16 após TD-03 e desenhar ligação conclusão→fontes."
+      "next_step": "Integrar backend/app/lineage/domain.py e validar role append-only em PG16 após TD-03.",
+      "local_work_slices": [
+        {
+          "id": "TD-14.L1",
+          "title": "Contrato puro da cadeia de linhagem conclusão→fontes e detecção de obsolescência",
+          "execution_domain": "lineage-contract",
+          "status": "DONE",
+          "operational_impact": 3,
+          "risk": 4,
+          "effort": 2,
+          "acceptance_criterion": "Modelo puro testado offline detectando fontes revogadas/obsoletas em cadeias de evidência (test_lineage_domain.py).",
+          "next_step": "Concluída localmente."
+        }
+      ]
     },
     {
       "id": "TD-15",
@@ -976,7 +1085,7 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "human_blockers": [],
       "implementation_criteria": [
         { "id": "I1", "description": "Health endpoint, scripts de homologação e baseline local de build/probes", "weight": 1, "done": true },
-        { "id": "I2", "description": "Code-splitting para reduzir bundle JS principal (1,143.26 kB, aviso >500 kB)", "weight": 1, "done": false },
+        { "id": "I2", "description": "Code-splitting Vite (manualChunks): entry caiu de 1,143.26 kB para 155.68 kB, zero chunks >500 kB", "weight": 1, "done": true },
         { "id": "I3", "description": "Instrumentação de métricas/SLO (Prometheus/OpenTelemetry ou equivalente)", "weight": 2, "done": false }
       ],
       "validation_criteria": [
@@ -984,7 +1093,41 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
         { "id": "V2", "description": "Ensaio de carga p95 (k6/locust) e backup/restore RPO/RTO em ambiente real", "weight": 3, "done": false }
       ],
       "completion_criterion": "Latência p95 medida sob carga realista, bundle optimizado e backup/restore reproduzível validado.",
-      "next_step": "Avaliar code-splitting Vite localmente; aguardar TD-03/staging para carga p95 e restore."
+      "next_step": "Aguardar TD-03/TD-04/staging para instrumentação SLO, carga p95 (k6/locust) e restore RPO/RTO.",
+      "local_work_slices": [
+        {
+          "id": "TD-20.L1",
+          "title": "Code-splitting Vite (manualChunks) reduzindo chunks JS abaixo de 500 kB",
+          "execution_domain": "frontend-build",
+          "status": "DONE",
+          "operational_impact": 4,
+          "risk": 3,
+          "effort": 2,
+          "acceptance_criterion": "npm run build sem aviso >500 kB e sem chunks vazios; entry reduzido para 155.68 kB.",
+          "next_step": "Concluída localmente."
+        },
+        {
+          "id": "TD-20.L2",
+          "title": "Guarda automática de orçamento de bundle JS (<500 kB por chunk) em scripts/verify_offline.sh",
+          "execution_domain": "frontend-build",
+          "status": "DONE",
+          "depends_on_local": ["TD-20.L1"],
+          "operational_impact": 3,
+          "risk": 3,
+          "effort": 1,
+          "acceptance_criterion": "verify_offline.sh falha se qualquer dist/assets/*.js exceder 500 kB (passo [10/10]).",
+          "next_step": "Concluída localmente."
+        },
+        {
+          "id": "TD-20.E1",
+          "title": "Ensaio de carga p95 (k6/locust) e backup/restore RPO/RTO em ambiente real",
+          "execution_domain": "staging-load",
+          "status": "BLOCKED_EXTERNAL",
+          "external_blocker": "Exige k6/locust, staging PG16 e object storage (TD-03, TD-04).",
+          "acceptance_criterion": "p95/RPO/RTO medidos e arquivados em ambiente real.",
+          "next_step": "Executar após TD-03 e TD-04."
+        }
+      ]
     }
   ],
   "candidate_gaps": [
