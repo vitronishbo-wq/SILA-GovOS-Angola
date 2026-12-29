@@ -15,7 +15,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from ...models import (
+from ....models import (
     AuditEvent,
     WatchlistAlertModel,
     WatchlistAlertTransitionModel,
@@ -24,7 +24,7 @@ from ...models import (
     WatchlistOutboxModel,
     WatchlistVersionModel,
 )
-from ..domain import (
+from ...domain import (
     ALERT_STATUSES,
     CLASSIFICATION_BY_RANK,
     WATCHLIST_SCOPES,
@@ -41,7 +41,7 @@ from ..domain import (
     validate_identifier,
     validate_keywords,
 )
-from ..ports import WatchlistRepository
+from ...ports import WatchlistRepository
 
 
 def _utc_now() -> datetime:
