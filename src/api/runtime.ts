@@ -132,6 +132,7 @@ export const ROUTE_OWNERSHIP_MATRIX: {
     { method: 'GET', path: '/api/connectors/status' },
     { method: 'GET', path: '/api/dossiers' },
     { method: 'GET', path: '/api/dossiers/:param' },
+    { method: 'GET', path: '/api/dossiers/:param/briefing.pdf' },
     { method: 'GET', path: '/api/geo/catalog' },
     { method: 'GET', path: '/api/triage' },
     { method: 'PATCH', path: '/api/dossiers/:param' },

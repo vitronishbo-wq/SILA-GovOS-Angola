@@ -68,9 +68,18 @@ from .clearance_provider import (
     parse_clearance_provider_enabled_flag,
     resolve_runtime_clearance_provider,
 )
+from .disclosure import (
+    DisclosureError,
+    export_dossier_briefing_pdf,
+)
 from .dossiers import (
+    DossierArtifact,
+    DossierRecord,
     DossierValidationError,
     EvidenceBucket,
+    GraphEdge,
+    GraphNode,
+    TimelineEvent,
     ValidationState,
     build_crosslink_graph_projection,
 )
@@ -2795,6 +2804,152 @@ def get_dossier_detail(
         required_permission="search:execute",
     )
     return _envelope(_serialize_dossier_detail_for_clearance(detail, max_rank=ceiling_rank))
+
+
+@app.get("/api/dossiers/{dossier_id}/briefing.pdf")
+def export_dossier_briefing_pdf_route(
+    dossier_id: str,
+    request: Request,
+    ctx=Depends(_require_permission("search:execute")),
+    db: Session = Depends(get_db),
+):
+    sess, user, perms = ctx
+    if not DOSSIERS_STORAGE_ENABLED:
+        err = DossiersStorageDisabledError(domain="dossier")
+        return JSONResponse(
+            status_code=503,
+            content=err.to_response_payload(contract_version=settings.api_contract_version),
+        )
+    repo = _get_dossiers_triage_repo(db, domain="dossier")
+    detail = repo.get_dossier_detail(dossier_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Dossier não encontrado.")
+    subject, _ceiling_rank = _authorize_dossier_access(
+        db,
+        request,
+        sess,
+        user,
+        perms,
+        detail=detail,
+        resource_id=f"api:dossiers:{dossier_id}:briefing_pdf",
+        required_permission="search:execute",
+    )
+    record = DossierRecord(
+        dossier_id=detail.dossier.dossier_id,
+        title=detail.dossier.title,
+        classification_level=int(detail.dossier.classification_rank),
+        validation_state=detail.dossier.validation_state,
+        correlation_id=detail.dossier.correlation_id,
+        is_synthetic=bool(detail.dossier.is_synthetic),
+        artifacts=tuple(
+            DossierArtifact(
+                artifact_id=a.artifact_id,
+                source=a.source,
+                artifact_type=a.artifact_type,
+                bucket=a.bucket,
+                classification_level=int(a.classification_rank),
+                provenance_date=(
+                    a.provenance_date_utc.astimezone(timezone.utc).isoformat()
+                    if a.provenance_date_utc is not None
+                    else None
+                ),
+                validation_state=a.validation_state,
+                correlation_id=a.correlation_id,
+                is_synthetic=bool(a.is_synthetic),
+                summary=a.summary,
+            )
+            for a in detail.artifacts
+        ),
+        graph_nodes=tuple(
+            GraphNode(
+                node_id=n.node_id,
+                label=n.label,
+                node_type=n.node_type,
+                source=n.source,
+                classification_level=int(n.classification_rank),
+                provenance_date=(
+                    n.provenance_date_utc.astimezone(timezone.utc).isoformat()
+                    if n.provenance_date_utc is not None
+                    else None
+                ),
+                validation_state=n.validation_state,
+                correlation_id=n.correlation_id,
+                is_synthetic=bool(n.is_synthetic),
+                artifact_ids=tuple(n.artifact_ids),
+            )
+            for n in detail.nodes
+        ),
+        graph_edges=tuple(
+            GraphEdge(
+                edge_id=e.edge_id,
+                source_node_id=e.source_node_id,
+                target_node_id=e.target_node_id,
+                relation_type=e.relation_type,
+                explicit_basis=e.explicit_basis,
+                evidence_artifact_id=e.evidence_artifact_id,
+                source=e.source,
+                classification_level=int(e.classification_rank),
+                validation_state=e.validation_state,
+                is_synthetic=bool(e.is_synthetic),
+            )
+            for e in detail.edges
+        ),
+        timeline_events=tuple(
+            TimelineEvent(
+                event_id=ev.event_id,
+                node_id=ev.node_id,
+                artifact_id=ev.artifact_id,
+                occurred_at_utc=(
+                    ev.occurred_at_utc.astimezone(timezone.utc).isoformat()
+                    if ev.occurred_at_utc is not None
+                    else None
+                ),
+                label=ev.label,
+                source=ev.source,
+                bucket=ev.bucket,
+                classification_level=int(ev.classification_rank),
+                validation_state=ev.validation_state,
+                correlation_id=ev.correlation_id,
+                is_synthetic=bool(ev.is_synthetic),
+            )
+            for ev in detail.temporal_events
+        ),
+    )
+    query_params = dict(request.query_params.items())
+    effective_matrix = build_effective_role_matrix(user.role_id, perms)
+    try:
+        artifact = export_dossier_briefing_pdf(
+            record,
+            subject=subject,
+            actor=user.identifier,
+            ip=_client_ip(request),
+            audit_writer=lambda ev, act, out, addr, det: _audit_protected_fail_closed(
+                db, ev, act, out, addr, det
+            ),
+            clearance_provider=CLEARANCE_PROVIDER,
+            role_matrix=effective_matrix,
+            client_payload=query_params or None,
+        )
+    except DisclosureError as exc:
+        return JSONResponse(status_code=exc.http_status, content=exc.to_response_payload())
+
+    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", dossier_id).strip("-") or "dossier"
+    return Response(
+        content=artifact.pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="sinse-briefing-{safe_name}.pdf"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "X-SINSE-Artifact-ID": artifact.artifact_id,
+            "X-SINSE-Artifact-SHA256": artifact.pdf_sha256,
+            "X-SINSE-Content-SHA256": artifact.content_sha256,
+            "X-SINSE-Classification": artifact.classification_level,
+            "X-SINSE-Synthetic": "true" if artifact.is_synthetic else "false",
+            "X-SINSE-Redacted-Count": str(len(artifact.redacted_fields)),
+            "X-SINSE-Withheld-Count": str(artifact.withheld_classified_items),
+        },
+    )
 
 
 @app.patch("/api/dossiers/{dossier_id}")

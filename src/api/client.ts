@@ -1134,6 +1134,90 @@ export const apiClient = {
       { timeoutMs },
     ),
 
+  exportDossierBriefingPdf: async (
+    dossierId: string,
+    timeoutMs = 15000,
+  ): Promise<{
+    blob: Blob;
+    filename: string;
+    artifactId: string;
+    sha256: string;
+    contentSha256: string;
+    classification: string;
+    isSynthetic: boolean;
+    redactedCount: number;
+    withheldCount: number;
+  }> => {
+    const url = buildApiUrl(`/api/dossiers/${encodeURIComponent(dossierId)}/briefing.pdf`);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method: 'GET',
+        credentials: 'include',
+        headers: {
+          Accept: 'application/pdf, application/json',
+          'X-Requested-With': 'SINSE-Client',
+        },
+        signal: controller.signal,
+      });
+    } catch (err) {
+      const isTimeout = err instanceof DOMException && err.name === 'AbortError';
+      throw new ApiError(
+        isTimeout ? 'Tempo limite excedido ao gerar PDF.' : 'Erro de rede ao exportar PDF.',
+        0,
+        {
+          code: isTimeout ? 'REQUEST_TIMEOUT' : 'NETWORK_ERROR',
+          isTimeout,
+          isNetworkError: !isTimeout,
+        },
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (!response.ok) {
+      let code: string | undefined;
+      let message = `Erro HTTP ${response.status} ao exportar PDF.`;
+      try {
+        const body = (await response.json()) as Record<string, unknown>;
+        if (typeof body.code === 'string') code = body.code;
+        else if (typeof body.error_code === 'string') code = body.error_code;
+        if (typeof body.error === 'string') message = body.error;
+        else if (typeof body.detail === 'string') message = body.detail;
+      } catch {
+        // Keep generic HTTP error message without masking status code.
+      }
+      throw new ApiError(message, response.status, { code });
+    }
+
+    const contentType = response.headers.get('content-type') ?? '';
+    if (!contentType.toLowerCase().includes('application/pdf')) {
+      throw new ApiError('Resposta de exportação não é um ficheiro PDF válido.', 502, {
+        code: 'INVALID_PDF_RESPONSE',
+      });
+    }
+
+    const disposition = response.headers.get('content-disposition') ?? '';
+    const fnMatch = disposition.match(/filename="?([^";]+)"?/i);
+    const safeFallback = dossierId.replace(/[^A-Za-z0-9._-]+/g, '-') || 'dossier';
+    const filename = fnMatch?.[1]?.trim() || `sinse-briefing-${safeFallback}.pdf`;
+
+    const blob = await response.blob();
+    return {
+      blob,
+      filename,
+      artifactId: response.headers.get('x-sinse-artifact-id') ?? '',
+      sha256: response.headers.get('x-sinse-artifact-sha256') ?? '',
+      contentSha256: response.headers.get('x-sinse-content-sha256') ?? '',
+      classification: response.headers.get('x-sinse-classification') ?? 'PUBLICO',
+      isSynthetic: response.headers.get('x-sinse-synthetic') === 'true',
+      redactedCount: Number(response.headers.get('x-sinse-redacted-count') ?? '0') || 0,
+      withheldCount: Number(response.headers.get('x-sinse-withheld-count') ?? '0') || 0,
+    };
+  },
+
   createDossier: (
     payload: {
       dossier_id: string;

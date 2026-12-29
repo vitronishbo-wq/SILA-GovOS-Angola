@@ -3,6 +3,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Download,
   FileText,
   GitBranch,
   Lock,
@@ -148,6 +149,11 @@ export function DossiersWorkspacePanel({
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
+  const [exportingPdf, setExportingPdf] = useState(false);
+  const [pdfNotice, setPdfNotice] = useState<{
+    tone: 'ok' | 'err';
+    text: string;
+  } | null>(null);
 
   useEffect(() => {
     if (initialDossierId) {
@@ -779,15 +785,72 @@ export function DossiersWorkspacePanel({
                     )}
                   </div>
                 </div>
-                {(selectedNodeId || selectedArtifactId || selectedEventId) && (
-                  <button
-                    type="button"
-                    onClick={clearSelection}
-                    className="h-6 px-2 text-[9px] font-mono border border-[#2c3038] text-zinc-300 hover:text-white hover:bg-zinc-800/60 rounded cursor-pointer"
-                  >
-                    Limpar selecção
-                  </button>
-                )}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {activeRuntimeMode === 'fastapi-postgresql' && canExecute && (
+                    <button
+                      type="button"
+                      disabled={exportingPdf}
+                      data-testid="dossier-export-pdf-btn"
+                      onClick={async () => {
+                        setExportingPdf(true);
+                        setPdfNotice(null);
+                        try {
+                          const exported = await apiClient.exportDossierBriefingPdf(
+                            activeDossier.dossier_id,
+                          );
+                          const objectUrl = URL.createObjectURL(exported.blob);
+                          const link = document.createElement('a');
+                          link.href = objectUrl;
+                          link.download = exported.filename;
+                          document.body.appendChild(link);
+                          link.click();
+                          link.remove();
+                          setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+                          const shortHash = exported.sha256 ? exported.sha256.slice(0, 8) : 'n/d';
+                          setPdfNotice({
+                            tone: 'ok',
+                            text: `PDF · ${exported.classification}${exported.isSynthetic ? ' · SINTÉTICO' : ''} · SHA-256 ${shortHash}`,
+                          });
+                        } catch (err) {
+                          const norm = normalizeError(err);
+                          const statusTag = norm.httpStatus ? `HTTP ${norm.httpStatus} · ` : '';
+                          setPdfNotice({
+                            tone: 'err',
+                            text: `${statusTag}${norm.code}`,
+                          });
+                        } finally {
+                          setExportingPdf(false);
+                        }
+                      }}
+                      className="h-6 inline-flex items-center gap-1 px-2 text-[9px] font-mono border border-[#c9a24b]/50 bg-[#c9a24b]/10 text-[#f0d592] hover:bg-[#c9a24b]/20 disabled:opacity-50 rounded cursor-pointer"
+                    >
+                      <Download className="w-3 h-3" aria-hidden="true" />
+                      <span>{exportingPdf ? 'A gerar PDF…' : 'Exportar PDF'}</span>
+                    </button>
+                  )}
+                  {pdfNotice && (
+                    <span
+                      role={pdfNotice.tone === 'err' ? 'alert' : 'status'}
+                      data-testid="dossier-export-pdf-status"
+                      className={`px-1.5 py-0.5 text-[9px] font-mono border rounded ${
+                        pdfNotice.tone === 'ok'
+                          ? 'border-emerald-800/70 text-emerald-300 bg-emerald-950/30'
+                          : 'border-red-900/70 text-red-300 bg-red-950/40'
+                      }`}
+                    >
+                      {pdfNotice.text}
+                    </span>
+                  )}
+                  {(selectedNodeId || selectedArtifactId || selectedEventId) && (
+                    <button
+                      type="button"
+                      onClick={clearSelection}
+                      className="h-6 px-2 text-[9px] font-mono border border-[#2c3038] text-zinc-300 hover:text-white hover:bg-zinc-800/60 rounded cursor-pointer"
+                    >
+                      Limpar selecção
+                    </button>
+                  )}
+                </div>
               </div>
 
               {/* 3 Synchronized Lenses: Dossier Buckets | Graph | Timeline */}

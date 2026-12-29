@@ -62,7 +62,7 @@ function extractExpressRoutes(): Set<string> {
   return routes;
 }
 
-test('route ownership matrix matches actual FastAPI and Express routes (31 shared, 19 FastAPI-only, 7 Express-only)', () => {
+test('route ownership matrix matches actual FastAPI and Express routes (31 shared, 20 FastAPI-only, 7 Express-only)', () => {
   const fastapiRoutes = extractFastApiRoutes();
   const expressRoutes = extractExpressRoutes();
 
@@ -75,7 +75,7 @@ test('route ownership matrix matches actual FastAPI and Express routes (31 share
   const expectedExpressOnly = ROUTE_OWNERSHIP_MATRIX.expressOnly.map((r) => formatKey(r.method, r.path)).sort();
 
   assert.equal(actualShared.length, 31);
-  assert.equal(actualFastApiOnly.length, 19);
+  assert.equal(actualFastApiOnly.length, 20);
   assert.equal(actualExpressOnly.length, 7);
 
   assert.deepEqual(actualShared, expectedShared);

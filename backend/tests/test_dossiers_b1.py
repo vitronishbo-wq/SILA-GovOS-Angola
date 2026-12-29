@@ -475,8 +475,8 @@ class DossiersB1Tests(unittest.TestCase):
         )
 
         # Existing B2.2 + v1 + Phase 5.4 + Documents + Media + Hardening + GEO catalog PEP matrices remain intact (41 protected / 50 total routes).
-        self.assertEqual(len(PROTECTED_RESOURCE_POLICIES), 41)
-        self.assertEqual(len(ROUTE_ACCESS_MATRIX), 50)
+        self.assertEqual(len(PROTECTED_RESOURCE_POLICIES), 42)
+        self.assertEqual(len(ROUTE_ACCESS_MATRIX), 51)
         self.assertIn(("GET", "/api/connectors/status"), ROUTE_ACCESS_MATRIX)
         self.assertIn(("GET", "/api/connectors/osint/status"), ROUTE_ACCESS_MATRIX)
 

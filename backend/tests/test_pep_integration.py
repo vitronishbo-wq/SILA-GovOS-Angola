@@ -359,7 +359,7 @@ class PepIntegrationTests(unittest.TestCase):
 
         # Exact 1-to-1 coverage of all 50 FastAPI route registrations.
         self.assertEqual(discovered, set(ROUTE_ACCESS_MATRIX.keys()))
-        self.assertEqual(len(discovered), 50)
+        self.assertEqual(len(discovered), 51)
 
         # Public & auth routes explicitly declared (never inferred from missing clearance).
         explicit_non_pep = {
