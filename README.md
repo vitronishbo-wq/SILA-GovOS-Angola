@@ -6,7 +6,7 @@ Plataforma institucional do Serviço de Informações e Segurança do Estado (Re
 
 - **Base Alembic activa de produção (fundação):** `0001`–`0003` (`0003_metadata_ver_append_only` com trigger append-only em `metadata_versions`).
 - **Migração `0004_abac_clearance`:** presente em `backend/alembic/versions/0004_abac_clearance.py` (rascunho SQL de referência preservado em `schemas/migrations_draft/0004_abac_clearance.sql` sob `docs/ADR_0001_CLEARANCE_PARSE_ROWS.md`). Execução manual controlada via `docs/RUNBOOK_0004_ABAC_CLEARANCE.md`.
-- **Migração candidata `0005_dossiers_triage`:** isolada em `backend/alembic/versions_candidate/0005_dossiers_triage.py` (**não promovida** e **não activa** em produção).
+- **Cadeia linear actual em `backend/alembic/versions/` (`0005`–`0009`):** o directório histórico `versions_candidate` já não existe; as migrações `0005_audit_events_append_only`, `0006_dossiers_triage`, `0007_media_assets_persistence`, `0008_role_permission_bootstrap` e o head linear `0009_watchlists_outbox_persistence` encontram-se em `backend/alembic/versions/` (com o job manual `migrate-db` em `.github/workflows/ci.yml` deliberadamente fixado em `0008_role_permission_bootstrap` até staging aprovado).
 - **Flags fail-closed por omissão:**
   - `CLEARANCE_PROVIDER_ENABLED=false`
   - `OSINT_LIVE_ENABLED=false`

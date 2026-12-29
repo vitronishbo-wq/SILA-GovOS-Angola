@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sinse.ao/schemas/contracts/ontology.v1.json",
+  "title": "SINSE Ontology Layer Contract v1",
+  "description": "Esquema semântico transversal (TD-13) que reutiliza schemas/contracts/core.v1.json sem duplicar definições base nem introduzir PII.",
+  "x-sinse-ontology-meta": {
+    "ontologyVersion": "1.0.0",
+    "coreContractPath": "schemas/contracts/core.v1.json",
+    "coreContractVersion": "1.0.0",
+    "entityTypes": ["processo", "infraestrutura", "documento", "evento"],
+    "relationTypes": [
+      "RELATES_TO",
+      "REFERENCES",
+      "LOCATED_IN",
+      "DERIVED_FROM",
+      "PART_OF",
+      "OBSERVED_IN",
+      "CORRELATES_WITH"
+    ],
+    "validityStates": ["CURRENT", "STALE", "CONTESTED", "SUPERSEDED", "REVOKED"],
+    "originModes": ["ORIGINAL", "SYNTHETIC", "SIMULATED"],
+    "classificationLevels": ["PUBLICO", "RESERVADO", "SECRETO", "MUITO_SECRETO"],
+    "allowedModules": ["search", "dossiers", "graph", "geo", "watchlists"]
+  },
+  "$defs": {
+    "OntologyProvenance": {
+      "type": "object",
+      "required": ["sourceSystem", "sourceRef", "origin", "recordedAt"],
+      "properties": {
+        "sourceSystem": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "sourceRef": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "origin": { "type": "string", "enum": ["ORIGINAL", "SYNTHETIC", "SIMULATED"] },
+        "recordedAt": { "type": "string", "format": "date-time" },
+        "checksumSha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" }
+      },
+      "additionalProperties": false
+    },
+    "OntologyEntity": {
+      "type": "object",
+      "required": [
+        "ontologyId",
+        "entityType",
+        "entityRef",
+        "label",
+        "classification",
+        "validityState",
+        "validFrom",
+        "provenance",
+        "modules",
+        "attributes"
+      ],
+      "properties": {
+        "ontologyId": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "entityType": { "type": "string", "enum": ["processo", "infraestrutura", "documento", "evento"] },
+        "entityRef": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "classification": { "type": "string", "enum": ["PUBLICO", "RESERVADO", "SECRETO", "MUITO_SECRETO"] },
+        "validityState": { "type": "string", "enum": ["CURRENT", "STALE", "CONTESTED", "SUPERSEDED", "REVOKED"] },
+        "validFrom": { "type": "string", "format": "date-time" },
+        "validTo": { "type": ["string", "null"], "format": "date-time" },
+        "provenance": { "$ref": "#/$defs/OntologyProvenance" },
+        "modules": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["search", "dossiers", "graph", "geo", "watchlists"] },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "tags": {
+          "type": "array",
+          "items": { "type": "string", "maxLength": 48 },
+          "maxItems": 24
+        },
+        "attributes": {
+          "type": "object",
+          "additionalProperties": { "type": ["string", "integer", "number", "boolean", "null"] }
+        }
+      },
+      "additionalProperties": false
+    },
+    "OntologyRelation": {
+      "type": "object",
+      "required": [
+        "relationId",
+        "relationType",
+        "sourceEntityId",
+        "targetEntityId",
+        "classification",
+        "validityState",
+        "validFrom",
+        "provenance"
+      ],
+      "properties": {
+        "relationId": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "relationType": {
+          "type": "string",
+          "enum": [
+            "RELATES_TO",
+            "REFERENCES",
+            "LOCATED_IN",
+            "DERIVED_FROM",
+            "PART_OF",
+            "OBSERVED_IN",
+            "CORRELATES_WITH"
+          ]
+        },
+        "sourceEntityId": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "targetEntityId": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "classification": { "type": "string", "enum": ["PUBLICO", "RESERVADO", "SECRETO", "MUITO_SECRETO"] },
+        "validityState": { "type": "string", "enum": ["CURRENT", "STALE", "CONTESTED", "SUPERSEDED", "REVOKED"] },
+        "validFrom": { "type": "string", "format": "date-time" },
+        "validTo": { "type": ["string", "null"], "format": "date-time" },
+        "confidence": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "provenance": { "$ref": "#/$defs/OntologyProvenance" },
+        "reason": { "type": ["string", "null"], "maxLength": 300 }
+      },
+      "additionalProperties": false
+    }
+  }
+}

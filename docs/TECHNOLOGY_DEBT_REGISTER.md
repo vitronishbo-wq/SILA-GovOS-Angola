@@ -1,10 +1,11 @@
 # SINSE 2.0 — Registo de Dívidas Tecnológicas e Capacidades por Concluir
 
 - **Sistema:** SINSE 2.0 (*Serviço de Informações e Segurança do Estado*, República de Angola — Decreto Presidencial n.º 114/19)
-- **Data de referência:** 2026-12-29
+- **Data de referência:** 2026-12-29 (execução reproduzida neste ambiente Linux com `node v22.24.0`, `npm 10.9.9`, `Python 3.11.2`)
 - **Âmbito:** Inventário técnico e executivo do estado real do repositório (`backend/`, `server/`, `src/`, `schemas/`, `scripts/`, `.github/workflows/ci.yml`).
-- **Baseline local verificada (sem daemon PostgreSQL nem acesso remoto no sandbox):** `bash scripts/verify_offline.sh` (`[1/8]..[8/8]`) aprovado (`exit 0`), `python3 -m unittest discover -s backend/tests -v` (**309 testes, 0 falhas, 3 ignorados**: `Phase53LivePostgresIntegrationPlaceholder`, `GeoConfigG2Tests.test_settings_runtime_validation_with_pydantic` e teste PostGIS real), `npx tsc --noEmit` (`exit 0`), `npm run build` (`exit 0`), `bash -n scripts/*.sh` (11/11 válidos) e `backend/tests/test_integrated_journey_e2e.py` incluído.
-- **Acesso remoto / infra no sandbox:** `NO_REMOTE_ACCESS_IN_SANDBOX` (sem `.git`, `gh`, `psql`, `alembic`, `docker`, `PyYAML`/`actionlint`, `DATABASE_URL` ou `STAGING_DOSSIERS_DATABASE_URL`). Nenhuma execução PostgreSQL 16, PostGIS, staging ou produção foi realizada neste ambiente.
+- **Baseline local verificada (sem daemon PostgreSQL nem acesso remoto no sandbox):**
+  - `bash scripts/verify_offline.sh` **`exit 0`** (`[1/9]..[9/9]` aprovados integralmente após restauro dos defaults *fail-closed* em `.env.example` — `SINSE-ENV-001` — e actualização de `README.md` — `SINSE-DOC-001`): `npx tsc --noEmit` (`exit 0`), `npm test` (`exit 0` — **138/138, 0 falhas, 0 ignorados**), `python3 -m compileall -q backend scripts` (`exit 0`), `python3 -m unittest discover -s backend/tests -v` (`exit 0` — **317 testes em 15.813 s, 314 aprovados, 0 falhas, 3 ignorados**), `load_demo_seed.py --mode dry-run` (`exit 0`), `bash -n scripts/*.sh` (`11/11`, `exit 0`), integridade de caminhos (`117 paths, 39 Python tests, 2 TS tests`), `scripts/build_execution_index.py --check` (`exit 0`, `0` ciclos) e `npm run build` (`exit 0`; aviso Vite >500 kB para `dist/assets/index-BTTuX6ty.js` `1,143.26 kB` / gzip `247.06 kB`).
+- **Acesso remoto / infra no sandbox:** `NO_REMOTE_ACCESS_IN_SANDBOX` (binários presentes: `git 2.34.1` **sem** directório `.git`, `gs 9.55.0`, `ffprobe 4.4.2`, `ffmpeg 4.4.2`; ausentes: `gh`, `psql`, `pg_isready`, `alembic`, `docker`, `actionlint`, `yamllint`, `ruby`, `pytest`, `tesseract`, `k6`, `locust`; pacotes Python ausentes: `yaml`, `pydantic`, `pydantic_settings`, `fastapi`, `sqlalchemy`, `psycopg`, `geoalchemy2`, `httpx`, `uvicorn`, `sklearn`, `torch`, `onnxruntime`, `prometheus_client`, `opentelemetry`; variáveis não definidas no processo: `DATABASE_URL`, `STAGING_DOSSIERS_DATABASE_URL`, `TEST_POSTGIS_DATABASE_URL`, `SINSE_ALLOW_MEMORY_REPO`, `DOSSIERS_STORAGE_ENABLED`, `CLEARANCE_PROVIDER_ENABLED`, `OSINT_LIVE_ENABLED`). Nenhuma execução PostgreSQL 16, PostGIS, staging ou produção foi realizada neste ambiente.
 
 ---
 
@@ -51,7 +52,57 @@ Este registo existe para impedir ambiguidades em apresentações institucionais,
 | `TD-11` | Pesquisa documental e exploração de conhecimento | `P1` | `IMPLEMENTADO` (filtro Python básico) | Agente | Sem FTS PostgreSQL (`tsvector`/`pg_trgm`), OpenSearch ou pesquisa semântica | `backend/app/main.py` (`search`), `backend/app/media/domain/policies.py` |
 | `TD-12` | Briefings PDF, dossiers e divulgação controlada | `P1` | `IMPLEMENTADO` / `BLOCKED` (`DOSSIERS_STORAGE_ENABLED=false`) | Misto | Activação de armazenamento `0006`, clearance real e homologação jurídica | `backend/app/disclosure.py`, `backend/app/tear_line.py`, `backend/app/dossiers_storage_gating.py` |
 
-> **Nota sobre a contagem actual:** **0 capacidades** entre `TD-01` e `TD-20` têm estado `VALIDADO EM AMBIENTE REAL` comprovado neste checkout/sandbox. Os blocos `IMPLEMENTADO` estão cobertos por testes offline (309 testes Python, 3 ignorados; suíte Node/TS e `build`), mas dependem da execução de CI PostgreSQL 16 e staging para promoção. Ver também a secção 3 (`TD-13` a `TD-20`) e a matriz de rastreabilidade completa na secção 4.
+> **Nota sobre a contagem actual:** **0 capacidades** entre `TD-01` e `TD-20` têm estado `VALIDADO EM AMBIENTE REAL` comprovado neste checkout/sandbox. Após o fecho de `SINSE-ENV-001` e `SINSE-DOC-001`, **`bash scripts/verify_offline.sh` (`[1/9]..[9/9]`) fecha integralmente com `exit 0`** (`138/138` Node/TS; `317` Python, `0` falhas, `3` ignorados; `--check` determinístico sem ciclos). Todos os blocos `IMPLEMENTADO` em `TD-01`–`TD-20` continuam a depender de execução real em CI PostgreSQL 16 e staging para promoção. Ver também a secção 3 (`TD-13` a `TD-20`), a matriz de rastreabilidade (secção 4) e o índice derivado (`docs/EXECUTION_INDEX.md`).
+
+---
+
+## 0. Evidência Reproduzível, Comandos Executados e Avaliação de Maturidade
+
+### 0.1 Registo Exacto de Comandos e Códigos de Saída (`2026-12-29`)
+
+| Comando Executado | Código de Saída | Duração | Resultado Mensurado | Limitação / Observação Verificada |
+| :--- | :---: | :---: | :--- | :--- |
+| `bash scripts/verify_offline.sh` | **`0`** | ~52 s | **`[1/9]..[9/9]` aprovados integralmente** | Sem daemon PG16/PostGIS nem acesso remoto |
+| `npx tsc --noEmit` (`[1/9]`) | `0` | — | Sem erros de tipo TypeScript | Não valida runtime nem schemas PostgreSQL |
+| `npm test` (`[2/9]`) | `0` | — | **138 testes: 138 pass, 0 fail, 0 skipped** | Cobre contratos, segurança Express, preview em memória e UI estática |
+| `python3 -m compileall -q backend scripts` (`[3/9]`) | `0` | — | Compilação de *bytecode* limpa | Não verifica dependências ausentes em runtime (`fastapi`, `sqlalchemy`, etc.) |
+| `python3 -m unittest discover -s backend/tests -v` (`[4/9]`) | **`0`** | `15.813 s` | **317 testes: 314 pass, 0 fail, 3 skipped** | 2 falhas de `.env.example` corrigidas (`SINSE-ENV-001`); 3 *skips* por falta de PG16/PostGIS/`pydantic` |
+| `python3 scripts/load_demo_seed.py --mode dry-run` (`[5/9]`) | `0` | — | Seed sintético validado (`CORR-ENTITY-01`, `CORR-KEY-01`, `CORR-WINDOW-01`) | Dados sintéticos em *dry-run*; sem escrita em DB real |
+| `bash -n scripts/*.sh` (`[6/9]`) | `0` | — | **11/11** scripts shell com sintaxe válida | Não executa PG16 nem staging |
+| Verificação de integridade de caminhos/testes (`[7/9]`) | `0` | — | `OK: 117 paths, 39 Python tests, 2 TS tests verified.` | Garante existência física de caminhos e nomes de testes citados |
+| `python3 scripts/build_execution_index.py --check` (`[8/9]`) | `0` | — | Índice sincronizado, `0` ciclos DAG | Derivação determinística a partir do manifesto JSON oficial |
+| `npm run build` (`[9/9]`) | `0` | `5.20 s` (Vite) + `44 ms` (esbuild) | `dist/server.cjs` `295.6 kB`; PWA precache `14` entradas (`1197.90 KiB`) | Aviso Vite: `dist/assets/index-BTTuX6ty.js` tem **`1,143.26 kB`** (gzip `247.06 kB`), acima de `500 kB` (sem *code-splitting*) |
+| Probes HTTP locais `http://127.0.0.1:3000` (`/api/health`, `/api/system/status`, `/api/auth/session`, `/version.json`) | `0` | — | Todos HTTP `200`: `/api/health` (`13.9 ms`, `167 B`), `/api/system/status` (`2.1 ms`, `526 B`), `/api/auth/session` (`1.9 ms`, `49 B`), `/version.json` (`1.5 ms`, `68 B`) | Medição unitária sem concorrência em servidor de preview (`node-preview`, sem DB) — **não** representa SLA/p95 de produção |
+| Inspecção estrutural AST / Alembic / PEP / CI (Python) | `0` | — | Cadeia Alembic linear `0001`..`0009` (`0009_watchlists_outbox_persistence`); `pep.py` = `50` políticas protegidas / `59` rotas; `scripts/verify_watchlists_pg16.sh` = `4/4` blocos Python AST `OK` | Sem execução de `alembic upgrade/downgrade` nem `actionlint` |
+
+### 0.2 Testes Ignorados Reproduzidos (`backend/tests` — 0 Falhas Actuais)
+
+> As 2 falhas anteriores em `test_dossiers_triage_hardening.py` e `test_geo_config_g2.py` foram resolvidas via `SINSE-ENV-001` (restauro dos defaults *fail-closed* em `.env.example`, sem credenciais inventadas). Restam apenas os 3 *skips* legítimos por ausência de infraestrutura/pacotes externos:
+
+| Tipo | Teste Exacto | Evidência / Motivo Verificado |
+| :---: | :--- | :--- |
+| `SKIP` | `test_dossiers_triage_phase5_3.Phase53LivePostgresIntegrationPlaceholder.test_sqlalchemy_models_import_cleanly` | `BLOCKED: PG16 efémero não disponível neste ambiente offline.` |
+| `SKIP` | `test_geo_config_g2.GeoConfigG2Tests.test_settings_runtime_validation_with_pydantic` | `pydantic/pydantic_settings not installed in offline interpreter` |
+| `SKIP` | Teste PostGIS real (`test_geo_postgis_g3.py`) | `Requer PostgreSQL/PostGIS real acessível (psycopg + TEST_POSTGIS_DATABASE_URL).` |
+
+### 0.3 Achados Factuais Adicionais Verificados no Repositório
+
+1. **Referência documental corrigida em `README.md` (`SINSE-DOC-001`):** actualizada a secção de migrações para reflectir a cadeia linear `0001`–`0009` em `backend/alembic/versions/` e assinalar que o directório histórico `versions_candidate` já não existe.
+2. **Bloqueio intencional entre `migrate-db` e o head `0009` em `.github/workflows/ci.yml`:** `verify-postgres-ephemeral` (linha 186) exige `HEADS_OUT == "0009_watchlists_outbox_persistence"`, enquanto o job manual `migrate-db` (linhas 1951–1954) fixa `TARGET_REV="0008_role_permission_bootstrap"` e aborta se `HEADS_OUT != TARGET_REV`. Isso protege produção contra promoção acidental de `0009` antes de staging aprovado, mas impede execução manual de `migrate-db` até decisão explícita.
+3. **Contagem exacta de `0009_watchlists_outbox_persistence.py`:** **6 tabelas** (`watchlists`, `watchlist_versions`, `watchlist_alerts`, `watchlist_outbox`, `watchlist_dead_letters`, `watchlist_alert_transitions`), **10 índices** (9 regulares + 1 único `uq_watchlists_creator_client_request`), **71 constraints nomeadas únicas** (72 ocorrências textuais de `CONSTRAINT` contando 1 menção na docstring da linha 20), **17 chaves estrangeiras** (`REFERENCES`) e **3 triggers *append-only***.
+4. **Rastreabilidade de versão ausente neste ambiente:** `.git` não está presente neste checkout (`git status` devolve `fatal: not a git repository`), impedindo registo de commit SHA exacto para esta rodada.
+
+### 0.4 Avaliação de Maturidade por Dimensão (Sem Declaração de Equivalência com Palantir Gotham)
+
+> **Declaração explícita:** O SINSE 2.0 **não** é equivalente ao Palantir Gotham nem deve ser classificado como plataforma de inteligência *enterprise* pronta para produção. A maturidade é avaliada estritamente pelo que é demonstrável e mensurável abaixo.
+
+| Dimensão | Nível Actual (Facto) | O que é Demonstrável Hoje | Limitações e Lacunas Mensuráveis |
+| :--- | :---: | :--- | :--- |
+| **Capacidades demonstráveis** | Fundação / Preview parcial | Shell dual (Desktop + `MobileShell`), autenticação `scrypt` + *cookies* HttpOnly em preview, metadados/versionamento, correlação determinística v1, *tear-line*, PDF briefing *offline*, slice multimédia efémero, Watchlists/Outbox em código + `/api/preview/*` rotulado `DADOS FICTÍCIOS`. | **0/20** itens em `VALIDADO EM AMBIENTE REAL`. OCR (`TD-01`), STT (`TD-02`), *object storage* durável (`TD-04`), OSINT *live* (`TD-05`), *clearance* real (`TD-06`), PostGIS/IGCA (`TD-07`) e ML/IA (`TD-16`) estão `NOT_CONFIGURED`/`BLOCKED`. |
+| **Qualidade analítica** | Baixa–Inicial (determinística) | Regras explícitas e reproduzíveis (`CORR-KEY-01`, `CORR-ENTITY-01`, `CORR-WINDOW-01`) com penalizações documentadas e proveniência. | Zero *golden dataset* real rotulado; sem métricas medidas de precisão/revocação/F1, sem taxa de erro OCR (CER/WER), sem WER de transcrição STT, sem resolução probabilística de entidades ou aliases angolanos, sem algoritmos de grafo (*centralidade/comunidades*). |
+| **Integração** | Contratos alinhados / Infra `BLOCKED` | Matriz de rotas `pep.py` (`50`/`59`), allowlists `0006..0009` coerentes em `dossiers_storage_gating.py`, `clearance_provider.py` e `staging-dossiers-acceptance`; paridade de contratos FastAPI/Express testada *offline* (`138/138`). | Sem PostgreSQL 16/PostGIS real, sem `S3`/`MinIO`, sem conectores institucionais oficiais (apenas `SIMULADO`), sem homologação de *egress* OSINT, sem `actionlint`/GitHub Actions validado e `migrate-db` travado em `0008`. |
+| **Segurança** | Arquitecturalmente forte / Prova PG16 pendente | Fail-closed por omissão em código e em `.env.example` (`SINSE-ENV-001` concluída; `0` falhas offline), triggers *append-only* (`0003`/`0005`/`0009`), *tear-line* recursiva, bloqueio de *override* de cliente e rejeição de URLs públicas em media. | Sem validação real de role PostgreSQL sem `UPDATE`/`DELETE`/`TRUNCATE`, sem `CLEARANCE_PROVIDER_ENABLED=true`, sem prova de revogação imediata em sessão multi-réplica, sem pentest externo e sem gestão de segredos HSM/Vault validada. |
+| **Desempenho mensurável** | Sem baseline de carga real | Apenas métricas locais de build e preview: `npm run build` (`dist/assets/index-BTTuX6ty.js` **`1,143.26 kB`**, gzip `247.06 kB`, aviso >500 kB; CSS `54.17 kB`; `server.cjs` `295.6 kB`); latências unitárias locais *in-memory* de `1.5–13.9 ms` (`1` pedido sequencial por endpoint). | Ausência total de métricas de carga real: sem `k6`/`locust`, sem Prometheus/OpenTelemetry, sem p50/p95/p99 concorrente, sem benchmark FTS (10k–100k docs), sem teste de *throughput* `FOR UPDATE SKIP LOCKED` com múltiplos workers, sem medição de RPO/RTO de *backup/restore*. |
 
 ---
 
@@ -104,18 +155,18 @@ Este registo existe para impedir ambiguidades em apresentações institucionais,
   - `backend/app/main.py` (8 rotas `/api/watchlists*`, arranque/paragem automática em `_app_lifespan`, `503 PERSISTENCE_NOT_CONFIGURED` sem fallback em memória)
   - `scripts/verify_watchlists_pg16.sh` e `.github/workflows/ci.yml` (`verify-postgres-ephemeral`, `staging-dossiers-acceptance`, `migrate-db`)
 - **O que já existe:**
-  - Paridade 1:1 verificada entre `0009_watchlists_outbox_persistence.py` e `models.py` (6 tabelas, 10 índices, 71 constraints, 17 FKs `ON DELETE RESTRICT`, 3 triggers `append-only`: `trg_watchlist_versions_append_only`, `trg_watchlist_dead_letters_append_only`, `trg_watchlist_alert_transitions_append_only`).
+  - Paridade 1:1 verificada entre `0009_watchlists_outbox_persistence.py` e `models.py` (6 tabelas, 10 índices [9 regulares + 1 único], 71 constraints nomeadas únicas [72 ocorrências textuais contando docstring], 17 FKs `REFERENCES`, 3 triggers `append-only`: `trg_watchlist_versions_append_only`, `trg_watchlist_dead_letters_append_only`, `trg_watchlist_alert_transitions_append_only`).
   - As 8 rotas FastAPI de Watchlists estão registadas em `backend/app/pep.py` (50 rotas protegidas / 59 totais) e alinhadas com o cliente tipado (`src/api/runtime.ts`, `src/api/client.ts`, `src/components/WatchlistsPanel.tsx`).
   - Worker usa `FOR UPDATE SKIP LOCKED`, recuperação de *leases* expirados, *retries* com *backoff*, envio para *dead-letter* e transição persistida e auditada `PROCESSAMENTO → ENTREGUE` (com `poll_alerts` estritamente *read-only* e filtrado em SQL por `classification_rank <= max_classification_rank`).
   - `staging-dossiers-acceptance` em `.github/workflows/ci.yml` aceita explicitamente a cadeia linear `0006_dossiers_triage`, `0007_media_assets_persistence`, `0008_role_permission_bootstrap`, `0009_watchlists_outbox_persistence`.
 - **Dependência tecnológica concreta / o que falta provar:**
   - Execução real de `verify-postgres-ephemeral` (incluindo `bash scripts/verify_watchlists_pg16.sh`) contra PostgreSQL 16.
   - Aplicação controlada em **staging** (nunca produção primeiro), verificando `alembic_version`, arranque real FastAPI/worker, smoke tests ponta-a-ponta, persistência após reinício e rollback `0009 → 0008`.
-  - **Divergência intencional pendente de decisão humana:** o job manual de produção `migrate-db` em `.github/workflows/ci.yml` continua fixado em `TARGET_REV="0008_role_permission_bootstrap"` (`run_migrations: false`). Só deve ser actualizado para `0009_watchlists_outbox_persistence` após staging aprovado.
+  - **Divergência intencional pendente de decisão humana:** o job manual de produção `migrate-db` em `.github/workflows/ci.yml` (linhas 1951–1954) continua fixado em `TARGET_REV="0008_role_permission_bootstrap"` (`run_migrations: false`) e aborta caso `HEADS_OUT != TARGET_REV`. Só deve ser actualizado para `0009_watchlists_outbox_persistence` após staging aprovado.
 - **Critério objectivo de aceitação:** Job `verify-postgres-ephemeral` verde em PostgreSQL 16 real (upgrade `0008→0009`, concorrência `FOR UPDATE SKIP LOCKED`, rollback em falha de `audit_events`, triggers *append-only*, recuperação de *leases* e downgrade `0009→0008`) + evidência de smoke test em staging após reinício.
 - **Evidência actual:**
-  - Local/offline: `test_watchlists_persistence.py`, `test_integrated_journey_e2e.py`, `test_dossiers_triage_phase5_4.py`, `test_clearance_provider_gating.py` e `verify_offline.sh` (`[1/8]..[8/8]`) aprovados; `bash -n` válido em todos os `scripts/*.sh` e AST dos 4 blocos Python de `scripts/verify_watchlists_pg16.sh` válido.
-  - **Correcções concretas de allowlist `0009` aplicadas (sem wildcard):** alinhadas `backend/app/dossiers_storage_gating.py`, `backend/app/clearance_provider.py`, `scripts/verify_migrations_0005_dryrun.sh`, `scripts/verify_dossiers_triage_pg16.sh` e `scripts/verify_append_only_role_pg16.sh` para aceitar o head linear `0009_watchlists_outbox_persistence` (mantendo `DOSSIERS_STORAGE_ENABLED=false`, `CLEARANCE_PROVIDER_ENABLED=false` e `migrate-db` em `0008_role_permission_bootstrap`).
+  - Local/offline (`2026-12-29`): `test_watchlists_persistence.py`, `test_integrated_journey_e2e.py`, `test_dossiers_triage_phase5_4.py` e `test_clearance_provider_gating.py` aprovados dentro de `bash scripts/verify_offline.sh` (`[1/9]..[9/9]`, **`exit 0`**, `317` testes Python, `0` falhas, `3` ignorados); `bash -n` válido (`11/11`, `exit 0`) e AST dos **4/4** blocos Python (`<<'PY'`) de `scripts/verify_watchlists_pg16.sh` válido.
+  - **Allowlists `0009` verificadas (sem wildcard):** `backend/app/dossiers_storage_gating.py` (`0006..0009`) e `backend/app/clearance_provider.py` (`0001`, `0004..0009`) alinham com o head linear `0009_watchlists_outbox_persistence` (mantendo `DOSSIERS_STORAGE_ENABLED=false`, `CLEARANCE_PROVIDER_ENABLED=false` e `migrate-db` em `0008_role_permission_bootstrap`).
   - PostgreSQL 16 / Staging / Produção: `NOT_EXECUTED_IN_SANDBOX` (`NO_REMOTE_ACCESS_IN_SANDBOX`).
 - **Dependências:** Base obrigatória para `TD-10` e promoção operacional de Watchlists.
 
@@ -285,7 +336,7 @@ Este registo existe para impedir ambiguidades em apresentações institucionais,
 | **`TD-17`** | Ambiente analítico integrado | Capacidade | `IMPLEMENTADO` (parcial — painéis isolados) | Shell de 4 zonas com painéis separados (`src/components/SearchWindowBody.tsx`, `CorrelationPanel.tsx`, `DossiersWorkspacePanel.tsx`, `GeoSituationalPanel.tsx`, `WatchlistsPanel.tsx`, `ConnectorsPanel.tsx`). | Falta ambiente unificado para cruzar dados estruturados, documentos, relações e tempo sem perder contexto. | Caso de teste vai de pesquisa → fontes → relações → cronologia com filtros combinados e agregações, preservando proveniência e permissões. |
 | **`TD-18`** | Actualização contínua e fluxos de dados | Evidência | `IMPLEMENTADO` (parcial) / `BLOCKED` | Polling incremental de Watchlists com cursor, `watchlist_outbox`, `OsintLruCache`, `GlobalRateLimiter` e `OsintCircuitBreaker` em `backend/app/connectors/osint_providers.py`. | Conectores e outbox não comprovam ingestão contínua, medição de atraso nem gestão de eventos repetidos ou fora de ordem em ambiente real. | Latência alteração→disponibilidade medida, com reconciliação e recuperação após interrupções. |
 | **`TD-19`** | Colaboração e contexto partilhado | Maturidade | `IMPLEMENTADO` (parcial) / `BLOCKED` | Compartimentos RBAC/ABAC (`dossier_required_compartments`, `media_asset_compartments`), `acknowledgement_note` (alertas) e `note` (atestações multimédia). | Falta passagem consistente de contexto, histórico de alterações, notas e partilha governada entre perfis. | Perfis distintos continuam o mesmo fluxo autorizado sem reconstruir contexto nem aceder fora do seu nível. |
-| **`TD-20`** | Escalabilidade, observabilidade e operação | Evidência | `IMPLEMENTADO` (parcial) / `BLOCKED` | Endpoint `GET /api/health` (`backend/app/main.py`) e scripts/jobs efémeros em `scripts/` e `.github/workflows/ci.yml`. Sem Prometheus/OpenTelemetry, `k6`/`locust` ou métricas p95. | Testes offline não comprovam carga real, concorrência, SLOs, alertas nem recuperação. | Ensaios com volume representativo, latência p95 medida, backup/restore reproduzível e procedimentos de actualização validados. |
+| **`TD-20`** | Escalabilidade, observabilidade e operação | Evidência | `IMPLEMENTADO` (parcial) / `BLOCKED` | Endpoint `GET /api/health` (`backend/app/main.py`), `npm run build` (`dist/assets/index-BTTuX6ty.js` `1,143.26 kB` / gzip `247.06 kB`, aviso >500 kB) e probes locais `1.5–13.9 ms` sem carga. Sem Prometheus/OpenTelemetry, `k6`/`locust` ou métricas p95. | Testes offline e latência local em preview não comprovam carga real, concorrência, SLOs, alertas nem recuperação. | Ensaios com volume representativo, latência p95 medida, code-splitting avaliado, backup/restore reproduzível e procedimentos de actualização validados. |
 
 ### Sequência Recomendada (Prova Integrada de Maturidade)
 1. Ingerir documentos e registos heterogéneos preservando origem, data, versão e classificação.
@@ -299,7 +350,7 @@ Este registo existe para impedir ambiguidades em apresentações institucionais,
 
 ## 4. Matriz de Rastreabilidade (`TD-01` a `TD-20`)
 
-> **Legenda de evidências:** `OFFLINE_OK` = aprovado via `scripts/verify_offline.sh` (`[1/8]..[8/8]`: 309 testes Python, 3 ignorados; suíte Node/TS; `tsc`; `bash -n scripts/*.sh`; integridade do registo; `build`). `NOT_EXECUTED_IN_SANDBOX` = script/job preparado, mas sem execução PostgreSQL 16, PostGIS, staging ou produção neste ambiente (`NO_REMOTE_ACCESS_IN_SANDBOX`).
+> **Legenda de evidências (`2026-12-29`):** `OFFLINE_OK` = aprovado integralmente via `bash scripts/verify_offline.sh` (`[1/9]..[9/9]`, **`exit 0`**: `tsc`, `npm test` `138/138`, `compileall`, `317` testes Python com `0` falhas e `3` ignorados, `load_demo_seed --mode dry-run`, `bash -n scripts/*.sh` `11/11`, integridade de caminhos, `build_execution_index.py --check` e `npm run build`). `NOT_EXECUTED_IN_SANDBOX` = script/job preparado, mas sem execução PostgreSQL 16, PostGIS, staging ou produção neste ambiente (`NO_REMOTE_ACCESS_IN_SANDBOX`).
 
 | ID | Módulos Reais | Endpoints (FastAPI / Preview) | Persistência / Migração | Testes Automatizados (Offline) | Evidências & Scripts / CI |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -322,7 +373,7 @@ Este registo existe para impedir ambiguidades em apresentações institucionais,
 | **`TD-17`** | `src/components/AppShell.tsx`, `MobileShell.tsx`, `SearchWindowBody.tsx`, `CorrelationPanel.tsx`, `DossiersWorkspacePanel.tsx`, `GeoSituationalPanel.tsx`, `WatchlistsPanel.tsx`, `ConnectorsPanel.tsx` | Combinação de `/api/search`, `/api/metadata/correlate`, `/api/dossiers*`, `/api/geo/catalog`, `/api/watchlists*`, `/api/connectors*` | Fragmentada entre módulos (`0002`, `0006`, `0007`, `0009`, rascunho `geo`) | `backend/tests/test_integrated_journey_e2e.py`, `test_analytical_e2e_runtime.py`, `tests/analytical-e2e-http.test.ts`, `tests/pipeline-e2e-wiring.test.ts`, `tests/mobile-shell.test.ts` | `OFFLINE_OK` (percurso integrado offline validado; painéis separados na UI). Fluxo analítico unificado multi-domínio sem perda de contexto: por construir. |
 | **`TD-18`** | `backend/app/watchlists/worker.py`, `connectors/osint_providers.py`, `src/components/WatchlistsPanel.tsx` | `GET /api/watchlists/alerts` (polling/cursor), `POST /api/connectors/osint/{provider_id}/query` | `0009_watchlists_outbox_persistence` (`watchlist_outbox`, `watchlist_alerts`) + cache LRU em memória | `backend/tests/test_watchlists_persistence.py`, `test_osint_providers.py`, `tests/watchlists-api.test.ts` | `OFFLINE_OK` (parcial). Latência ponta-a-ponta e ingestão contínua real: `NOT_EXECUTED_IN_SANDBOX`. |
 | **`TD-19`** | `backend/app/models.py`, `authz_abac.py`, `dossiers.py`, `watchlists/domain.py`, `src/components/AdminConsoleView.tsx` | `POST /api/dossiers/{dossier_id}/compartments`, `POST /api/watchlists/alerts/{alert_id}/ack`, `GET /api/access/roles` | `0006` (`dossier_required_compartments`), `0007` (`media_asset_compartments`, `media_asset_attestations.note`), `0009` (`watchlist_alerts.acknowledgement_note`) | `backend/tests/test_dossiers_b1.py`, `test_watchlists_persistence.py`, `tests/admin-console-routing.test.ts`, `tests/operational-scope-hardening.test.ts` | `OFFLINE_OK` (parcial: notas/compartimentos). Handoff colaborativo multi-perfil completo: ausente. |
-| **`TD-20`** | `backend/app/main.py` (`/api/health`, `/api/system/status`), `scripts/verify_*.sh`, `.github/workflows/ci.yml` | `GET /api/health`, `GET /api/system/status` | Sem tabelas de métricas/SLO nem Prometheus/OpenTelemetry/`k6`/`locust` | `backend/tests/test_ci_postgis_and_fastapi_readiness.py`, `test_staging_homologation_scripts.py`, `test_security_hardening_regressions.py`, `tests/server-security.test.ts`, `tests/cors-credentials-contract.test.ts` | `OFFLINE_OK`. `scripts/verify_rollback_503_ephemeral.sh`, `verify_staging_homologation.sh`, `verify_migrations_0005_dryrun.sh`, carga p95 e backup/restore real: `NOT_EXECUTED_IN_SANDBOX`. |
+| **`TD-20`** | `backend/app/main.py` (`/api/health`, `/api/system/status`), `scripts/verify_*.sh`, `.github/workflows/ci.yml` | `GET /api/health`, `GET /api/system/status` | Sem tabelas de métricas/SLO nem Prometheus/OpenTelemetry/`k6`/`locust` | `backend/tests/test_ci_postgis_and_fastapi_readiness.py`, `test_staging_homologation_scripts.py`, `test_security_hardening_regressions.py`, `tests/server-security.test.ts`, `tests/cors-credentials-contract.test.ts` | `OFFLINE_OK` + build (`dist/assets/index-BTTuX6ty.js` `1,143.26 kB`, aviso >500 kB) + probes preview `1.5–13.9 ms` sem carga. `scripts/verify_rollback_503_ephemeral.sh`, `verify_staging_homologation.sh`, `verify_migrations_0005_dryrun.sh`, carga p95 e backup/restore real: `NOT_EXECUTED_IN_SANDBOX`. |
 
 ---
 
@@ -397,3 +448,568 @@ Este registo existe para impedir ambiguidades em apresentações institucionais,
 - **Evidência actual:** [Ambiente, data, SHA, comando/job — ou `NOT_EXECUTED_IN_SANDBOX`]
 - **Dependências:** `TD-YY`, ...
 ```
+
+---
+
+## 9. Governança Automatizada e Manifesto Canónico de Execução
+
+Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REGISTER.md`), um **índice operacional derivado** (`docs/EXECUTION_INDEX.md`) e um **protocolo reutilizável** (`docs/AGENT_EXECUTION_PROTOCOL.md`).
+
+- **Gerador e validador determinístico (stdlib Python, sem novas dependências):** `scripts/build_execution_index.py`
+  - Regenerar índice: `python3 scripts/build_execution_index.py`
+  - Verificar consistência/DAG sem escrita: `python3 scripts/build_execution_index.py --check`
+- **Testes automatizados de governança:** `backend/tests/test_execution_index.py`
+- **Integração offline:** etapa `[8/9]` de `scripts/verify_offline.sh`
+
+> **Regra:** Os indicadores abaixo são calculados objectivamente a partir dos critérios ponderados (`implementation_criteria` e `validation_criteria`). Nenhuma tarefa com bloqueios humanos, dependências por concluir ou validação real obrigatória pendente pode transitar para `CONCLUIDA` ou `VALIDADA_REAL`.
+
+<!-- EXECUTION_MANIFEST_START -->
+```json
+{
+  "schema_version": "1.1.0",
+  "reference_date": "2026-12-29",
+  "tasks": [
+    {
+      "id": "SINSE-GOV-001",
+      "title": "Sistema automatizado de índice de execução, protocolo, selecção estratégica e validação DAG",
+      "priority": "P0",
+      "owner": "agente",
+      "execution_domain": "governance",
+      "strategic_profile": { "operational_impact": 3, "risk": 3, "effort": 1 },
+      "state": "VALIDADA_LOCALMENTE",
+      "operational_required": false,
+      "depends_on": [],
+      "human_blockers": ["Execução de scripts/build_execution_index.py --check em CI remoto (GitHub Actions)"],
+      "implementation_criteria": [
+        { "id": "I1", "description": "Manifesto JSON canónico em docs/TECHNOLOGY_DEBT_REGISTER.md", "weight": 2, "done": true },
+        { "id": "I2", "description": "Gerador/validador determinístico scripts/build_execution_index.py (DAG, ciclos, pesos, deduplicação e selecção estratégica)", "weight": 3, "done": true },
+        { "id": "I3", "description": "Protocolo docs/AGENT_EXECUTION_PROTOCOL.md e índice derivado docs/EXECUTION_INDEX.md", "weight": 2, "done": true },
+        { "id": "I4", "description": "Hook [8/9] integrado em scripts/verify_offline.sh", "weight": 1, "done": true }
+      ],
+      "validation_criteria": [
+        { "id": "V1", "description": "Suite unitária backend/tests/test_execution_index.py aprovada", "weight": 1, "done": true },
+        { "id": "V2", "description": "Verificação python3 scripts/build_execution_index.py --check sem divergências", "weight": 1, "done": true },
+        { "id": "V3", "description": "Execução da etapa em CI remoto (GitHub Actions)", "weight": 1, "done": false }
+      ],
+      "completion_criterion": "Índice determinístico sincronizado, testes DAG/selecção estratégica aprovados e etapa validada em CI remoto.",
+      "next_step": "Confirmar execução de scripts/build_execution_index.py --check no próximo push/PR em CI."
+    },
+    {
+      "id": "SINSE-ENV-001",
+      "title": "Restaurar defaults fail-closed em .env.example (desbloqueia verify_offline [4/9])",
+      "priority": "P0",
+      "owner": "agente",
+      "execution_domain": "env",
+      "strategic_profile": { "operational_impact": 4, "risk": 5, "effort": 1 },
+      "state": "CONCLUIDA",
+      "operational_required": false,
+      "depends_on": [],
+      "human_blockers": [],
+      "implementation_criteria": [
+        { "id": "I1", "description": "Restaurar valores false/PROVISIONAL_DERIVED/0 em .env.example sem adicionar segredos", "weight": 1, "done": true }
+      ],
+      "validation_criteria": [
+        { "id": "V1", "description": "Aprovar test_dossiers_triage_hardening.py e test_geo_config_g2.py", "weight": 1, "done": true },
+        { "id": "V2", "description": "Fechar bash scripts/verify_offline.sh com exit 0", "weight": 1, "done": true }
+      ],
+      "completion_criterion": "Os 2 testes de defaults fail-closed passam e bash scripts/verify_offline.sh fecha com exit 0.",
+      "next_step": "Concluída localmente com verify_offline.sh [1/9]..[9/9] exit 0."
+    },
+    {
+      "id": "SINSE-DOC-001",
+      "title": "Corrigir referência obsoleta a versions_candidate em README.md",
+      "priority": "P2",
+      "owner": "agente",
+      "execution_domain": "docs",
+      "strategic_profile": { "operational_impact": 2, "risk": 2, "effort": 1 },
+      "state": "CONCLUIDA",
+      "operational_required": false,
+      "depends_on": [],
+      "human_blockers": [],
+      "implementation_criteria": [
+        { "id": "I1", "description": "Alinhar secção de migrações de README.md à cadeia linear 0001..0009", "weight": 1, "done": true }
+      ],
+      "validation_criteria": [
+        { "id": "V1", "description": "Rever consistência com backend/alembic/versions e docs/TECHNOLOGY_DEBT_REGISTER.md", "weight": 1, "done": true }
+      ],
+      "completion_criterion": "README.md reflecte fielmente a cadeia Alembic activa 0001..0009 sem caminhos inexistentes.",
+      "next_step": "Concluída localmente e alinhada com backend/alembic/versions."
+    },
+    {
+      "id": "TD-01",
+      "title": "OCR: reconhecimento de texto em imagens e PDFs digitalizados",
+      "priority": "P1",
+      "owner": "misto",
+      "execution_domain": "media-ocr",
+      "strategic_profile": { "operational_impact": 4, "risk": 3, "effort": 4 },
+      "state": "BLOQUEADA_HUMANO",
+      "operational_required": true,
+      "depends_on": ["TD-04", "TD-11"],
+      "human_blockers": ["Selecção/infra de motor OCR isolado e corpus de avaliação PT-AO"],
+      "implementation_criteria": [
+        { "id": "I1", "description": "Extracção nativa PDF e adapter fail-honest UnconfiguredOcrEngine", "weight": 1, "done": true },
+        { "id": "I2", "description": "Adapter OCR real ligado ao port OcrEngine", "weight": 2, "done": false },
+        { "id": "I3", "description": "Integração de texto OCR na pesquisa indexada com separação nativo vs OCR", "weight": 1, "done": false }
+      ],
+      "validation_criteria": [
+        { "id": "V1", "description": "Testes unitários offline do slice PDF nativo e contrato NOT_CONFIGURED", "weight": 1, "done": true },
+        { "id": "V2", "description": "Métrica de precisão OCR medida em corpus PT-AO e persistência PG16", "weight": 3, "done": false }
+      ],
+      "completion_criterion": "PDF digitalizado e imagem PT-AO devolvem texto com confiança, SHA-256 intacto e ocr_status=COMPLETED em PG16.",
+      "next_step": "Aguardar decisão de motor OCR isolado e conclusão de TD-04 e TD-11."
+    },
+    {
+      "id": "TD-02",
+      "title": "STT: transcrição de áudio e vídeo",
+      "priority": "P1",
+      "owner": "misto",
+      "execution_domain": "media-stt",
+      "strategic_profile": { "operational_impact": 4, "risk": 3, "effort": 5 },
+      "state": "BLOQUEADA_HUMANO",
+      "operational_required": true,
+      "depends_on": ["TD-04", "TD-10", "TD-11"],
+      "human_blockers": ["Selecção/infra de motor STT isolado (CPU/GPU) e política de retenção"],
+      "implementation_criteria": [
+        { "id": "I1", "description": "Parsers limitados de metadados e adapter fail-honest UnconfiguredTranscriber", "weight": 1, "done": true },
+        { "id": "I2", "description": "Adapter STT real ligado à fila assíncrona", "weight": 2, "done": false },
+        { "id": "I3", "description": "Propagação de classificação e segmentação temporal com timestamps", "weight": 1, "done": false }
+      ],
+      "validation_criteria": [
+        { "id": "V1", "description": "Testes unitários offline de áudio/vídeo e contrato NOT_CONFIGURED", "weight": 1, "done": true },
+        { "id": "V2", "description": "Transcrição real em português com WER medido e auditoria persistida", "weight": 3, "done": false }
+      ],
+      "completion_criterion": "Áudio e vídeo em português processados de forma assíncrona com timestamps fiéis, WER registado e auditoria.",
+      "next_step": "Aguardar escolha de motor STT/hardware e fecho de TD-04, TD-10 e TD-11."
+    },
+    {
+      "id": "TD-03",
+      "alias": "SINSE-VAL-001",
+      "title": "Persistência PostgreSQL 16 e migração Watchlists 0009",
+      "priority": "P0",
+      "owner": "misto",
+      "execution_domain": "postgres-core",
+      "strategic_profile": { "operational_impact": 5, "risk": 5, "effort": 3 },
+      "state": "BLOQUEADA_HUMANO",
+      "operational_required": true,
+      "depends_on": [],
+      "human_blockers": [
+        "Execução real de verify-postgres-ephemeral (PG16) no CI remoto",
+        "Aplicação controlada em staging e decisão humana sobre migrate-db (fixado em 0008)"
+      ],
+      "implementation_criteria": [
+        { "id": "I1", "description": "Migração 0009_watchlists_outbox_persistence com paridade 1:1 em models.py", "weight": 2, "done": true },
+        { "id": "I2", "description": "Adapter SQLAlchemy, worker SKIP LOCKED, 8 rotas PEP e allowlists 0006..0009", "weight": 2, "done": true },
+        { "id": "I3", "description": "Alinhamento final de migrate-db para 0009 após staging aprovado", "weight": 1, "done": false }
+      ],
+      "validation_criteria": [
+        { "id": "V1", "description": "Testes unitários offline, bash -n (11/11) e AST 4/4 em verify_watchlists_pg16.sh", "weight": 1, "done": true },
+        { "id": "V2", "description": "CI verify-postgres-ephemeral verde em PostgreSQL 16 (upgrade/downgrade/concorrência)", "weight": 2, "done": false },
+        { "id": "V3", "description": "Staging validado com smoke tests e persistência após reinício", "weight": 2, "done": false }
+      ],
+      "completion_criterion": "verify-postgres-ephemeral verde em PG16 e smoke tests/rollback aprovados em staging.",
+      "next_step": "Executar CI PostgreSQL 16 no GitHub Actions e validar 0009 em staging antes de alterar migrate-db."
+    },
+    {
+      "id": "TD-04",
+      "title": "Armazenamento durável de documentos e multimédia",
+      "priority": "P0",
+      "owner": "misto",
+      "execution_domain": "object-storage",
+      "strategic_profile": { "operational_impact": 5, "risk": 5, "effort": 4 },
+      "state": "BLOQUEADA_HUMANO",
+      "operational_required": true,
+      "depends_on": [],
+      "human_blockers": ["Provisionamento de object storage privado (S3/MinIO/GCS) sem acesso público"],
+      "implementation_criteria": [
+        { "id": "I1", "description": "Contrato MediaBlobStore, read-back SHA-256 e bloqueio de URLs públicas", "weight": 1, "done": true },
+        { "id": "I2", "description": "Adapter durável S3/MinIO/GCS e reconciliação de órfãos", "weight": 3, "done": false }
+      ],
+      "validation_criteria": [
+        { "id": "V1", "description": "Testes offline do modo ephemeral fail-closed", "weight": 1, "done": true },
+        { "id": "V2", "description": "Persistência após redeploy e backup/restore conjunto com PG16", "weight": 3, "done": false }
+      ],
+      "completion_criterion": "Upload multimédia sobrevive a reinício/redeploy, valida checksum e é recuperável no restore com PostgreSQL.",
+      "next_step": "Provisionar object storage privado e implementar o adapter correspondente."
+    },
+    {
+      "id": "TD-05",
+      "title": "Conectores e fontes externas reais / OSINT",
+      "priority": "P1",
+      "owner": "misto",
+      "execution_domain": "connectors-osint",
+      "strategic_profile": { "operational_impact": 4, "risk": 4, "effort": 4 },
+      "state": "BLOQUEADA_HUMANO",
+      "operational_required": true,
+      "depends_on": [],
+      "human_blockers": ["Autorização institucional, base legal, credenciais/SLAs e homologação de rede/egress OSINT"],
+      "implementation_criteria": [
+        { "id": "I1", "description": "Adapters OSINT/simulados, rate limiter, cache LRU e circuit breaker com OSINT_LIVE_ENABLED=false", "weight": 2, "done": true },
+        { "id": "I2", "description": "Adapters reais para fontes institucionais angolanas homologadas", "weight": 2, "done": false }
+      ],
+      "validation_criteria": [
+        { "id": "V1", "description": "Testes offline/mocks de contratos, resiliência e bloqueio fail-closed", "weight": 1, "done": true },
+        { "id": "V2", "description": "Execução de scripts/verify_connectors_staging.sh e homologação assinada", "weight": 3, "done": false }
+      ],
+      "completion_criterion": "Pelo menos 1 conector real homologado em staging sem fallback silencioso para dados fictícios.",
+      "next_step": "Aprovar base legal/credenciais/egress e executar verify_connectors_staging.sh em staging."
+    },
+    {
+      "id": "TD-06",
+      "title": "Provider de clearance e ciclo de vida de operadores",
+      "priority": "P0",
+      "owner": "misto",
+      "execution_domain": "clearance-abac",
+      "strategic_profile": { "operational_impact": 5, "risk": 5, "effort": 3 },
+      "state": "BLOQUEADA_HUMANO",
+      "operational_required": true,
+      "depends_on": [],
+      "human_blockers": ["Decisão institucional ADR-0001 e provisionamento real de credenciais/compartimentos"],
+      "implementation_criteria": [
+        { "id": "I1", "description": "PEP (50 rotas protegidas / 59 totais), ABAC fail-closed e migrações 0004/0008", "weight": 2, "done": true },
+        { "id": "I2", "description": "Fluxo real de emissão, renovação, suspensão e revogação de clearance", "weight": 2, "done": false }
+      ],
+      "validation_criteria": [
+        { "id": "V1", "description": "Testes unitários ABAC/ADR-0001/gating offline", "weight": 1, "done": true },
+        { "id": "V2", "description": "verify_adr0001_clearance_pg16.sh verde e bloqueio imediato após revogação", "weight": 3, "done": false }
+      ],
+      "completion_criterion": "CLEARANCE_PROVIDER_ENABLED=true apenas após ADR-0001 aprovado, PG16 verde e revogação auditada.",
+      "next_step": "Fechar decisão ADR-0001 e executar verify_adr0001_clearance_pg16.sh em PG16 real."
+    },
+    {
+      "id": "TD-07",
+      "title": "GEO, PostGIS e dados oficiais IGCA",
+      "priority": "P2",
+      "owner": "misto",
+      "execution_domain": "geo-postgis",
+      "strategic_profile": { "operational_impact": 3, "risk": 3, "effort": 4 },
+      "state": "BLOQUEADA_HUMANO",
+      "operational_required": true,
+      "depends_on": ["TD-03"],
+      "human_blockers": ["Dataset oficial IGCA com SHA-256 validado, extensão PostGIS aprovada e licença de tiles"],
+      "implementation_criteria": [
+        { "id": "I1", "description": "Contratos G1/G2/G3, isolamento geo_ref/geo_ops e trava PROVISIONAL_DERIVED", "weight": 2, "done": true },
+        { "id": "I2", "description": "Re-encadeamento do rascunho 0009_geo_postgis_foundation.sql após head Alembic vigente", "weight": 2, "done": false }
+      ],
+      "validation_criteria": [
+        { "id": "V1", "description": "Testes offline G1/G2/G3 e bloqueio de fronteiras provisórias", "weight": 1, "done": true },
+        { "id": "V2", "description": "CI verify-postgis-ephemeral verde e ingestão IGCA com checksum validado", "weight": 3, "done": false }
+      ],
+      "completion_criterion": "Migração re-encadeada validada em PostGIS real com dataset oficial IGCA e checksum verificado.",
+      "next_step": "Obter dataset oficial IGCA/licença e re-encadear rascunho SQL sobre o head Alembic vigente."
+    },
+    {
+      "id": "TD-08",
+      "title": "Resolução de entidades e correlação inteligente",
+      "priority": "P2",
+      "owner": "misto",
+      "execution_domain": "analytics-entity",
+      "strategic_profile": { "operational_impact": 4, "risk": 3, "effort": 3 },
+      "state": "IMPLEMENTADA",
+      "operational_required": true,
+      "depends_on": [],
+      "human_blockers": ["Fornecimento de golden dataset não-sensível para medir precisão/revocação"],
+      "implementation_criteria": [
+        { "id": "I1", "description": "Motor determinístico v1 (CORR-KEY-01, CORR-ENTITY-01, CORR-WINDOW-01) com penalizações", "weight": 2, "done": true },
+        { "id": "I2", "description": "Normalização de aliases angolanos, fuzzy matching e fusão reversível", "weight": 2, "done": false }
+      ],
+      "validation_criteria": [
+        { "id": "V1", "description": "Paridade analítica offline validada (Python e TS)", "weight": 1, "done": true },
+        { "id": "V2", "description": "Precisão/revocação/F1 medidas em golden dataset realista", "weight": 3, "done": false }
+      ],
+      "completion_criterion": "Taxas de falsos positivos/negativos medidas em benchmark reproduzível com reversão auditada.",
+      "next_step": "Definir golden dataset não-sensível e evoluir normalização de aliases."
+    },
+    {
+      "id": "TD-09",
+      "title": "Grafo de entidades e análise de relações",
+      "priority": "P2",
+      "owner": "agente",
+      "execution_domain": "dossier-graph",
+      "strategic_profile": { "operational_impact": 3, "risk": 3, "effort": 3 },
+      "state": "IMPLEMENTADA",
+      "operational_required": true,
+      "depends_on": ["TD-03", "TD-06"],
+      "human_blockers": [],
+      "implementation_criteria": [
+        { "id": "I1", "description": "Persistência relacional de nós, arestas, artefactos e cronologia (0006)", "weight": 2, "done": true },
+        { "id": "I2", "description": "Consultas multi-hop (CTEs recursivas), caminhos mínimos e centralidade básica", "weight": 2, "done": false }
+      ],
+      "validation_criteria": [
+        { "id": "V1", "description": "Testes offline de dossiers e integridade de nós/arestas", "weight": 1, "done": true },
+        { "id": "V2", "description": "Testes de carga multi-hop em PG16 respeitando clearance por nó/aresta", "weight": 2, "done": false }
+      ],
+      "completion_criterion": "Consultas multi-hop em PG16 com p95 aceitável e filtragem estrita de clearance sem fuga de topologia.",
+      "next_step": "Após TD-03 e TD-06, implementar CTEs recursivas e medir latência em PG16."
+    },
+    {
+      "id": "TD-10",
+      "title": "Orquestração e processamento assíncrono (worker PG SKIP LOCKED)",
+      "priority": "P1",
+      "owner": "misto",
+      "execution_domain": "async-worker",
+      "strategic_profile": { "operational_impact": 4, "risk": 4, "effort": 3 },
+      "state": "IMPLEMENTADA",
+      "operational_required": true,
+      "depends_on": ["TD-03"],
+      "human_blockers": [],
+      "implementation_criteria": [
+        { "id": "I1", "description": "Outbox transaccional SKIP LOCKED, leases, backoff e dead-letter ledger", "weight": 2, "done": true },
+        { "id": "I2", "description": "Métricas operacionais de fila (idade, taxa dead-letter, recuperação)", "weight": 1, "done": false }
+      ],
+      "validation_criteria": [
+        { "id": "V1", "description": "Lógica de domínio e lifecycle validados offline", "weight": 1, "done": true },
+        { "id": "V2", "description": "Concorrência multi-worker e recuperação após crash em PG16 real", "weight": 2, "done": false }
+      ],
+      "completion_criterion": "verify_watchlists_pg16.sh verde com múltiplos workers concorrentes sem duplicação nem perda de auditoria.",
+      "next_step": "Após TD-03 em PG16, validar concorrência multi-worker e adicionar métricas de fila."
+    },
+    {
+      "id": "TD-11",
+      "title": "Pesquisa documental indexada (FTS PostgreSQL) e exploração",
+      "priority": "P1",
+      "owner": "misto",
+      "execution_domain": "search-fts",
+      "strategic_profile": { "operational_impact": 5, "risk": 4, "effort": 3 },
+      "state": "BLOQUEADA_HUMANO",
+      "operational_required": true,
+      "depends_on": [],
+      "human_blockers": ["Execução real e benchmark FTS (10k–100k docs) em PostgreSQL 16 com extensão pg_trgm (após TD-03)"],
+      "implementation_criteria": [
+        { "id": "I1", "description": "Endpoint /api/search com RBAC, auditoria fail-closed e proveniência", "weight": 1, "done": true },
+        { "id": "I2", "description": "Domínio puro FTS PT/cursor/excerto seguro (backend/app/search/domain.py) e rascunho SQL (schemas/migrations_draft/0010_search_fts_pg16.sql)", "weight": 2, "done": true },
+        { "id": "I3", "description": "Adapter SQLAlchemy ligado a /api/search e promoção controlada do rascunho SQL sobre o head Alembic vigente", "weight": 1, "done": false }
+      ],
+      "validation_criteria": [
+        { "id": "V1", "description": "Testes offline de desacoplamento e proveniência documental", "weight": 1, "done": true },
+        { "id": "V2", "description": "Testes unitários offline do domínio FTS, cursor keyset e rascunho SQL (test_search_fts_domain.py)", "weight": 1, "done": true },
+        { "id": "V3", "description": "Benchmark de latência em volume 10k–100k docs em PG16 respeitando tear-line", "weight": 2, "done": false }
+      ],
+      "completion_criterion": "Pesquisa FTS em PG16 com latência controlada em 10k–100k docs mantendo classificação e auditoria.",
+      "next_step": "Aguardar PostgreSQL 16 com pg_trgm (após TD-03) para promover 0010_search_fts_pg16.sql, ligar adapter SQLAlchemy e executar benchmark 10k–100k docs."
+    },
+    {
+      "id": "TD-12",
+      "title": "Briefings PDF, dossiers e divulgação controlada",
+      "priority": "P1",
+      "owner": "misto",
+      "execution_domain": "dossiers-disclosure",
+      "strategic_profile": { "operational_impact": 4, "risk": 5, "effort": 3 },
+      "state": "BLOQUEADA_HUMANO",
+      "operational_required": true,
+      "depends_on": ["TD-03", "TD-04", "TD-06"],
+      "human_blockers": ["Activação controlada de DOSSIERS_STORAGE_ENABLED=true e homologação jurídica"],
+      "implementation_criteria": [
+        { "id": "I1", "description": "Projecção tear-line recursiva, high-water mark e exportação PDF fail-closed", "weight": 2, "done": true },
+        { "id": "I2", "description": "Marcação visual multi-página completa validada contra storage e anexos reais", "weight": 1, "done": false }
+      ],
+      "validation_criteria": [
+        { "id": "V1", "description": "Testes offline de tear-line, PDF e bloqueio de override do cliente", "weight": 1, "done": true },
+        { "id": "V2", "description": "Exportação PDF em staging com clearance real e auditoria persistida", "weight": 3, "done": false }
+      ],
+      "completion_criterion": "GET /api/dossiers/{id}/briefing.pdf em staging gera PDF íntegro sem vazamento acima do clearance.",
+      "next_step": "Aguardar TD-03, TD-04, TD-06 e autorização para activar DOSSIERS_STORAGE_ENABLED em staging."
+    },
+    {
+      "id": "TD-13",
+      "title": "Modelo semântico comum (Ontology Layer)",
+      "priority": "P2",
+      "owner": "misto",
+      "execution_domain": "ontology-schema",
+      "strategic_profile": { "operational_impact": 4, "risk": 3, "effort": 2 },
+      "state": "BLOQUEADA_HUMANO",
+      "operational_required": true,
+      "depends_on": [],
+      "human_blockers": ["Validação transversal multi-módulo em staging/PG16 (pesquisa, dossiers, grafo, GEO e alertas; depende de TD-03/TD-06/TD-07)"],
+      "implementation_criteria": [
+        { "id": "I1", "description": "Contratos parciais core.v1.json (4 entityType) e geo.v1.json", "weight": 1, "done": true },
+        { "id": "I2", "description": "Esquema schemas/contracts/ontology.v1.json, validador puro backend/app/ontology/domain.py e projecção MetadataRecord", "weight": 2, "done": true },
+        { "id": "I3", "description": "Integração em runtime entre pesquisa, dossiers, grafo, GEO e alertas", "weight": 1, "done": false }
+      ],
+      "validation_criteria": [
+        { "id": "V1", "description": "Paridade de contratos core.v1 offline", "weight": 1, "done": true },
+        { "id": "V2", "description": "Testes offline ontology.v1/high-water-mark/divulgação (test_ontology_contract.py)", "weight": 1, "done": true },
+        { "id": "V3", "description": "Consulta consistente em pesquisa, dossiers, grafo, GEO e alertas em staging/PG16", "weight": 2, "done": false }
+      ],
+      "completion_criterion": "Entidade definida uma vez consultável em todos os módulos preservando origem e classificação.",
+      "next_step": "Integrar project_metadata_record_to_ontology nos adapters operacionais após PG16/clearance/GEO reais (TD-03, TD-06, TD-07)."
+    },
+    {
+      "id": "TD-14",
+      "title": "Linhagem e qualidade de dados ponta a ponta",
+      "priority": "P2",
+      "owner": "misto",
+      "execution_domain": "lineage",
+      "strategic_profile": { "operational_impact": 3, "risk": 4, "effort": 3 },
+      "state": "IMPLEMENTADA",
+      "operational_required": true,
+      "depends_on": ["TD-03"],
+      "human_blockers": [],
+      "implementation_criteria": [
+        { "id": "I1", "description": "Versionamento append-only (0003/0005/0007/0009), SHA-256 e flags de conflito", "weight": 2, "done": true },
+        { "id": "I2", "description": "Rastreamento completo da cadeia analítica e detecção de obsolescência", "weight": 2, "done": false }
+      ],
+      "validation_criteria": [
+        { "id": "V1", "description": "Testes offline de auditoria e proveniência", "weight": 1, "done": true },
+        { "id": "V2", "description": "verify_append_only_role_pg16.sh verde em PG16 real", "weight": 2, "done": false }
+      ],
+      "completion_criterion": "Cada conclusão expõe cadeia de proveniência consultável, versões e limitações verificadas em PG16.",
+      "next_step": "Validar role append-only em PG16 após TD-03 e desenhar ligação conclusão→fontes."
+    },
+    {
+      "id": "TD-15",
+      "title": "Motor geral de workflows e acções controladas",
+      "priority": "P2",
+      "owner": "agente",
+      "execution_domain": "workflow",
+      "strategic_profile": { "operational_impact": 3, "risk": 3, "effort": 4 },
+      "state": "IMPLEMENTADA",
+      "operational_required": true,
+      "depends_on": ["TD-03"],
+      "human_blockers": [],
+      "implementation_criteria": [
+        { "id": "I1", "description": "Fluxos específicos de triagem (0006) e transições de alertas (0009)", "weight": 1, "done": true },
+        { "id": "I2", "description": "Orquestração geral com regras, tarefas e aprovações humanas configuráveis", "weight": 3, "done": false }
+      ],
+      "validation_criteria": [
+        { "id": "V1", "description": "Testes offline de triagem e transições de alerta", "weight": 1, "done": true },
+        { "id": "V2", "description": "Retoma após falha e auditoria por transição em PG16 real", "weight": 2, "done": false }
+      ],
+      "completion_criterion": "Fluxo configurável percorre etapas, retoma após falha e exige aprovação auditada em acções críticas.",
+      "next_step": "Consolidar contratos de transição após prova de TD-03 em PG16."
+    },
+    {
+      "id": "TD-16",
+      "title": "Plataforma de modelos analíticos e IA governada",
+      "priority": "P2",
+      "owner": "misto",
+      "execution_domain": "ml-governance",
+      "strategic_profile": { "operational_impact": 3, "risk": 4, "effort": 5 },
+      "state": "BLOQUEADA_HUMANO",
+      "operational_required": true,
+      "depends_on": ["TD-08", "TD-14"],
+      "human_blockers": ["Aprovação institucional de governança de modelos ML/IA e hardware"],
+      "implementation_criteria": [
+        { "id": "I1", "description": "Stack ML/IA, model registry e monitorização de drift (ausentes)", "weight": 1, "done": false }
+      ],
+      "validation_criteria": [
+        { "id": "V1", "description": "Avaliação reproduzível de modelos sem promover hipótese a facto", "weight": 1, "done": false }
+      ],
+      "completion_criterion": "Modelos versionados com métricas reproduzíveis, rastreabilidade entrada→saída e rollback controlado.",
+      "next_step": "Aguardar benchmark TD-08, linhagem TD-14 e aprovação institucional."
+    },
+    {
+      "id": "TD-17",
+      "title": "Ambiente analítico integrado multi-domínio",
+      "priority": "P2",
+      "owner": "agente",
+      "execution_domain": "ui-workspace",
+      "strategic_profile": { "operational_impact": 4, "risk": 2, "effort": 3 },
+      "state": "IMPLEMENTADA",
+      "operational_required": true,
+      "depends_on": ["TD-11", "TD-13"],
+      "human_blockers": [],
+      "implementation_criteria": [
+        { "id": "I1", "description": "Shell de 4 zonas e MobileShell com painéis operacionais independentes", "weight": 2, "done": true },
+        { "id": "I2", "description": "Cruzamento unificado pesquisa→fontes→relações→cronologia sem perda de contexto", "weight": 2, "done": false }
+      ],
+      "validation_criteria": [
+        { "id": "V1", "description": "Percurso integrado offline (test_integrated_journey_e2e.py)", "weight": 1, "done": true },
+        { "id": "V2", "description": "Filtros combinados e agregações validados em staging com operadores", "weight": 2, "done": false }
+      ],
+      "completion_criterion": "Caso percorre pesquisa, fontes, relações e cronologia com contexto preservado e RBAC aplicado.",
+      "next_step": "Concluir evolução TD-11 e modelo comum TD-13 antes de unificar painéis."
+    },
+    {
+      "id": "TD-18",
+      "title": "Actualização contínua e medição de latência de fluxos",
+      "priority": "P2",
+      "owner": "misto",
+      "execution_domain": "streaming-latency",
+      "strategic_profile": { "operational_impact": 3, "risk": 3, "effort": 3 },
+      "state": "IMPLEMENTADA",
+      "operational_required": true,
+      "depends_on": ["TD-03", "TD-05"],
+      "human_blockers": [],
+      "implementation_criteria": [
+        { "id": "I1", "description": "Polling incremental com cursor, outbox e cache LRU em memória", "weight": 2, "done": true },
+        { "id": "I2", "description": "Reconciliação de eventos fora de ordem/repetidos e medição de atraso", "weight": 2, "done": false }
+      ],
+      "validation_criteria": [
+        { "id": "V1", "description": "Testes offline de Watchlists e OSINT", "weight": 1, "done": true },
+        { "id": "V2", "description": "Latência alteração→disponibilidade medida em staging com fonte real", "weight": 2, "done": false }
+      ],
+      "completion_criterion": "Atraso de ingestão medido e recuperação comprovada após interrupções de rede/worker.",
+      "next_step": "Aguardar TD-03 e primeira fonte homologada em TD-05."
+    },
+    {
+      "id": "TD-19",
+      "title": "Colaboração e contexto partilhado entre perfis",
+      "priority": "P2",
+      "owner": "misto",
+      "execution_domain": "collaboration",
+      "strategic_profile": { "operational_impact": 3, "risk": 3, "effort": 3 },
+      "state": "IMPLEMENTADA",
+      "operational_required": true,
+      "depends_on": ["TD-06"],
+      "human_blockers": [],
+      "implementation_criteria": [
+        { "id": "I1", "description": "Compartimentos RBAC/ABAC e notas em alertas/atestações", "weight": 1, "done": true },
+        { "id": "I2", "description": "Handoff governado de contexto e histórico colaborativo entre perfis", "weight": 2, "done": false }
+      ],
+      "validation_criteria": [
+        { "id": "V1", "description": "Testes offline de compartimentos e consola administrativa", "weight": 1, "done": true },
+        { "id": "V2", "description": "Validação multi-perfil real com clearance activo (TD-06)", "weight": 2, "done": false }
+      ],
+      "completion_criterion": "Perfis distintos continuam o mesmo fluxo autorizado sem reconstruir contexto nem exceder nível.",
+      "next_step": "Activar clearance real em TD-06 e testar handoff multi-perfil em staging."
+    },
+    {
+      "id": "TD-20",
+      "title": "Escalabilidade, observabilidade, code-splitting e operação",
+      "priority": "P1",
+      "owner": "misto",
+      "execution_domain": "observability-perf",
+      "strategic_profile": { "operational_impact": 4, "risk": 4, "effort": 3 },
+      "state": "IMPLEMENTADA",
+      "operational_required": true,
+      "depends_on": ["TD-03"],
+      "human_blockers": [],
+      "implementation_criteria": [
+        { "id": "I1", "description": "Health endpoint, scripts de homologação e baseline local de build/probes", "weight": 1, "done": true },
+        { "id": "I2", "description": "Code-splitting para reduzir bundle JS principal (1,143.26 kB, aviso >500 kB)", "weight": 1, "done": false },
+        { "id": "I3", "description": "Instrumentação de métricas/SLO (Prometheus/OpenTelemetry ou equivalente)", "weight": 2, "done": false }
+      ],
+      "validation_criteria": [
+        { "id": "V1", "description": "Testes offline de segurança e prontidão CI", "weight": 1, "done": true },
+        { "id": "V2", "description": "Ensaio de carga p95 (k6/locust) e backup/restore RPO/RTO em ambiente real", "weight": 3, "done": false }
+      ],
+      "completion_criterion": "Latência p95 medida sob carga realista, bundle optimizado e backup/restore reproduzível validado.",
+      "next_step": "Avaliar code-splitting Vite localmente; aguardar TD-03/staging para carga p95 e restore."
+    }
+  ],
+  "candidate_gaps": [
+    {
+      "id": "GAP-PERF-001",
+      "title": "Reduzir bundle JS principal de 1,143.26 kB com code-splitting no Vite",
+      "priority": "P1",
+      "source": "npm run build",
+      "duplicate_of": "TD-20"
+    },
+    {
+      "id": "GAP-DOC-001",
+      "title": "Corrigir referência obsoleta a versions_candidate em README.md",
+      "priority": "P2",
+      "source": "inspecção 2026-12-29",
+      "related_to": "SINSE-DOC-001"
+    },
+    {
+      "id": "GAP-BACKUP-001",
+      "title": "Simulacro coordenado de backup e restore PostgreSQL 0001..0009 com object storage durável (RPO/RTO)",
+      "priority": "P0",
+      "source": "docs/TECHNOLOGY_DEBT_REGISTER.md Secção 5",
+      "related_to": "TD-04"
+    }
+  ]
+}
+```
+<!-- EXECUTION_MANIFEST_END -->

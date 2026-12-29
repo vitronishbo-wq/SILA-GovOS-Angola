@@ -4,27 +4,27 @@ set -euo pipefail
 # Routine offline verification runner for SINSE.
 # Delegates the full Node/TypeScript test suite to `npm test` (same gate as CI verify-core).
 
-echo "[1/8] TypeScript type-check (tsc --noEmit)"
+echo "[1/9] TypeScript type-check (tsc --noEmit)"
 npx tsc --noEmit
 
-echo "[2/8] Node/TypeScript security, contract, runtime & UI tests"
+echo "[2/9] Node/TypeScript security, contract, runtime & UI tests"
 npm test
 
-echo "[3/8] Python bytecode compilation check"
+echo "[3/9] Python bytecode compilation check"
 python3 -m compileall -q backend scripts
 
-echo "[4/8] Python unit & regression tests"
+echo "[4/9] Python unit & regression tests"
 python3 -m unittest discover -s backend/tests -v
 
-echo "[5/8] Synthetic demo seed dry-run"
+echo "[5/9] Synthetic demo seed dry-run"
 python3 scripts/load_demo_seed.py --mode dry-run
 
-echo "[6/8] Verification shell scripts syntax check"
+echo "[6/9] Verification shell scripts syntax check"
 for sh_script in scripts/*.sh; do
   bash -n "${sh_script}"
 done
 
-echo "[7/8] Traceability register path integrity check"
+echo "[7/9] Traceability register path integrity check"
 python3 -c '
 import re, pathlib
 doc = pathlib.Path("docs/TECHNOLOGY_DEBT_REGISTER.md").read_text(encoding="utf-8")
@@ -39,5 +39,8 @@ if missing:
 print(f"OK: {len(tokens)} paths, {len(py_tests)} Python tests, {len(ts_tests)} TS tests verified.")
 '
 
-echo "[8/8] Production build (Vite + esbuild server bundle)"
+echo "[8/9] Execution index determinism & DAG check"
+python3 scripts/build_execution_index.py --check
+
+echo "[9/9] Production build (Vite + esbuild server bundle)"
 npm run build
