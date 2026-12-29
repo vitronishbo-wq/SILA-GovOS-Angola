@@ -30,9 +30,9 @@ def _extract_revision_meta(py_file: Path) -> tuple[str | None, str | None]:
 
 
 class AlembicChainAndCandidateTest(unittest.TestCase):
-    def test_active_alembic_head_is_strictly_0007(self) -> None:
+    def test_active_alembic_head_is_strictly_0008(self) -> None:
         files = sorted(p for p in VERSIONS_DIR.glob("*.py") if not p.name.startswith("__"))
-        self.assertEqual(len(files), 7, f"Unexpected active Alembic revisions: {[f.name for f in files]}")
+        self.assertEqual(len(files), 8, f"Unexpected active Alembic revisions: {[f.name for f in files]}")
 
         revisions: dict[str, str | None] = {}
         for py_file in files:
@@ -43,7 +43,8 @@ class AlembicChainAndCandidateTest(unittest.TestCase):
 
         parents = {down for down in revisions.values() if down is not None}
         heads = sorted(set(revisions.keys()) - parents)
-        self.assertEqual(heads, ["0007_media_assets_persistence"])
+        self.assertEqual(heads, ["0008_role_permission_bootstrap"])
+        self.assertEqual(revisions["0008_role_permission_bootstrap"], "0007_media_assets_persistence")
         self.assertEqual(revisions["0007_media_assets_persistence"], "0006_dossiers_triage")
         self.assertEqual(revisions["0006_dossiers_triage"], "0005_audit_events_append_only")
         self.assertEqual(revisions["0005_audit_events_append_only"], "0004_abac_clearance")
@@ -82,18 +83,21 @@ class AlembicChainAndCandidateTest(unittest.TestCase):
         self.assertIn("chk_audit_events_outcome", models_src)
         self.assertIn("outcome IN ('ALLOWED', 'DENIED', 'INFO')", models_src)
 
-    def test_promoted_linear_chain_0001_to_0007_single_head(self) -> None:
+    def test_promoted_linear_chain_0001_to_0008_single_head(self) -> None:
         candidate_dir = ROOT / "backend" / "alembic" / "versions_candidate"
         promoted_audit = VERSIONS_DIR / "0005_audit_events_append_only.py"
         promoted_dossiers = VERSIONS_DIR / "0006_dossiers_triage.py"
         promoted_media = VERSIONS_DIR / "0007_media_assets_persistence.py"
+        promoted_rbac = VERSIONS_DIR / "0008_role_permission_bootstrap.py"
         self.assertTrue(promoted_audit.is_file())
         self.assertTrue(promoted_dossiers.is_file())
         self.assertTrue(promoted_media.is_file())
+        self.assertTrue(promoted_rbac.is_file())
         self.assertFalse((candidate_dir / "0005_audit_events_append_only.py").exists())
         self.assertFalse((candidate_dir / "0005_dossiers_triage.py").exists())
         self.assertFalse((candidate_dir / "0006_dossiers_triage.py").exists())
         self.assertFalse((candidate_dir / "0007_media_assets_persistence.py").exists())
+        self.assertFalse((candidate_dir / "0008_role_permission_bootstrap.py").exists())
         self.assertEqual(
             [p for p in candidate_dir.glob("*.py") if not p.name.startswith("__")],
             [],
@@ -104,9 +108,11 @@ class AlembicChainAndCandidateTest(unittest.TestCase):
         self.assertIn("Revises: 0005_audit_events_append_only", dossiers_src)
         media_src = promoted_media.read_text(encoding="utf-8")
         self.assertIn("Revises: 0006_dossiers_triage", media_src)
+        rbac_src = promoted_rbac.read_text(encoding="utf-8")
+        self.assertIn("Revises: 0007_media_assets_persistence", rbac_src)
 
         all_files = sorted(p for p in VERSIONS_DIR.glob("*.py") if not p.name.startswith("__"))
-        self.assertEqual(len(all_files), 7, f"Unexpected active Alembic files: {[f.name for f in all_files]}")
+        self.assertEqual(len(all_files), 8, f"Unexpected active Alembic files: {[f.name for f in all_files]}")
 
         revisions: dict[str, str | None] = {}
         for py_file in all_files:
@@ -125,7 +131,7 @@ class AlembicChainAndCandidateTest(unittest.TestCase):
 
         parents = {down for down in revisions.values() if down is not None}
         heads = sorted(set(revisions.keys()) - parents)
-        self.assertEqual(heads, ["0007_media_assets_persistence"])
+        self.assertEqual(heads, ["0008_role_permission_bootstrap"])
 
         # Walk from single head back to root and verify zero cycles and exact linear order
         walked: list[str] = []
@@ -148,8 +154,57 @@ class AlembicChainAndCandidateTest(unittest.TestCase):
                 "0005_audit_events_append_only",
                 "0006_dossiers_triage",
                 "0007_media_assets_persistence",
+                "0008_role_permission_bootstrap",
             ],
         )
+
+    def test_0008_role_permission_bootstrap_matches_role_matrix_and_is_idempotent(self) -> None:
+        import sys
+
+        backend_dir = str(ROOT / "backend")
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        from app.security import ROLE_MATRIX  # noqa: E402
+
+        mig_path = VERSIONS_DIR / "0008_role_permission_bootstrap.py"
+        src = mig_path.read_text(encoding="utf-8")
+        tree = ast.parse(src, filename=str(mig_path))
+
+        constants: dict[str, object] = {}
+        for node in tree.body:
+            if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                if node.target.id in {"SEED_ROLES", "SEED_ROLE_PERMISSIONS"} and node.value is not None:
+                    constants[node.target.id] = ast.literal_eval(node.value)
+
+        seed_roles = constants["SEED_ROLES"]
+        seed_perms = constants["SEED_ROLE_PERMISSIONS"]
+        assert isinstance(seed_roles, tuple) and isinstance(seed_perms, tuple)
+
+        expected_roles = tuple(
+            (role_id, label) for role_id, (label, _perms) in ROLE_MATRIX.items()
+        )
+        expected_pairs = tuple(
+            (role_id, perm)
+            for role_id, (_label, perms) in ROLE_MATRIX.items()
+            for perm in perms
+        )
+
+        self.assertEqual(set(seed_roles), set(expected_roles))
+        self.assertEqual(len(seed_perms), 30)
+        self.assertEqual(len(set(seed_perms)), 30)
+        self.assertEqual(set(seed_perms), set(expected_pairs))
+        self.assertIn(("auditor", "jobs:read"), seed_perms)
+        self.assertIn(("administrator", "media:ingest"), seed_perms)
+        self.assertIn(("analyst", "media:ingest"), seed_perms)
+        self.assertNotIn(("auditor", "media:ingest"), seed_perms)
+        self.assertIn("ON CONFLICT (id) DO NOTHING", src)
+        self.assertIn("ON CONFLICT (role_id, permission) DO NOTHING", src)
+        self.assertNotIn("DELETE FROM roles", src)
+        self.assertNotIn("CASCADE", src.upper())
+        # Verify draft 0009 chains cleanly after 0008 without promoting it
+        draft_0009 = ROOT / "schemas" / "migrations_draft" / "0009_geo_postgis_foundation.sql"
+        self.assertTrue(draft_0009.is_file())
+        self.assertIn("down_revision  = '0008_role_permission_bootstrap'", draft_0009.read_text(encoding="utf-8"))
 
     def test_promoted_0004_matches_draft_sql_and_links_to_0003(self) -> None:
         self.assertTrue(ACTIVE_0004.is_file())

@@ -27,8 +27,11 @@ test('SearchWindowBody decouples Connectors/Dossiers, keeps 3 cohesive tabs, and
   assert.doesNotMatch(wmSrc, /function MetadataRegistryPanel/);
   assert.doesNotMatch(wmSrc, /function CorrelationPanel/);
   assert.doesNotMatch(wmSrc, /export function SearchWindowBody/);
-  assert.match(wmSrc, /<ConnectorsPanel \/>/);
-  assert.match(wmSrc, /<DossiersWorkspacePanel defaultExpanded \/>/);
+  assert.match(wmSrc, /<ConnectorsPanel[\s\S]*?onOpenWindow=\{onOpenWindow\}[\s\S]*?\/>/);
+  assert.match(
+    wmSrc,
+    /<DossiersWorkspacePanel[\s\S]*?defaultExpanded[\s\S]*?initialDossierId=\{win\.payload\?\.initialDossierId\}[\s\S]*?initialCorrelationContext=\{win\.payload\?\.correlationContext\}[\s\S]*?onOpenWindow=\{onOpenWindow\}[\s\S]*?\/>/,
+  );
 });
 
 test('ConnectorsPanel removes duplicate embedded DossiersWorkspacePanel while preserving runtime route gates', () => {

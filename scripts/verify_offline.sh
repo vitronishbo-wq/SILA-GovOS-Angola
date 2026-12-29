@@ -2,14 +2,13 @@
 set -euo pipefail
 
 # Routine offline verification runner for SINSE.
-# Executes both Node test suites (including tests/connectors-client.test.ts)
-# without modifying protected package.json or .github/workflows/ci.yml.
+# Delegates the full Node/TypeScript test suite to `npm test` (same gate as CI verify-core).
 
 echo "[1/7] TypeScript type-check (tsc --noEmit)"
 npx tsc --noEmit
 
-echo "[2/7] Node security & connector client contract tests"
-npx tsx --test tests/server-security.test.ts tests/connectors-client.test.ts
+echo "[2/7] Node/TypeScript security, contract, runtime & UI tests"
+npm test
 
 echo "[3/7] Python bytecode compilation check"
 python3 -m compileall -q backend scripts

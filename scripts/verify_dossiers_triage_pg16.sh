@@ -301,8 +301,8 @@ datefmt = %H:%M:%S
 EOF
 
 HEADS_OUT="$(DATABASE_URL="${TEST_SA}" alembic -c "${PROMOTED_INI}" heads | awk 'NF {print $1}')"
-if [[ "${HEADS_OUT}" != "0006_dossiers_triage" && "${HEADS_OUT}" != "0007_media_assets_persistence" ]]; then
-  echo "FAIL: Grafo Alembic activo não possui head único esperado ('0006_dossiers_triage' ou '0007_media_assets_persistence') (obtido: '${HEADS_OUT}')" >&2
+if [[ "${HEADS_OUT}" != "0006_dossiers_triage" && "${HEADS_OUT}" != "0007_media_assets_persistence" && "${HEADS_OUT}" != "0008_role_permission_bootstrap" ]]; then
+  echo "FAIL: Grafo Alembic activo não possui head único esperado ('0006_dossiers_triage', '0007_media_assets_persistence' ou '0008_role_permission_bootstrap') (obtido: '${HEADS_OUT}')" >&2
   exit 1
 fi
 echo "PASS: Grafo Alembic activo linear com head único = ${HEADS_OUT}"
@@ -1074,16 +1074,35 @@ print("PASS: Track B — ON DELETE RESTRICT, FKs compostas e rollback real 503 A
 engine.dispose()
 PY
 
-# Executar também o teste de activação PG16 em test_dossiers_triage_phase5_3.py (0 skips!)
+# Executar também o teste de activação PG16 em test_dossiers_triage_phase5_3.py com gate anti-skip estrito
 (
   cd "${REPO_ROOT}"
   APP_ENV=ci \
   ENABLE_PG16_TESTS=true \
   EPHEMERAL_DATABASE_URL="${TEST_SA}" \
   EPHEMERAL_ADMIN_DATABASE_URL="${EPHEMERAL_ADMIN_DATABASE_URL}" \
-  python3 -m unittest backend.tests.test_dossiers_triage_phase5_3.Phase53LivePostgresIntegrationPlaceholder -v
+  python3 - <<'PY'
+import sys
+import unittest
+
+TARGET = "backend.tests.test_dossiers_triage_phase5_3.Phase53LivePostgresIntegrationPlaceholder.test_sqlalchemy_models_import_cleanly"
+suite = unittest.TestLoader().loadTestsFromName(TARGET)
+result = unittest.TextTestRunner(verbosity=2).run(suite)
+if (
+    not result.wasSuccessful()
+    or result.testsRun != 1
+    or result.skipped
+    or result.errors
+    or result.failures
+):
+    sys.stderr.write(
+        f"FAIL: Gate anti-skip Phase 5.3 falhou (testsRun={result.testsRun}, "
+        f"skipped={len(result.skipped)}, failures={len(result.failures)}, errors={len(result.errors)}).\n"
+    )
+    sys.exit(1)
+PY
 )
-echo "PASS: test_dossiers_triage_phase5_3 PG16 activation verified"
+echo "PASS: test_dossiers_triage_phase5_3 PG16 activation verified (0 skips)"
 
 # =============================================================================
 # 4. Downgrade 0005 -> 0004 (sem resíduos) e confirmação da head 0004

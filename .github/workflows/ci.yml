@@ -119,6 +119,216 @@ jobs:
       - name: Verify Phase B Media Persistence 0007 on PostgreSQL 16
         run: bash scripts/verify_media_persistence_pg16.sh
 
+      - name: Verify Alembic 0008_role_permission_bootstrap lifecycle, ROLE_MATRIX (30 pairs) & idempotency on PostgreSQL 16
+        run: |
+          set -euo pipefail
+          umask 077
+          RUN_TS="$(date -u +%Y%m%d%H%M%S)"
+          EPHEMERAL_DB="sinse_rbac_0008_pg16_${RUN_TS}_$$"
+          ADMIN_PSQL_URL="${EPHEMERAL_ADMIN_DATABASE_URL/postgresql+psycopg:\/\//postgresql:\/\/}"
+          TMP_DIR="$(mktemp -d)"
+          DB_CREATED=0
+
+          cleanup() {
+            local rc=$?
+            set +e
+            if [ "${DB_CREATED}" -eq 1 ]; then
+              PGCONNECT_TIMEOUT=5 psql "${ADMIN_PSQL_URL}" -v ON_ERROR_STOP=0 -v target_db="${EPHEMERAL_DB}" \
+                -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :'target_db' AND pid <> pg_backend_pid();" >/dev/null 2>&1 || true
+              PGCONNECT_TIMEOUT=5 psql "${ADMIN_PSQL_URL}" -v ON_ERROR_STOP=0 \
+                -c "DROP DATABASE IF EXISTS \"${EPHEMERAL_DB}\";" >/dev/null 2>&1 || true
+              LEFT="$(PGCONNECT_TIMEOUT=5 psql "${ADMIN_PSQL_URL}" -v ON_ERROR_STOP=0 -tAc \
+                "SELECT count(*) FROM pg_database WHERE datname = '${EPHEMERAL_DB}';" 2>/dev/null | tr -d '[:space:]')"
+              if [ "${LEFT}" != "0" ]; then
+                echo "FAIL: Teardown de ${EPHEMERAL_DB} não confirmado (remaining=${LEFT:-unknown})." >&2
+                rc=1
+              fi
+            fi
+            rm -rf "${TMP_DIR}"
+            exit "${rc}"
+          }
+          trap cleanup EXIT INT TERM HUP
+
+          PGCONNECT_TIMEOUT=5 psql "${ADMIN_PSQL_URL}" -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"${EPHEMERAL_DB}\";" >/dev/null
+          DB_CREATED=1
+          TEST_PSQL="$(python3 - "${ADMIN_PSQL_URL}" "${EPHEMERAL_DB}" <<'PY'
+          import sys
+          from urllib.parse import urlparse, urlunparse
+          p = urlparse(sys.argv[1])
+          print(urlunparse(("postgresql", p.netloc, f"/{sys.argv[2]}", "", p.query, "")))
+          PY
+          )"
+          TEST_SA="$(python3 - "${ADMIN_PSQL_URL}" "${EPHEMERAL_DB}" <<'PY'
+          import sys
+          from urllib.parse import urlparse, urlunparse
+          p = urlparse(sys.argv[1])
+          print(urlunparse(("postgresql+psycopg", p.netloc, f"/{sys.argv[2]}", "", p.query, "")))
+          PY
+          )"
+
+          snapshot_catalog() {
+            PGCONNECT_TIMEOUT=5 psql "${TEST_PSQL}" -v ON_ERROR_STOP=1 -tA <<'SQL'
+          SELECT 'T|' || tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1;
+          SELECT 'I|' || indexname FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1;
+          SELECT 'C|' || conrelid::regclass::text || '|' || conname || '|' || contype::text
+            FROM pg_constraint WHERE connamespace = 'public'::regnamespace ORDER BY 1;
+          SELECT 'TR|' || tgrelid::regclass::text || '|' || tgname
+            FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = 'public' AND NOT t.tgisinternal ORDER BY 1;
+          SQL
+          }
+
+          # 1. Head linear único == 0008_role_permission_bootstrap
+          HEADS_OUT="$(cd backend && DATABASE_URL="${TEST_SA}" alembic -c alembic.ini heads | awk 'NF {print $1}')"
+          if [ "${HEADS_OUT}" != "0008_role_permission_bootstrap" ]; then
+            echo "FAIL: Head Alembic inesperado (esperado 0008_role_permission_bootstrap, obtido '${HEADS_OUT}')." >&2
+            exit 1
+          fi
+
+          # 2. Upgrade até 0007 e snapshot do catálogo
+          (cd backend && DATABASE_URL="${TEST_SA}" alembic -c alembic.ini upgrade 0007_media_assets_persistence)
+          snapshot_catalog > "${TMP_DIR}/snap_pre_0008.txt"
+
+          # 3. Semear role custom e linha pré-existente com UUID distinto do UUIDv5 da 0008
+          PRE_UUID="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+          PGCONNECT_TIMEOUT=5 psql "${TEST_PSQL}" -v ON_ERROR_STOP=1 \
+            -v pre_uuid="${PRE_UUID}" <<'SQL' >/dev/null
+          INSERT INTO public.roles (id, label) VALUES ('custom_preexisting_role', 'Custom Pre-Existing');
+          INSERT INTO public.roles (id, label) VALUES ('analyst', 'Analista Autorizado');
+          INSERT INTO public.role_permissions (id, role_id, permission)
+            VALUES (:'pre_uuid', 'analyst', 'shell:access');
+          SQL
+
+          # 4. Upgrade 0007 -> 0008, re-execução idempotente, downgrade 0008 -> 0007 e re-upgrade -> 0008
+          (cd backend && DATABASE_URL="${TEST_SA}" alembic -c alembic.ini upgrade 0008_role_permission_bootstrap)
+          REV_UP="$(PGCONNECT_TIMEOUT=5 psql "${TEST_PSQL}" -v ON_ERROR_STOP=1 -tAc "SELECT version_num FROM alembic_version;" | tr -d '[:space:]')"
+          if [ "${REV_UP}" != "0008_role_permission_bootstrap" ]; then
+            echo "FAIL: alembic_version pós-upgrade='${REV_UP}' (esperado 0008_role_permission_bootstrap)." >&2
+            exit 1
+          fi
+
+          PYTHONPATH=backend DATABASE_URL="${TEST_SA}" PRE_UUID="${PRE_UUID}" python3 - <<'PY'
+          import importlib.util
+          import os
+          from pathlib import Path
+          import sqlalchemy as sa
+          from alembic.migration import MigrationContext
+          from alembic.operations import Operations
+          from sqlalchemy.exc import IntegrityError
+          from sqlalchemy.orm import sessionmaker
+          from app.dossiers_storage_gating import resolve_dossiers_storage_enabled
+          from app.security import ROLE_MATRIX
+
+          pre_uuid = os.environ["PRE_UUID"]
+          engine = sa.create_engine(os.environ["DATABASE_URL"], future=True)
+          SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+
+          expected_roles = {rid: label for rid, (label, _perms) in ROLE_MATRIX.items()}
+          expected_pairs = {(rid, perm) for rid, (_label, perms) in ROLE_MATRIX.items() for perm in perms}
+          assert len(expected_pairs) == 30, len(expected_pairs)
+
+          def check_full_0008_state(conn: sa.Connection) -> dict[tuple[str, str], str]:
+              roles = dict(conn.execute(sa.text("SELECT id, label FROM public.roles")).all())
+              for rid, label in expected_roles.items():
+                  assert roles.get(rid) == label, (rid, roles.get(rid), label)
+              assert "custom_preexisting_role" in roles
+              rows = conn.execute(sa.text("SELECT role_id, permission, id::text FROM public.role_permissions")).all()
+              pairs = {(r, p) for r, p, _i in rows}
+              assert pairs == expected_pairs, (sorted(pairs - expected_pairs), sorted(expected_pairs - pairs))
+              assert len(rows) == 30, len(rows)
+              assert ("auditor", "jobs:read") in pairs
+              assert ("administrator", "media:ingest") in pairs
+              assert ("analyst", "media:ingest") in pairs
+              assert ("auditor", "media:ingest") not in pairs
+              by_pair = {(r, p): i for r, p, i in rows}
+              assert by_pair[("analyst", "shell:access")] == pre_uuid, "ON CONFLICT não preservou linha pré-existente"
+              return by_pair
+
+          with engine.begin() as conn:
+              before_map = check_full_0008_state(conn)
+
+              # Constraints nativas PG16: UNIQUE(role_id, permission) e FK role_id -> roles.id
+              for bad_sql, label in (
+                  ("INSERT INTO public.role_permissions (id, role_id, permission) VALUES (gen_random_uuid(), 'analyst', 'jobs:read')", "uq_role_permission"),
+                  ("INSERT INTO public.role_permissions (id, role_id, permission) VALUES (gen_random_uuid(), 'unknown_role', 'jobs:read')", "fk_role_id"),
+              ):
+                  sp = conn.begin_nested()
+                  try:
+                      conn.execute(sa.text(bad_sql))
+                      raise AssertionError(f"PG16 deveria bloquear {label}")
+                  except IntegrityError:
+                      sp.rollback()
+
+              # Idempotência explícita: re-executar 0008.upgrade() directamente sobre o mesmo estado
+              spec = importlib.util.spec_from_file_location(
+                  "mig_0008", Path("backend/alembic/versions/0008_role_permission_bootstrap.py")
+              )
+              assert spec and spec.loader
+              mod = importlib.util.module_from_spec(spec)
+              spec.loader.exec_module(mod)
+              ctx = MigrationContext.configure(conn)
+              with Operations.context(ctx):
+                  mod.upgrade()
+
+              after_map = check_full_0008_state(conn)
+              assert after_map == before_map, "Re-execução de 0008.upgrade() não foi idempotente"
+
+          assert resolve_dossiers_storage_enabled(
+              raw_flag="true", use_env=False, session_factory=SessionLocal
+          ) is True, "dossiers_storage_gating deve aceitar 0008_role_permission_bootstrap"
+          engine.dispose()
+          print("PASS: [PG16] 0008 upgrade + 30 pares ROLE_MATRIX + constraints + idempotência + gating OK")
+          PY
+
+          # 5. Downgrade 0008 -> 0007 e validação de remoção cirúrgica (preserva roles + linha pré-existente)
+          (cd backend && DATABASE_URL="${TEST_SA}" alembic -c alembic.ini downgrade 0007_media_assets_persistence)
+          REV_DOWN="$(PGCONNECT_TIMEOUT=5 psql "${TEST_PSQL}" -v ON_ERROR_STOP=1 -tAc "SELECT version_num FROM alembic_version;" | tr -d '[:space:]')"
+          if [ "${REV_DOWN}" != "0007_media_assets_persistence" ]; then
+            echo "FAIL: alembic_version pós-downgrade='${REV_DOWN}' (esperado 0007_media_assets_persistence)." >&2
+            exit 1
+          fi
+          snapshot_catalog > "${TMP_DIR}/snap_post_down_0008.txt"
+          diff -u "${TMP_DIR}/snap_pre_0008.txt" "${TMP_DIR}/snap_post_down_0008.txt"
+
+          DATABASE_URL="${TEST_SA}" PRE_UUID="${PRE_UUID}" python3 - <<'PY'
+          import os
+          import sqlalchemy as sa
+          pre_uuid = os.environ["PRE_UUID"]
+          engine = sa.create_engine(os.environ["DATABASE_URL"], future=True)
+          with engine.connect() as conn:
+              roles = {r[0] for r in conn.execute(sa.text("SELECT id FROM public.roles")).all()}
+              assert {"administrator", "analyst", "auditor", "custom_preexisting_role"}.issubset(roles), roles
+              rows = conn.execute(sa.text("SELECT role_id, permission, id::text FROM public.role_permissions")).all()
+              assert rows == [("analyst", "shell:access", pre_uuid)], rows
+          engine.dispose()
+          print("PASS: [PG16] 0008->0007 downgrade cirúrgico (29 linhas removidas, roles e linha pré-existente preservadas)")
+          PY
+
+          # 6. Re-upgrade 0007 -> 0008 e confirmação final dos 30 pares
+          (cd backend && DATABASE_URL="${TEST_SA}" alembic -c alembic.ini upgrade 0008_role_permission_bootstrap)
+          REV_REUP="$(PGCONNECT_TIMEOUT=5 psql "${TEST_PSQL}" -v ON_ERROR_STOP=1 -tAc "SELECT version_num FROM alembic_version;" | tr -d '[:space:]')"
+          if [ "${REV_REUP}" != "0008_role_permission_bootstrap" ]; then
+            echo "FAIL: alembic_version pós-re-upgrade='${REV_REUP}' (esperado 0008_role_permission_bootstrap)." >&2
+            exit 1
+          fi
+          PYTHONPATH=backend DATABASE_URL="${TEST_SA}" PRE_UUID="${PRE_UUID}" python3 - <<'PY'
+          import os
+          import sqlalchemy as sa
+          from app.security import ROLE_MATRIX
+          pre_uuid = os.environ["PRE_UUID"]
+          expected_pairs = {(rid, perm) for rid, (_label, perms) in ROLE_MATRIX.items() for perm in perms}
+          engine = sa.create_engine(os.environ["DATABASE_URL"], future=True)
+          with engine.connect() as conn:
+              rows = conn.execute(sa.text("SELECT role_id, permission, id::text FROM public.role_permissions")).all()
+              assert len(rows) == 30, len(rows)
+              assert {(r, p) for r, p, _i in rows} == expected_pairs
+              by_pair = {(r, p): i for r, p, i in rows}
+              assert by_pair[("analyst", "shell:access")] == pre_uuid
+          engine.dispose()
+          print("PASS: [PG16] Re-upgrade 0007->0008 confirmou 30/30 pares ROLE_MATRIX")
+          PY
+
+
   verify-postgis-ephemeral:
     needs: verify-core
     runs-on: ubuntu-latest
@@ -553,8 +763,8 @@ jobs:
             echo "FAIL: current_schema() inesperado: '${CUR_SCHEMA}'." >&2
             exit 1
           fi
-          if [ "${ALEMBIC_REV}" != "0006_dossiers_triage" ] && [ "${ALEMBIC_REV}" != "0007_media_assets_persistence" ]; then
-            echo "FAIL: alembic_version inesperado: '${ALEMBIC_REV}' (esperado 0006_dossiers_triage ou 0007_media_assets_persistence)." >&2
+          if [ "${ALEMBIC_REV}" != "0006_dossiers_triage" ] && [ "${ALEMBIC_REV}" != "0007_media_assets_persistence" ] && [ "${ALEMBIC_REV}" != "0008_role_permission_bootstrap" ]; then
+            echo "FAIL: alembic_version inesperado: '${ALEMBIC_REV}' (esperado 0006_dossiers_triage, 0007_media_assets_persistence ou 0008_role_permission_bootstrap)." >&2
             exit 1
           fi
 
@@ -1586,7 +1796,7 @@ jobs:
             SELECT count(*) INTO v_chk FROM pg_constraint WHERE conname='chk_audit_events_outcome' AND conrelid='public.audit_events'::regclass;
             SELECT count(*) INTO v_trg_audit FROM pg_trigger WHERE tgname='trg_audit_events_append_only' AND tgrelid='public.audit_events'::regclass AND NOT tgisinternal AND tgenabled='O';
             SELECT count(*) INTO v_trg_meta FROM pg_trigger WHERE tgname='trg_metadata_versions_append_only' AND tgrelid='public.metadata_versions'::regclass AND NOT tgisinternal AND tgenabled='O';
-            IF v_rev NOT IN ('0006_dossiers_triage', '0007_media_assets_persistence') OR v_tbl <> 8 OR v_idx <> 10 OR v_fk <> 17 OR v_chk <> 1 OR v_trg_audit <> 1 OR v_trg_meta <> 1 THEN
+            IF v_rev NOT IN ('0006_dossiers_triage', '0007_media_assets_persistence', '0008_role_permission_bootstrap') OR v_tbl <> 8 OR v_idx <> 10 OR v_fk <> 17 OR v_chk <> 1 OR v_trg_audit <> 1 OR v_trg_meta <> 1 THEN
               RAISE EXCEPTION 'FAIL: Invariantes pós-restore divergentes.';
             END IF;
           END $$;
@@ -1725,14 +1935,14 @@ jobs:
           print(f"PASS: Precondições de DATABASE_URL validadas (db={db}, scheme={parsed.scheme}).")
           PY
 
-      - name: Pre-flight linear chain 0004..0007 and apply Alembic upgrade
+      - name: Pre-flight linear chain 0004..0008 and apply Alembic upgrade
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: |
           set +x
           set -euo pipefail
           cd backend
-          TARGET_REV="0007_media_assets_persistence"
+          TARGET_REV="0008_role_permission_bootstrap"
           HEADS_OUT="$(alembic heads | awk 'NF {print $1}')"
           if [ "${HEADS_OUT}" != "${TARGET_REV}" ]; then
             echo "FAIL: Grafo Alembic não possui head único '${TARGET_REV}' (obtido: '${HEADS_OUT}')." >&2
@@ -1741,10 +1951,10 @@ jobs:
           CURRENT_OUT="$(alembic current | awk 'NF {print $1}')"
           echo "ALEMBIC_CURRENT_BEFORE=${CURRENT_OUT:-<empty>}"
           case "${CURRENT_OUT}" in
-            ""|0001_initial_foundation|0002_metadata_crosslink_jobs|0003_metadata_ver_append_only|0004_abac_clearance|0005_audit_events_append_only|0006_dossiers_triage|0007_media_assets_persistence)
+            ""|0001_initial_foundation|0002_metadata_crosslink_jobs|0003_metadata_ver_append_only|0004_abac_clearance|0005_audit_events_append_only|0006_dossiers_triage|0007_media_assets_persistence|0008_role_permission_bootstrap)
               ;;
             *)
-              echo "FAIL: Revisão actual '${CURRENT_OUT}' fora da cadeia linear conhecida 0001..0007." >&2
+              echo "FAIL: Revisão actual '${CURRENT_OUT}' fora da cadeia linear conhecida 0001..0008." >&2
               exit 1
               ;;
           esac

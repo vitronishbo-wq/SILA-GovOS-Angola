@@ -680,6 +680,7 @@ SUPPORTED_CLEARANCE_ALEMBIC_REVISIONS: Final[frozenset[str]] = frozenset(
         "0005_audit_events_append_only",
         "0006_dossiers_triage",
         "0007_media_assets_persistence",
+        "0008_role_permission_bootstrap",
     }
 )
 ENV_CLEARANCE_PROVIDER_ENABLED: str = "CLEARANCE_PROVIDER_ENABLED"

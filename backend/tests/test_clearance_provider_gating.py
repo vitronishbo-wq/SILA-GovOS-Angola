@@ -210,6 +210,7 @@ class ClearanceProviderGatingTests(unittest.TestCase):
                 "0005_audit_events_append_only",
                 "0006_dossiers_triage",
                 "0007_media_assets_persistence",
+                "0008_role_permission_bootstrap",
             ):
                 with self.subTest(rev=rev):
                     sess = _FakePreconditionSession(alembic_revs=[rev])

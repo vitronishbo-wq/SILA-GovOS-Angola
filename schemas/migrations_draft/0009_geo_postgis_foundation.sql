@@ -5,9 +5,10 @@
 --   RASCUNHO NÃO-APLICADO — NÃO EXECUTAR EM AMBIENTES PARTILHADOS / NEON
 --   SEM AUTORIZAÇÃO EXPLÍCITA E VALIDAÇÃO PRÉVIA EM INSTÂNCIA POSTGIS REAL.
 --
--- Cadeia Alembic actual no checkout:
---   revision      = '0008_geo_postgis_foundation' (quando promovida a Alembic)
---   down_revision = '0007_media_assets_persistence'
+-- Cadeia Alembic prevista (head activo actual no checkout: '0007_media_assets_persistence'):
+--   slot reservado = '0008_role_permission_bootstrap' (patch candidato pr1-alembic-0008-sync.patch; ficheiro .py ainda ausente)
+--   revision       = '0009_geo_postgis_foundation' (quando promovida a Alembic)
+--   down_revision  = '0008_role_permission_bootstrap'
 --
 -- Pré-requisito de extensão:
 --   Requer PostgreSQL com extensão PostGIS instalada pelo administrador DB.

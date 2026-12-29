@@ -342,10 +342,10 @@ format = %(levelname)-5.5s [%(name)s] %(message)s
 datefmt = %H:%M:%S
 EOF
 
-# Validar head único linear (0006_dossiers_triage ou descendente aprovado 0007_media_assets_persistence)
+# Validar head único linear (0006_dossiers_triage ou descendente aprovado 0007/0008)
 HEADS_OUT="$(DATABASE_URL="${DRYRUN_SA}" alembic -c "${PROMOTED_INI}" heads | awk 'NF {print $1}')"
-if [[ "${HEADS_OUT}" != "0006_dossiers_triage" && "${HEADS_OUT}" != "0007_media_assets_persistence" ]]; then
-  echo "FAIL: Grafo Alembic activo não possui head único esperado ('0006_dossiers_triage' ou '0007_media_assets_persistence') (obtido: '${HEADS_OUT}')" >&2
+if [[ "${HEADS_OUT}" != "0006_dossiers_triage" && "${HEADS_OUT}" != "0007_media_assets_persistence" && "${HEADS_OUT}" != "0008_role_permission_bootstrap" ]]; then
+  echo "FAIL: Grafo Alembic activo não possui head único esperado ('0006_dossiers_triage', '0007_media_assets_persistence' ou '0008_role_permission_bootstrap') (obtido: '${HEADS_OUT}')" >&2
   exit 1
 fi
 echo "PASS: Grafo Alembic activo linear com head único = ${HEADS_OUT}"

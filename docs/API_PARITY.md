@@ -1,9 +1,9 @@
 # SINSE 2.0 — Paridade de API (FastAPI vs Express Preview)
 
 > **Contrato único:** `schemas/contracts/core.v1.json` (`1.0.0`).  
-> **Legenda:** `FULL_DB` = persistência PostgreSQL/SQLAlchemy (Alembic); `PREVIEW_MEMORY` = memória local de demonstração/testes (`SINSE_ALLOW_MEMORY_REPO=true`); `503_GATED` = bloqueado fail-closed até `DOSSIERS_STORAGE_ENABLED=true` e migração `0005`.
+> **Legenda:** `FULL_DB` = persistência PostgreSQL/SQLAlchemy (Alembic); `PREVIEW_MEMORY` = memória local de demonstração/testes (`SINSE_ALLOW_MEMORY_REPO=true`); `503_GATED` = bloqueado fail-closed até `DOSSIERS_STORAGE_ENABLED=true` e migração `0006`.
 
-## 1. Rotas Partilhadas (27)
+## 1. Rotas Partilhadas (31)
 
 | Método | Rota | FastAPI (`backend/app/main.py`) | Express Preview (`server.ts`) |
 |---|---|---|---|
@@ -34,8 +34,12 @@
 | `GET` | `/api/jobs` | `FULL_DB` | `PREVIEW_MEMORY` |
 | `GET` | `/api/jobs/:param` | `FULL_DB` | `PREVIEW_MEMORY` |
 | `POST` | `/api/jobs/:param/cancel` | `FULL_DB` | `PREVIEW_MEMORY` |
+| `POST` | `/api/media/ingest` | `FULL_DB` (`media:ingest`, fail-closed/ephemeral) | `PREVIEW_MEMORY` (`media:ingest`, efémero) |
+| `GET` | `/api/media` | `FULL_DB` (`documents:read`) | `PREVIEW_MEMORY` (`documents:read`) |
+| `GET` | `/api/media/:param` | `FULL_DB` (`documents:read`) | `PREVIEW_MEMORY` (`documents:read`) |
+| `POST` | `/api/media/:param/promote` | `FULL_DB` (`metadata:write`, Stage 1 gated) | `PREVIEW_MEMORY` (`metadata:write`, Stage 1 gated) |
 
-## 2. Rotas Exclusivas FastAPI (11)
+## 2. Rotas Exclusivas FastAPI (18)
 
 | Método | Rota | Estado | Nota |
 |---|---|---|---|
@@ -43,13 +47,20 @@
 | `POST` | `/api/connectors/:param/query` | `FULL_DB` | `search:execute` + auditoria fail-closed |
 | `GET` | `/api/connectors/osint/status` | `FULL_DB` | `search:execute` + PEP |
 | `POST` | `/api/connectors/osint/:param/query` | `FULL_DB` | `search:execute` + auditoria fail-closed |
-| `GET` | `/api/triage` | `503_GATED` | Requer `DOSSIERS_STORAGE_ENABLED=true` + `0005` |
-| `POST` | `/api/triage/:param/promote` | `503_GATED` | Requer `DOSSIERS_STORAGE_ENABLED=true` + `0005` |
-| `POST` | `/api/triage/:param/discard` | `503_GATED` | Requer `DOSSIERS_STORAGE_ENABLED=true` + `0005` |
-| `GET` | `/api/dossiers` | `503_GATED` | Requer `DOSSIERS_STORAGE_ENABLED=true` + `0005` |
-| `POST` | `/api/dossiers` | `503_GATED` | Requer `DOSSIERS_STORAGE_ENABLED=true` + `0005` |
-| `GET` | `/api/dossiers/:param` | `503_GATED` | Requer `DOSSIERS_STORAGE_ENABLED=true` + `0005` |
-| `PATCH` | `/api/dossiers/:param` | `503_GATED` | Requer `DOSSIERS_STORAGE_ENABLED=true` + `0005` |
+| `GET` | `/api/triage` | `503_GATED` | Requer `DOSSIERS_STORAGE_ENABLED=true` + `0006` |
+| `POST` | `/api/triage` | `503_GATED` | Requer `DOSSIERS_STORAGE_ENABLED=true` + `0006` (`ALLOW_SYNTHETIC_HTTP_WRITES=false` por omissão) |
+| `POST` | `/api/triage/:param/promote` | `503_GATED` | Requer `DOSSIERS_STORAGE_ENABLED=true` + `0006` |
+| `POST` | `/api/triage/:param/discard` | `503_GATED` | Requer `DOSSIERS_STORAGE_ENABLED=true` + `0006` |
+| `GET` | `/api/dossiers` | `503_GATED` | Requer `DOSSIERS_STORAGE_ENABLED=true` + `0006` |
+| `POST` | `/api/dossiers` | `503_GATED` | Requer `DOSSIERS_STORAGE_ENABLED=true` + `0006` |
+| `GET` | `/api/dossiers/:param` | `503_GATED` | Requer `DOSSIERS_STORAGE_ENABLED=true` + `0006` |
+| `PATCH` | `/api/dossiers/:param` | `503_GATED` | Requer `DOSSIERS_STORAGE_ENABLED=true` + `0006` |
+| `POST` | `/api/dossiers/:param/artifacts` | `503_GATED` | Requer `DOSSIERS_STORAGE_ENABLED=true` + `0006` |
+| `POST` | `/api/dossiers/:param/nodes` | `503_GATED` | Requer `DOSSIERS_STORAGE_ENABLED=true` + `0006` |
+| `POST` | `/api/dossiers/:param/nodes/:param/artifacts` | `503_GATED` | Requer `DOSSIERS_STORAGE_ENABLED=true` + `0006` |
+| `POST` | `/api/dossiers/:param/edges` | `503_GATED` | Requer `DOSSIERS_STORAGE_ENABLED=true` + `0006` |
+| `POST` | `/api/dossiers/:param/timeline` | `503_GATED` | Requer `DOSSIERS_STORAGE_ENABLED=true` + `0006` |
+| `POST` | `/api/dossiers/:param/compartments` | `503_GATED` | Requer `DOSSIERS_STORAGE_ENABLED=true` + `0006` |
 
 ## 3. Rotas Exclusivas Express Preview (7)
 

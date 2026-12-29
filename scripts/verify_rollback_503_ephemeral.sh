@@ -238,12 +238,13 @@ if [[ "${CUR_DB}" != "${EPHEMERAL_DB}" ]]; then
   exit 1
 fi
 
-# 2. Aplicar migrações oficiais 0001..0003 apenas na DB efémera
+# 2. Aplicar migrações oficiais até head apenas na DB efémera
 (
   cd "${REPO_ROOT}/backend"
   DATABASE_URL="${EPHEMERAL_ADMIN_SA}" alembic -c alembic.ini upgrade head
 )
-echo "PASS: Migrações 0001..0003 aplicadas em ${EPHEMERAL_DB}"
+APPLIED_REV="$(PGCONNECT_TIMEOUT=5 psql "${EPHEMERAL_ADMIN_PSQL}" -v ON_ERROR_STOP=1 -tAc "SELECT version_num FROM alembic_version;" | tr -d '[:space:]')"
+echo "PASS: Migrações Alembic aplicadas em ${EPHEMERAL_DB} (revisão=${APPLIED_REV})"
 
 # 2b. Semear roles e permissões oficiais a partir de ROLE_MATRIX (0001 cria tabelas vazias)
 PYTHONPATH="${REPO_ROOT}" DATABASE_URL="${EPHEMERAL_ADMIN_SA}" python3 - <<'PY'

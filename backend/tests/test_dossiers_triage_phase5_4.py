@@ -176,7 +176,13 @@ class Phase54GatingAndStartupTests(unittest.TestCase):
     def test_0007_media_descendant_allowed_only_with_all_dossiers_preconditions(self) -> None:
         self.assertEqual(
             SUPPORTED_DOSSIERS_ALEMBIC_REVISIONS,
-            frozenset({"0006_dossiers_triage", "0007_media_assets_persistence"}),
+            frozenset(
+                {
+                    "0006_dossiers_triage",
+                    "0007_media_assets_persistence",
+                    "0008_role_permission_bootstrap",
+                }
+            ),
         )
 
         # 0007 with all 8 dossiers tables + audit_events INSERT -> allowed
@@ -207,6 +213,35 @@ class Phase54GatingAndStartupTests(unittest.TestCase):
         with self.assertRaises(DossiersStorageActivationError):
             verify_dossiers_storage_preconditions(session_factory=lambda: s_0007_no_priv)
         self.assertTrue(s_0007_no_priv.closed)
+
+        # 0008 with all 8 dossiers tables + audit_events INSERT -> allowed
+        s_0008_ok = _FakePreconditionSession(revisions=["0008_role_permission_bootstrap"])
+        self.assertTrue(
+            resolve_dossiers_storage_enabled(
+                raw_flag="true",
+                use_env=False,
+                session_factory=lambda: s_0008_ok,
+            )
+        )
+        self.assertTrue(s_0008_ok.closed)
+
+        # 0008 missing a dossiers table -> still blocked
+        s_0008_missing_tbl = _FakePreconditionSession(
+            revisions=["0008_role_permission_bootstrap"],
+            existing_tables=set(REQUIRED_DOSSIERS_TABLES) - {"dossiers"},
+        )
+        with self.assertRaises(DossiersStorageActivationError):
+            verify_dossiers_storage_preconditions(session_factory=lambda: s_0008_missing_tbl)
+        self.assertTrue(s_0008_missing_tbl.closed)
+
+        # 0008 missing audit_events INSERT -> still blocked
+        s_0008_no_priv = _FakePreconditionSession(
+            revisions=["0008_role_permission_bootstrap"],
+            audit_can_insert=False,
+        )
+        with self.assertRaises(DossiersStorageActivationError):
+            verify_dossiers_storage_preconditions(session_factory=lambda: s_0008_no_priv)
+        self.assertTrue(s_0008_no_priv.closed)
 
         # Empty, older, unknown, or multiple Alembic heads -> strictly blocked
         for bad_revs in (

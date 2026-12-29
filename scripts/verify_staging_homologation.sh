@@ -332,7 +332,8 @@ SQL
     cd "${REPO_ROOT}/backend"
     DATABASE_URL="${EPHEMERAL_ADMIN_SA}" alembic -c alembic.ini upgrade head
   )
-  echo "PASS: [isolado] Migrações 0001..0003 aplicadas em ${EPHEMERAL_DB}"
+  APPLIED_REV="$(psql_scalar "SELECT version_num FROM alembic_version;")"
+  echo "PASS: [isolado] Migrações Alembic aplicadas em ${EPHEMERAL_DB} (revisão=${APPLIED_REV})"
 
   # Semear roles/permissões estritamente a partir de ROLE_MATRIX + 2 contas sintéticas
   SEED_IDS="$(PYTHONPATH="${REPO_ROOT}" DATABASE_URL="${EPHEMERAL_ADMIN_SA}" python3 - <<'PY'

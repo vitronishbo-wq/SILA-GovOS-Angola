@@ -546,10 +546,11 @@ class TestG3ArchitectureAndSqlDraft(unittest.TestCase):
                     root = node.module.split(".")[0]
                     self.assertNotIn(root, _FORBIDDEN_IMPORTS, msg=f"{path}: forbidden import {node.module}")
 
-    def test_sql_draft_0008_structure_and_safety_constraints(self) -> None:
-        sql_path = REPO_ROOT / "schemas" / "migrations_draft" / "0008_geo_postgis_foundation.sql"
+    def test_sql_draft_0009_structure_and_safety_constraints(self) -> None:
+        sql_path = REPO_ROOT / "schemas" / "migrations_draft" / "0009_geo_postgis_foundation.sql"
         text = sql_path.read_text(encoding="utf-8")
-        self.assertIn("0007_media_assets_persistence", text)
+        self.assertIn("0009_geo_postgis_foundation", text)
+        self.assertIn("0008_role_permission_bootstrap", text)
         self.assertIn("RASCUNHO NÃO-APLICADO", text)
         self.assertIn("CREATE EXTENSION IF NOT EXISTS postgis;", text)
         self.assertIn("CREATE SCHEMA IF NOT EXISTS geo_ref;", text)
@@ -605,7 +606,7 @@ class TestG3ArchitectureAndSqlDraft(unittest.TestCase):
     def test_real_postgis_st_covers_integration(self) -> None:  # pragma: no cover
         """End-to-end real PostGIS validation inside an isolated rollback-only transaction.
 
-        Never applies `schemas/migrations_draft/0008_geo_postgis_foundation.sql` and
+        Never applies `schemas/migrations_draft/0009_geo_postgis_foundation.sql` and
         refuses to run against Neon/shared hosts or pre-populated `geo_ref`/`geo_ops` tables.
         """
         from urllib.parse import urlparse
