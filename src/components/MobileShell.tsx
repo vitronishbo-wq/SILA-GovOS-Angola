@@ -276,9 +276,9 @@ export function MobileShell({
               alt=""
               draggable={false}
               aria-hidden="true"
-              className="w-[170%] max-w-none h-auto object-contain opacity-45 translate-y-[88px] [mask-image:radial-gradient(ellipse_78%_76%_at_50%_50%,#000_50%,transparent_100%)] [-webkit-mask-image:radial-gradient(ellipse_78%_76%_at_50%_50%,#000_50%,transparent_100%)]"
+              className="w-[170%] max-w-none h-auto object-contain opacity-58 translate-y-[88px] [mask-image:radial-gradient(ellipse_82%_78%_at_50%_50%,#000_52%,transparent_100%)] [-webkit-mask-image:radial-gradient(ellipse_82%_78%_at_50%_50%,#000_52%,transparent_100%)]"
             />
-            <div className="absolute inset-0 bg-gradient-to-b from-[#0c0d0f]/80 via-[#0c0d0f]/15 to-[#0c0d0f]/50" />
+            <div className="absolute inset-0 bg-gradient-to-b from-[#0c0d0f]/80 via-[#0c0d0f]/12 to-[#0c0d0f]/28" />
           </div>
 
           <div className="relative z-10 flex-1 min-h-0 overflow-y-auto overscroll-contain sinse-scroll flex flex-col px-5 pt-7 pb-6">
@@ -307,78 +307,78 @@ export function MobileShell({
             )}
           </section>
 
-          {/* Smoked-glass navigation ledger — single translucent plane, zero cards */}
-          <section className="mt-auto -mx-5">
+          {/* Suspended crystal glass blades — decoupled transparent nav with live emblem gaps */}
+          <section className="mt-auto">
             <nav
               aria-label="Navegação operacional"
-              className="relative bg-[#0c0d0f]/68 backdrop-blur-md backdrop-saturate-150 border-y border-white/[0.12] divide-y divide-white/[0.08] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.06)]"
+              className="relative bg-transparent flex flex-col gap-2.5"
             >
               <button
                 type="button"
                 onClick={() => handleOpenModule('search')}
-                className="w-full min-h-[60px] px-5 py-3 flex items-center justify-between gap-3 text-left text-zinc-100 hover:bg-white/[0.03] active:bg-white/[0.07] transition-colors cursor-pointer"
+                className="sinse-glass-blade sinse-glass-blade-1 w-full min-h-[60px] px-5 py-3 rounded-lg flex items-center justify-between gap-3 text-left text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#c9a24b]/80 cursor-pointer"
               >
                 <span className="flex items-center gap-3.5 min-w-0">
-                  <Search className="w-[18px] h-[18px] text-zinc-300 shrink-0" strokeWidth={1.6} aria-hidden="true" />
-                  <span className="min-w-0">
+                  <Search className="w-[18px] h-[18px] text-zinc-200 shrink-0" strokeWidth={1.6} aria-hidden="true" />
+                  <span className="min-w-0 sinse-glass-label-shadow">
                     <span className="block text-[15px] font-medium text-zinc-50 leading-tight truncate">
                       Pesquisa
                     </span>
-                    <span className="block text-xs text-zinc-400 leading-tight truncate">
+                    <span className="block text-xs text-zinc-300/90 leading-tight truncate">
                       Consulta autorizada
                     </span>
                   </span>
                 </span>
                 {canSearch ? (
-                  <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" aria-hidden="true" />
+                  <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" aria-hidden="true" />
                 ) : (
-                  <Lock className="w-4 h-4 text-zinc-500 shrink-0" aria-hidden="true" />
+                  <Lock className="w-4 h-4 text-zinc-400 shrink-0" aria-hidden="true" />
                 )}
               </button>
 
               <button
                 type="button"
                 onClick={() => handleOpenModule('workspace')}
-                className="w-full min-h-[60px] px-5 py-3 flex items-center justify-between gap-3 text-left text-zinc-100 hover:bg-white/[0.03] active:bg-white/[0.07] transition-colors cursor-pointer"
+                className="sinse-glass-blade sinse-glass-blade-2 w-full min-h-[60px] px-5 py-3 rounded-lg flex items-center justify-between gap-3 text-left text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#c9a24b]/80 cursor-pointer"
               >
                 <span className="flex items-center gap-3.5 min-w-0">
-                  <Folder className="w-[18px] h-[18px] text-zinc-300 shrink-0" strokeWidth={1.6} aria-hidden="true" />
-                  <span className="min-w-0">
+                  <Folder className="w-[18px] h-[18px] text-zinc-200 shrink-0" strokeWidth={1.6} aria-hidden="true" />
+                  <span className="min-w-0 sinse-glass-label-shadow">
                     <span className="block text-[15px] font-medium text-zinc-50 leading-tight truncate">
                       Dossiers
                     </span>
-                    <span className="block text-xs text-zinc-400 leading-tight truncate">
+                    <span className="block text-xs text-zinc-300/90 leading-tight truncate">
                       Grafo e linha temporal
                     </span>
                   </span>
                 </span>
                 {canSearch ? (
-                  <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" aria-hidden="true" />
+                  <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" aria-hidden="true" />
                 ) : (
-                  <Lock className="w-4 h-4 text-zinc-500 shrink-0" aria-hidden="true" />
+                  <Lock className="w-4 h-4 text-zinc-400 shrink-0" aria-hidden="true" />
                 )}
               </button>
 
               <button
                 type="button"
                 onClick={() => handleOpenModule('connectors')}
-                className="w-full min-h-[60px] px-5 py-3 flex items-center justify-between gap-3 text-left text-zinc-100 hover:bg-white/[0.03] active:bg-white/[0.07] transition-colors cursor-pointer"
+                className="sinse-glass-blade sinse-glass-blade-3 w-full min-h-[60px] px-5 py-3 rounded-lg flex items-center justify-between gap-3 text-left text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#c9a24b]/80 cursor-pointer"
               >
                 <span className="flex items-center gap-3.5 min-w-0">
-                  <ClipboardList className="w-[18px] h-[18px] text-zinc-300 shrink-0" strokeWidth={1.6} aria-hidden="true" />
-                  <span className="min-w-0">
+                  <ClipboardList className="w-[18px] h-[18px] text-zinc-200 shrink-0" strokeWidth={1.6} aria-hidden="true" />
+                  <span className="min-w-0 sinse-glass-label-shadow">
                     <span className="block text-[15px] font-medium text-zinc-50 leading-tight truncate">
                       Triagem
                     </span>
-                    <span className="block text-xs text-zinc-400 leading-tight truncate">
+                    <span className="block text-xs text-zinc-300/90 leading-tight truncate">
                       Conectores e itens pendentes
                     </span>
                   </span>
                 </span>
                 {canSearch ? (
-                  <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" aria-hidden="true" />
+                  <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" aria-hidden="true" />
                 ) : (
-                  <Lock className="w-4 h-4 text-zinc-500 shrink-0" aria-hidden="true" />
+                  <Lock className="w-4 h-4 text-zinc-400 shrink-0" aria-hidden="true" />
                 )}
               </button>
             </nav>

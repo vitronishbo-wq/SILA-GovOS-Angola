@@ -43,3 +43,108 @@
 .sinse-scroll::-webkit-scrollbar-thumb:hover {
   background: #3d434f;
 }
+
+/* Perfil A — Cristal Puro: lâminas ópticas suspensas sobre o emblema SINSE */
+.sinse-glass-blade {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: linear-gradient(
+    98deg,
+    rgba(12, 13, 15, 0.42) 0%,
+    rgba(12, 13, 15, 0.14) 56%,
+    rgba(255, 255, 255, 0.04) 100%
+  );
+  -webkit-backdrop-filter: blur(5px) saturate(145%) contrast(108%) brightness(106%);
+  backdrop-filter: blur(5px) saturate(145%) contrast(108%) brightness(106%);
+  border-top: 1px solid rgba(255, 255, 255, 0.22);
+  border-left: 1px solid rgba(255, 255, 255, 0.09);
+  border-right: 1px solid rgba(255, 255, 255, 0.09);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.42);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.28),
+    var(--sinse-blade-shadow, 0 10px 24px -10px rgba(0, 0, 0, 0.72));
+  transition:
+    background-color 180ms ease,
+    border-color 180ms ease,
+    box-shadow 180ms ease;
+}
+
+.sinse-glass-blade > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* Micro-grão mineral SVG anti-banding para ecrãs OLED escuros */
+.sinse-glass-blade::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  opacity: 0.025;
+  mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+.sinse-glass-blade:hover {
+  border-top-color: rgba(255, 255, 255, 0.3);
+  background-color: rgba(255, 255, 255, 0.03);
+}
+
+.sinse-glass-blade:active {
+  background-color: rgba(255, 255, 255, 0.06);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.32),
+    0 5px 14px -8px rgba(0, 0, 0, 0.8);
+}
+
+/* Escalonamento sutil de profundidade entre as 3 lâminas */
+.sinse-glass-blade-1 {
+  --sinse-blade-shadow: 0 14px 28px -10px rgba(0, 0, 0, 0.74);
+}
+
+.sinse-glass-blade-2 {
+  --sinse-blade-shadow: 0 11px 24px -10px rgba(0, 0, 0, 0.72);
+}
+
+.sinse-glass-blade-3 {
+  --sinse-blade-shadow: 0 8px 20px -9px rgba(0, 0, 0, 0.68);
+}
+
+/* Micro-sombra discreta para preservar contraste WCAG AA sobre zonas metálicas */
+.sinse-glass-label-shadow {
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+}
+
+/* Fallback seguro para motores sem backdrop-filter */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .sinse-glass-blade {
+    background: rgba(12, 13, 15, 0.78);
+  }
+}
+
+/* Preferência de acessibilidade: transparência reduzida */
+@media (prefers-reduced-transparency: reduce) {
+  .sinse-glass-blade {
+    background: rgba(17, 18, 21, 0.96);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    border-color: #2b303a;
+  }
+
+  .sinse-glass-blade::after {
+    display: none;
+  }
+}
+
+/* Preferência de acessibilidade: movimento reduzido */
+@media (prefers-reduced-motion: reduce) {
+  .sinse-glass-blade {
+    transition: none;
+  }
+}
+
