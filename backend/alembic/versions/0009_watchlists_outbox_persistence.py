@@ -1,6 +1,6 @@
 """Durable watchlists, append-only versions, alerts, transactional outbox, and dead-letter
 
-Revision ID: 0009_watchlists_outbox_persistence
+Revision ID: 0009_watchlists_outbox
 Revises: 0008_role_permission_bootstrap
 Create Date: 2026-12-29
 
@@ -8,7 +8,7 @@ Active Alembic linear chain in backend/alembic/versions/:
   0001_initial_foundation -> 0002_metadata_crosslink_jobs -> 0003_metadata_ver_append_only ->
   0004_abac_clearance -> 0005_audit_events_append_only -> 0006_dossiers_triage ->
   0007_media_assets_persistence -> 0008_role_permission_bootstrap ->
-  0009_watchlists_outbox_persistence.
+  0009_watchlists_outbox.
 
 NOTE:
   - schemas/migrations_draft/0009_geo_postgis_foundation.sql remains an unpromoted draft
@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from alembic import op
 
-revision = "0009_watchlists_outbox_persistence"
+revision = "0009_watchlists_outbox"
 down_revision = "0008_role_permission_bootstrap"
 branch_labels = None
 depends_on = None

@@ -619,8 +619,8 @@ datefmt = %H:%M:%S
 EOF
 
 HEADS_OUT="$(env "${ALEMBIC_ENV_ARGS[@]}" alembic -c "${PROMOTED_INI}" heads | awk 'NF {print $1}')"
-if [[ "${HEADS_OUT}" != "0006_dossiers_triage" && "${HEADS_OUT}" != "0007_media_assets_persistence" && "${HEADS_OUT}" != "0008_role_permission_bootstrap" && "${HEADS_OUT}" != "0009_watchlists_outbox_persistence" ]]; then
-  echo "FAIL: Grafo Alembic activo não possui head único esperado ('0006_dossiers_triage', '0007_media_assets_persistence', '0008_role_permission_bootstrap' ou '0009_watchlists_outbox_persistence') (obtido: '${HEADS_OUT}')" >&2
+if [[ "${HEADS_OUT}" != "0006_dossiers_triage" && "${HEADS_OUT}" != "0007_media_assets_persistence" && "${HEADS_OUT}" != "0008_role_permission_bootstrap" && "${HEADS_OUT}" != "0009_watchlists_outbox" ]]; then
+  echo "FAIL: Grafo Alembic activo não possui head único esperado ('0006_dossiers_triage', '0007_media_assets_persistence', '0008_role_permission_bootstrap' ou '0009_watchlists_outbox') (obtido: '${HEADS_OUT}')" >&2
   exit 1
 fi
 echo "PASS: Grafo Alembic activo linear com head único = ${HEADS_OUT}"

@@ -218,7 +218,7 @@ class WatchlistWorkerRunner:
                 self.schema_missing = True
                 if not self._schema_missing_logged:
                     logger.warning(
-                        "Watchlist schema missing (expected migration 0009_watchlists_outbox_persistence); "
+                        "Watchlist schema missing (expected migration 0009_watchlists_outbox); "
                         "backing off polling to %.0fs until schema is applied.",
                         self._schema_missing_backoff,
                     )

@@ -38,13 +38,24 @@ class AlembicChainAndCandidateTest(unittest.TestCase):
         for py_file in files:
             rev, down = _extract_revision_meta(py_file)
             self.assertIsNotNone(rev, f"Missing revision in {py_file.name}")
+            self.assertLessEqual(
+                len(rev),
+                32,
+                f"Alembic revision ID exceeds default VARCHAR(32) ({len(rev)} chars): {rev}",
+            )
+            if down is not None:
+                self.assertLessEqual(
+                    len(down),
+                    32,
+                    f"Alembic down_revision exceeds default VARCHAR(32) ({len(down)} chars): {down}",
+                )
             self.assertNotIn(rev, revisions, f"Duplicate Alembic revision ID: {rev}")
             revisions[rev] = down  # type: ignore[index]
 
         parents = {down for down in revisions.values() if down is not None}
         heads = sorted(set(revisions.keys()) - parents)
-        self.assertEqual(heads, ["0009_watchlists_outbox_persistence"])
-        self.assertEqual(revisions["0009_watchlists_outbox_persistence"], "0008_role_permission_bootstrap")
+        self.assertEqual(heads, ["0009_watchlists_outbox"])
+        self.assertEqual(revisions["0009_watchlists_outbox"], "0008_role_permission_bootstrap")
         self.assertEqual(revisions["0008_role_permission_bootstrap"], "0007_media_assets_persistence")
         self.assertEqual(revisions["0007_media_assets_persistence"], "0006_dossiers_triage")
         self.assertEqual(revisions["0006_dossiers_triage"], "0005_audit_events_append_only")
@@ -136,7 +147,7 @@ class AlembicChainAndCandidateTest(unittest.TestCase):
 
         parents = {down for down in revisions.values() if down is not None}
         heads = sorted(set(revisions.keys()) - parents)
-        self.assertEqual(heads, ["0009_watchlists_outbox_persistence"])
+        self.assertEqual(heads, ["0009_watchlists_outbox"])
 
         # Walk from single head back to root and verify zero cycles and exact linear order
         walked: list[str] = []
@@ -160,7 +171,7 @@ class AlembicChainAndCandidateTest(unittest.TestCase):
                 "0006_dossiers_triage",
                 "0007_media_assets_persistence",
                 "0008_role_permission_bootstrap",
-                "0009_watchlists_outbox_persistence",
+                "0009_watchlists_outbox",
             ],
         )
 

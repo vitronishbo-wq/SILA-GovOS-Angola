@@ -146,10 +146,10 @@ SELECT 'TR|' || tgrelid::regclass::text || '|' || tgname
 SQL
 }
 
-# 1. Confirm single linear Alembic head == 0009_watchlists_outbox_persistence
+# 1. Confirm single linear Alembic head == 0009_watchlists_outbox
 HEADS_OUT="$(cd backend && DATABASE_URL="${TEST_SA}" alembic -c alembic.ini heads | awk 'NF {print $1}')"
-if [[ "${HEADS_OUT}" != "0009_watchlists_outbox_persistence" ]]; then
-  echo "FAIL: Head Alembic inesperado (esperado 0009_watchlists_outbox_persistence, obtido '${HEADS_OUT}')." >&2
+if [[ "${HEADS_OUT}" != "0009_watchlists_outbox" ]]; then
+  echo "FAIL: Head Alembic inesperado (esperado 0009_watchlists_outbox, obtido '${HEADS_OUT}')." >&2
   exit 1
 fi
 
@@ -158,10 +158,10 @@ fi
 snapshot_catalog > "${TMP_DIR}/snap_pre_0009.txt"
 
 # 3. Upgrade 0008 -> 0009 (head)
-(cd backend && DATABASE_URL="${TEST_SA}" alembic -c alembic.ini upgrade 0009_watchlists_outbox_persistence)
+(cd backend && DATABASE_URL="${TEST_SA}" alembic -c alembic.ini upgrade 0009_watchlists_outbox)
 REV_UP="$(PGCONNECT_TIMEOUT=5 psql "${TEST_PSQL}" -v ON_ERROR_STOP=1 -tAc "SELECT version_num FROM alembic_version;" | tr -d '[:space:]')"
-if [[ "${REV_UP}" != "0009_watchlists_outbox_persistence" ]]; then
-  echo "FAIL: alembic_version pós-upgrade='${REV_UP}' (esperado 0009_watchlists_outbox_persistence)." >&2
+if [[ "${REV_UP}" != "0009_watchlists_outbox" ]]; then
+  echo "FAIL: alembic_version pós-upgrade='${REV_UP}' (esperado 0009_watchlists_outbox)." >&2
   exit 1
 fi
 

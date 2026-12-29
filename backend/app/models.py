@@ -143,7 +143,7 @@ class TaskJob(Base):
 
 
 # ---------------------------------------------------------------------------
-# Incremental schema 0009_watchlists_outbox_persistence (active in versions/)
+# Incremental schema 0009_watchlists_outbox (active in versions/)
 # Strictly aligned with backend/alembic/versions/0009_watchlists_outbox_persistence.py
 # All foreign keys use ON DELETE RESTRICT. Zero TEXT[] / ARRAY / CASCADE.
 # ---------------------------------------------------------------------------

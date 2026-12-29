@@ -376,7 +376,7 @@ class WatchlistsMigrationAndWorkerTests(unittest.TestCase):
         repo_src = SQL_REPO_PY.read_text(encoding="utf-8")
 
         for token in (
-            'revision = "0009_watchlists_outbox_persistence"',
+            'revision = "0009_watchlists_outbox"',
             'down_revision = "0008_role_permission_bootstrap"',
             "CREATE TABLE IF NOT EXISTS watchlists",
             "CREATE TABLE IF NOT EXISTS watchlist_versions",

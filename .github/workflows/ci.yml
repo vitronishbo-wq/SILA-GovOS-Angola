@@ -181,10 +181,10 @@ jobs:
           SQL
           }
 
-          # 1. Head linear único == 0009_watchlists_outbox_persistence
+          # 1. Head linear único == 0009_watchlists_outbox
           HEADS_OUT="$(cd backend && DATABASE_URL="${TEST_SA}" alembic -c alembic.ini heads | awk 'NF {print $1}')"
-          if [ "${HEADS_OUT}" != "0009_watchlists_outbox_persistence" ]; then
-            echo "FAIL: Head Alembic inesperado (esperado 0009_watchlists_outbox_persistence, obtido '${HEADS_OUT}')." >&2
+          if [ "${HEADS_OUT}" != "0009_watchlists_outbox" ]; then
+            echo "FAIL: Head Alembic inesperado (esperado 0009_watchlists_outbox, obtido '${HEADS_OUT}')." >&2
             exit 1
           fi
 
@@ -769,8 +769,8 @@ jobs:
             echo "FAIL: current_schema() inesperado: '${CUR_SCHEMA}'." >&2
             exit 1
           fi
-          if [ "${ALEMBIC_REV}" != "0006_dossiers_triage" ] && [ "${ALEMBIC_REV}" != "0007_media_assets_persistence" ] && [ "${ALEMBIC_REV}" != "0008_role_permission_bootstrap" ] && [ "${ALEMBIC_REV}" != "0009_watchlists_outbox_persistence" ]; then
-            echo "FAIL: alembic_version inesperado: '${ALEMBIC_REV}' (esperado 0006_dossiers_triage, 0007_media_assets_persistence, 0008_role_permission_bootstrap ou 0009_watchlists_outbox_persistence)." >&2
+          if [ "${ALEMBIC_REV}" != "0006_dossiers_triage" ] && [ "${ALEMBIC_REV}" != "0007_media_assets_persistence" ] && [ "${ALEMBIC_REV}" != "0008_role_permission_bootstrap" ] && [ "${ALEMBIC_REV}" != "0009_watchlists_outbox" ]; then
+            echo "FAIL: alembic_version inesperado: '${ALEMBIC_REV}' (esperado 0006_dossiers_triage, 0007_media_assets_persistence, 0008_role_permission_bootstrap ou 0009_watchlists_outbox)." >&2
             exit 1
           fi
 
@@ -1802,7 +1802,7 @@ jobs:
             SELECT count(*) INTO v_chk FROM pg_constraint WHERE conname='chk_audit_events_outcome' AND conrelid='public.audit_events'::regclass;
             SELECT count(*) INTO v_trg_audit FROM pg_trigger WHERE tgname='trg_audit_events_append_only' AND tgrelid='public.audit_events'::regclass AND NOT tgisinternal AND tgenabled='O';
             SELECT count(*) INTO v_trg_meta FROM pg_trigger WHERE tgname='trg_metadata_versions_append_only' AND tgrelid='public.metadata_versions'::regclass AND NOT tgisinternal AND tgenabled='O';
-            IF v_rev NOT IN ('0006_dossiers_triage', '0007_media_assets_persistence', '0008_role_permission_bootstrap', '0009_watchlists_outbox_persistence') OR v_tbl <> 8 OR v_idx <> 10 OR v_fk <> 17 OR v_chk <> 1 OR v_trg_audit <> 1 OR v_trg_meta <> 1 THEN
+            IF v_rev NOT IN ('0006_dossiers_triage', '0007_media_assets_persistence', '0008_role_permission_bootstrap', '0009_watchlists_outbox') OR v_tbl <> 8 OR v_idx <> 10 OR v_fk <> 17 OR v_chk <> 1 OR v_trg_audit <> 1 OR v_trg_meta <> 1 THEN
               RAISE EXCEPTION 'FAIL: Invariantes pós-restore divergentes.';
             END IF;
           END $$;

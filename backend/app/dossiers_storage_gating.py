@@ -9,7 +9,7 @@ Mirrors the ADR-0001 ``CLEARANCE_PROVIDER_ENABLED`` pattern:
   2. Single Alembic revision equal to ``'0006_dossiers_triage'`` or a
      validated descendant (``'0007_media_assets_persistence'``,
      ``'0008_role_permission_bootstrap'``,
-     ``'0009_watchlists_outbox_persistence'``).
+     ``'0009_watchlists_outbox'``).
   3. All 8 tables created by ``0006_dossiers_triage`` present in ``public``.
   4. ``public.audit_events`` present with ``INSERT`` privilege for ``current_user``.
 """
@@ -28,7 +28,7 @@ SUPPORTED_DOSSIERS_ALEMBIC_REVISIONS: Final[frozenset[str]] = frozenset(
         REQUIRED_DOSSIERS_ALEMBIC_REVISION,
         "0007_media_assets_persistence",
         "0008_role_permission_bootstrap",
-        "0009_watchlists_outbox_persistence",
+        "0009_watchlists_outbox",
     }
 )
 REQUIRED_DOSSIERS_TABLES: Final[tuple[str, ...]] = (

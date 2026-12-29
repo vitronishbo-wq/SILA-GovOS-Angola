@@ -681,7 +681,7 @@ SUPPORTED_CLEARANCE_ALEMBIC_REVISIONS: Final[frozenset[str]] = frozenset(
         "0006_dossiers_triage",
         "0007_media_assets_persistence",
         "0008_role_permission_bootstrap",
-        "0009_watchlists_outbox_persistence",
+        "0009_watchlists_outbox",
     }
 )
 ENV_CLEARANCE_PROVIDER_ENABLED: str = "CLEARANCE_PROVIDER_ENABLED"

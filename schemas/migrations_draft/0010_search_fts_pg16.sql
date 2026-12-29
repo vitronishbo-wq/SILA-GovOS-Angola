@@ -1,6 +1,6 @@
 -- DRAFT ONLY (NOT IN ACTIVE ALEMBIC CHAIN)
 -- Task: TD-11 — Pesquisa documental indexada (FTS PostgreSQL 16 + pg_trgm + paginação por cursor)
--- Target base revision: after 0009_watchlists_outbox_persistence (promote as 0010/next head only after TD-03 PG16 & staging approval).
+-- Target base revision: after 0009_watchlists_outbox (promote as 0010/next head only after TD-03 PG16 & staging approval).
 -- DO NOT copy into backend/alembic/versions/ without staging verification and explicit human approval.
 
 BEGIN;

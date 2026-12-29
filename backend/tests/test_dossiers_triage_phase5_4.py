@@ -181,7 +181,7 @@ class Phase54GatingAndStartupTests(unittest.TestCase):
                     "0006_dossiers_triage",
                     "0007_media_assets_persistence",
                     "0008_role_permission_bootstrap",
-                    "0009_watchlists_outbox_persistence",
+                    "0009_watchlists_outbox",
                 }
             ),
         )
@@ -245,7 +245,7 @@ class Phase54GatingAndStartupTests(unittest.TestCase):
         self.assertTrue(s_0008_no_priv.closed)
 
         # 0009 with all 8 dossiers tables + audit_events INSERT -> allowed
-        s_0009_ok = _FakePreconditionSession(revisions=["0009_watchlists_outbox_persistence"])
+        s_0009_ok = _FakePreconditionSession(revisions=["0009_watchlists_outbox"])
         self.assertTrue(
             resolve_dossiers_storage_enabled(
                 raw_flag="true",
@@ -257,7 +257,7 @@ class Phase54GatingAndStartupTests(unittest.TestCase):
 
         # 0009 missing a dossiers table -> still blocked
         s_0009_missing_tbl = _FakePreconditionSession(
-            revisions=["0009_watchlists_outbox_persistence"],
+            revisions=["0009_watchlists_outbox"],
             existing_tables=set(REQUIRED_DOSSIERS_TABLES) - {"dossiers"},
         )
         with self.assertRaises(DossiersStorageActivationError):
