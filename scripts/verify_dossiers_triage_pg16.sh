@@ -858,11 +858,28 @@ with Session(engine) as s:
 
     detail = repo.get_dossier_detail("PG16-DOS-OP-1")
     assert detail is not None
-    assert len(detail.artifacts) == 1
-    assert len(detail.nodes) == 2
-    assert detail.nodes[0].artifact_ids == ("PG16-ART-OP-1",) or detail.nodes[1].artifact_ids == ("PG16-ART-OP-1",)
+    # promote_triage_item materializa atomicamente 1 artefacto, 1 nó (+link) e 1 evento
+    # UNVERIFIED_CONTENT/UNVERIFIED derivados de PG16-TRI-PROM-1, além dos registos manuais.
+    promoted_art_id = "art:tri:PG16-TRI-PROM-1"
+    promoted_node_id = "nod:tri:PG16-TRI-PROM-1"
+    promoted_event_id = "evt:tri:PG16-TRI-PROM-1"
+    artifacts_by_id = {a.artifact_id: a for a in detail.artifacts}
+    nodes_by_id = {n.node_id: n for n in detail.nodes}
+    events_by_id = {e.event_id: e for e in detail.temporal_events}
+    assert len(detail.artifacts) == 2
+    assert set(artifacts_by_id) == {promoted_art_id, "PG16-ART-OP-1"}
+    assert artifacts_by_id[promoted_art_id].source_triage_item_id == "PG16-TRI-PROM-1"
+    assert artifacts_by_id[promoted_art_id].bucket == EvidenceBucket.UNVERIFIED_CONTENT
+    assert artifacts_by_id[promoted_art_id].validation_state == ValidationState.UNVERIFIED
+    assert len(detail.nodes) == 3
+    assert set(nodes_by_id) == {promoted_node_id, "PG16-NOD-1A", "PG16-NOD-1B"}
+    assert nodes_by_id["PG16-NOD-1A"].artifact_ids == ("PG16-ART-OP-1",)
+    assert nodes_by_id[promoted_node_id].artifact_ids == (promoted_art_id,)
     assert len(detail.edges) == 1
-    assert len(detail.temporal_events) == 1
+    assert len(detail.temporal_events) == 2
+    assert set(events_by_id) == {promoted_event_id, "PG16-EVT-1"}
+    assert events_by_id[promoted_event_id].bucket == EvidenceBucket.UNVERIFIED_CONTENT
+    assert events_by_id[promoted_event_id].validation_state == ValidationState.UNVERIFIED
     assert len(detail.required_compartments) == 1
 
     # Paginação real default=25 / max=100 (criar mais 25 dossiers operacionais => total 27 operacionais)
