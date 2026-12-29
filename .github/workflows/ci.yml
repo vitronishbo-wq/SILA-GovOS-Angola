@@ -119,6 +119,126 @@ jobs:
       - name: Verify Phase B Media Persistence 0007 on PostgreSQL 16
         run: bash scripts/verify_media_persistence_pg16.sh
 
+  verify-postgis-ephemeral:
+    needs: verify-core
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    services:
+      postgis:
+        image: postgis/postgis:16-3.5-alpine@sha256:47e961a569fd52ff31f0fe205ed91eeab17d9f5fff6722e6d7ea6b588748b293
+        env:
+          POSTGRES_DB: sinse_postgis_ci
+          POSTGRES_USER: sinse_postgis_ci
+          POSTGRES_PASSWORD: sinse_postgis_ci_ephemeral_only
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd="pg_isready -U sinse_postgis_ci -d sinse_postgis_ci"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=12
+    env:
+      APP_ENV: ci
+      TEST_POSTGIS_DATABASE_URL: postgresql://sinse_postgis_ci:sinse_postgis_ci_ephemeral_only@127.0.0.1:5432/sinse_postgis_ci
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install backend dependencies in isolated Python 3.12 venv
+        run: |
+          set -euo pipefail
+          python3 -m venv .venv-postgis-ci
+          .venv-postgis-ci/bin/pip install --no-cache-dir -r backend/requirements.txt
+
+      - name: Pre-flight loopback isolation and PostGIS readiness
+        run: |
+          set -euo pipefail
+          .venv-postgis-ci/bin/python - <<'PY'
+          import os
+          import sys
+          from urllib.parse import urlparse
+          import psycopg
+
+          dsn = os.environ["TEST_POSTGIS_DATABASE_URL"].strip()
+          parsed = urlparse(dsn)
+          host = (parsed.hostname or "").strip().lower()
+          if parsed.scheme not in {"postgresql", "postgres"} or host not in {"127.0.0.1", "localhost"}:
+              sys.stderr.write(f"FAIL: Host/esquema não permitido em TEST_POSTGIS_DATABASE_URL ({host!r}).\n")
+              sys.exit(1)
+          if ".neon.tech" in host or "prod" in host:
+              sys.stderr.write("FAIL: Ligação a Neon ou produção estritamente proibida.\n")
+              sys.exit(1)
+
+          with psycopg.connect(dsn) as conn:
+              with conn.cursor() as cur:
+                  cur.execute("CREATE EXTENSION IF NOT EXISTS postgis;")
+                  cur.execute("SELECT PostGIS_Full_Version();")
+                  version = cur.fetchone()
+                  if not version or not version[0]:
+                      sys.stderr.write("FAIL: Extensão PostGIS indisponível.\n")
+                      sys.exit(1)
+                  cur.execute(
+                      "SELECT to_regclass('geo_ref.territorial_boundaries'), "
+                      "to_regclass('geo_ops.spatial_observations');"
+                  )
+                  existing = cur.fetchone()
+                  if existing != (None, None):
+                      sys.stderr.write(f"FAIL: Base não está vazia (geo_ref/geo_ops={existing!r}).\n")
+                      sys.exit(1)
+              conn.commit()
+          print("PASS: Pre-flight PostGIS efémero loopback OK:", version[0])
+          PY
+
+      - name: Run G2 Pydantic and G3 PostGIS real tests with strict anti-skip gate
+        run: |
+          set -euo pipefail
+          .venv-postgis-ci/bin/python - <<'PY'
+          import sys
+          import unittest
+
+          TARGETS = (
+              "backend.tests.test_geo_config_g2.GeoConfigG2Tests.test_settings_runtime_validation_with_pydantic",
+              "backend.tests.test_geo_postgis_g3.TestG3ArchitectureAndSqlDraft.test_real_postgis_st_covers_integration",
+          )
+
+          loader = unittest.TestLoader()
+          suite = unittest.TestSuite([loader.loadTestsFromName(name) for name in TARGETS])
+
+          def _iter_tests(node):
+              for item in node:
+                  if isinstance(item, unittest.TestSuite):
+                      yield from _iter_tests(item)
+                  else:
+                      yield item
+
+          collected_ids = {t.id() for t in _iter_tests(suite)}
+          if collected_ids != set(TARGETS):
+              sys.stderr.write(f"FAIL: Recolha inesperada de testes: {sorted(collected_ids)!r}\n")
+              sys.exit(1)
+
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if (
+              not result.wasSuccessful()
+              or result.testsRun != len(TARGETS)
+              or result.skipped
+              or result.errors
+              or result.failures
+              or result.expectedFailures
+              or result.unexpectedSuccesses
+          ):
+              sys.stderr.write(
+                  f"FAIL: Gate anti-skip G2/G3 falhou (testsRun={result.testsRun}, "
+                  f"skipped={len(result.skipped)}, failures={len(result.failures)}, "
+                  f"errors={len(result.errors)}).\n"
+              )
+              sys.exit(1)
+          print("PASS: G2 Pydantic e G3 PostGIS executados 2/2 sem skips.")
+          PY
+
   staging-dossiers-acceptance:
     needs: verify-core
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.run_staging_dossiers == 'true'

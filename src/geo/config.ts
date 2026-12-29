@@ -289,3 +289,80 @@ export function toGeoRuntimeAuditSummary(state: GeoRuntimeState): Record<string,
   assertNoCoordinateLeakInAudit(summary);
   return summary;
 }
+
+export interface GeoVisualFallbackState extends GeoRuntimeState {
+  visualFallbackActive: boolean;
+  fallbackMode: 'none' | 'local-vector-osm-fallback';
+  fallbackWarnings: readonly string[];
+  tileLayerMode: 'external-licensed' | 'local-vector';
+}
+
+/**
+ * Non-blocking visual projection resolver for interactive tactical map & GPS layers.
+ * Preserves strict evaluateGeoCapabilities invariants for authoritative jurisdiction,
+ * while gracefully falling back to local PROVISIONAL_DERIVED vector rendering when
+ * GEO_ENABLED=true and GEO_VISUAL_PROJECTION_ENABLED=true (even on checksum mismatch
+ * or unconfigured/offline external tile metadata).
+ */
+export function resolveVisualGeoFallbackState(cfg: GeoConfigInput): GeoVisualFallbackState {
+  const strict = evaluateGeoCapabilities(cfg);
+  if (strict.geoEnabled && strict.errorCode === null) {
+    return Object.freeze({
+      ...strict,
+      visualFallbackActive: false,
+      fallbackMode: 'none',
+      fallbackWarnings: Object.freeze([]),
+      tileLayerMode: strict.capabilities.external_tiles ? 'external-licensed' : 'local-vector',
+    });
+  }
+
+  if (cfg.geoEnabled === true && cfg.geoVisualProjectionEnabled === true) {
+    const warnings = [...strict.validationErrors];
+    const gpsOk =
+      cfg.geoGpsCaptureEnabled === true &&
+      typeof cfg.geoGpsMaxAccuracyMeters === 'number' &&
+      Number.isFinite(cfg.geoGpsMaxAccuracyMeters) &&
+      cfg.geoGpsMaxAccuracyMeters > 0 &&
+      cfg.geoGpsMaxAccuracyMeters <= MAX_GPS_ACCURACY_LIMIT_METERS;
+    const hasTilesConfig =
+      cfg.geoExternalTilesEnabled === true &&
+      cfg.geoTilesProviderId.trim().length > 0 &&
+      cfg.geoTilesLicenseRef.trim().length > 0;
+
+    if (cfg.geoExternalTilesEnabled === true && !hasTilesConfig) {
+      warnings.push('Tiles externos sem metadados completos: fallback vectorial local activo.');
+    }
+
+    return Object.freeze({
+      contractVersion: GEO_CONTRACT_VERSION,
+      geoEnabled: true,
+      sourceStatus: 'PROVISIONAL_DERIVED',
+      datasetVersion: TERRITORIAL_DATASET_VERSION,
+      capabilities: Object.freeze({
+        territorial_catalog_read: true,
+        svg_visual_projection: true,
+        jurisdictional_resolution: false,
+        external_tiles: hasTilesConfig,
+        gps_capture: gpsOk,
+      }),
+      jurisdictionAvailable: false,
+      authoritativeJurisdictionAllowed: false,
+      validationErrors: Object.freeze(strict.validationErrors),
+      errorCode: null,
+      visualFallbackActive: true,
+      fallbackMode: 'local-vector-osm-fallback',
+      fallbackWarnings: Object.freeze(
+        warnings.length > 0 ? warnings : ['Fallback visual local activo.'],
+      ),
+      tileLayerMode: hasTilesConfig ? 'external-licensed' : 'local-vector',
+    });
+  }
+
+  return Object.freeze({
+    ...strict,
+    visualFallbackActive: false,
+    fallbackMode: 'none',
+    fallbackWarnings: Object.freeze([]),
+    tileLayerMode: 'local-vector',
+  });
+}

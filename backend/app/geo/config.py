@@ -320,3 +320,80 @@ def safe_resolve_geo_runtime_state(
             error_code="GEO_CONFIG_LOAD_FAILED",
         )
     return evaluate_geo_capabilities(cfg)
+
+
+@dataclass(frozen=True)
+class GeoVisualFallbackState:
+    """Non-blocking visual rendering state with graceful local vector fallback."""
+
+    runtime: GeoRuntimeState
+    visual_fallback_active: bool
+    fallback_mode: str
+    fallback_warnings: tuple[str, ...]
+    tile_layer_mode: str
+
+
+def resolve_visual_geo_fallback_state(cfg: GeoConfigInput) -> GeoVisualFallbackState:
+    """Resolve visual projection state without blocking local rendering on checksum/tile warnings.
+
+    Authoritative jurisdiction remains strictly gated by `evaluate_geo_capabilities`
+    (requiring verified `OFFICIAL_IGCA` metadata + valid SHA-256 checksum).
+    """
+    strict = evaluate_geo_capabilities(cfg)
+    if strict.geo_enabled and strict.error_code is None:
+        return GeoVisualFallbackState(
+            runtime=strict,
+            visual_fallback_active=False,
+            fallback_mode="none",
+            fallback_warnings=(),
+            tile_layer_mode="external-licensed" if strict.capabilities["external_tiles"] else "local-vector",
+        )
+
+    if cfg.geo_enabled is True and cfg.geo_visual_projection_enabled is True:
+        warnings = list(strict.validation_errors)
+        gps_ok = (
+            cfg.geo_gps_capture_enabled is True
+            and not isinstance(cfg.geo_gps_max_accuracy_meters, bool)
+            and math.isfinite(cfg.geo_gps_max_accuracy_meters)
+            and 0.0 < cfg.geo_gps_max_accuracy_meters <= _MAX_GPS_ACCURACY_LIMIT_METERS
+        )
+        has_tiles_config = (
+            cfg.geo_external_tiles_enabled is True
+            and bool(cfg.geo_tiles_provider_id.strip())
+            and bool(cfg.geo_tiles_license_ref.strip())
+        )
+        if cfg.geo_external_tiles_enabled is True and not has_tiles_config:
+            warnings.append("Tiles externos sem metadados completos: fallback vectorial local activo.")
+
+        fallback_runtime = GeoRuntimeState(
+            contract_version=GEO_CONTRACT_VERSION,
+            geo_enabled=True,
+            source_status="PROVISIONAL_DERIVED",
+            dataset_version=TERRITORIAL_DATASET_VERSION,
+            capabilities={
+                "territorial_catalog_read": True,
+                "svg_visual_projection": True,
+                "jurisdictional_resolution": False,
+                "external_tiles": has_tiles_config,
+                "gps_capture": gps_ok,
+            },
+            jurisdiction_available=False,
+            authoritative_jurisdiction_allowed=False,
+            validation_errors=strict.validation_errors,
+            error_code=None,
+        )
+        return GeoVisualFallbackState(
+            runtime=fallback_runtime,
+            visual_fallback_active=True,
+            fallback_mode="local-vector-osm-fallback",
+            fallback_warnings=tuple(warnings) if warnings else ("Fallback visual local activo.",),
+            tile_layer_mode="external-licensed" if has_tiles_config else "local-vector",
+        )
+
+    return GeoVisualFallbackState(
+        runtime=strict,
+        visual_fallback_active=False,
+        fallback_mode="none",
+        fallback_warnings=(),
+        tile_layer_mode="local-vector",
+    )

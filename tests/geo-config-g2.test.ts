@@ -12,6 +12,7 @@ import {
   assertOriginAllowedForJurisdiction,
   evaluateGeoCapabilities,
   isOriginAllowedForJurisdiction,
+  resolveVisualGeoFallbackState,
   toGeoRuntimeAuditSummary,
   validateGeoConfig,
   type GeoConfigInput,
@@ -334,4 +335,62 @@ test('resumo de auditoria runtime não expõe coordenadas sensíveis', () => {
   for (const forbidden of ['latitude', 'longitude', 'coordinates', 'coordenadas', '"lat"', '"lon"', '"lng"', '"gps"']) {
     assert.equal(serialized.includes(forbidden), false, `Chave proibida encontrada no resumo: ${forbidden}`);
   }
+});
+
+test('resolveVisualGeoFallbackState mantém fallback estritamente visual e nunca promove PROVISIONAL_DERIVED a jurisdição', () => {
+  // Checksum malformado + tentativa de jurisdição com PROVISIONAL_DERIVED e GEO_ENABLED=true
+  const provisionalAttempt = resolveVisualGeoFallbackState(
+    defaultConfig({
+      geoEnabled: true,
+      geoCatalogEnabled: false,
+      geoVisualProjectionEnabled: true,
+      geoJurisdictionEnabled: true,
+      geoSourceStatus: 'PROVISIONAL_DERIVED',
+      geoDatasetChecksumSha256: 'bad-checksum',
+      geoExternalTilesEnabled: true,
+      geoGpsCaptureEnabled: true,
+      geoGpsMaxAccuracyMeters: 0,
+    }),
+  );
+  assert.equal(provisionalAttempt.geoEnabled, true);
+  assert.equal(provisionalAttempt.visualFallbackActive, true);
+  assert.equal(provisionalAttempt.fallbackMode, 'local-vector-osm-fallback');
+  assert.equal(provisionalAttempt.tileLayerMode, 'local-vector');
+  assert.equal(provisionalAttempt.sourceStatus, 'PROVISIONAL_DERIVED');
+  assert.equal(provisionalAttempt.datasetVersion, TERRITORIAL_DATASET_VERSION);
+  assert.equal(provisionalAttempt.capabilities.territorial_catalog_read, true);
+  assert.equal(provisionalAttempt.capabilities.svg_visual_projection, true);
+  assert.equal(provisionalAttempt.capabilities.jurisdictional_resolution, false);
+  assert.equal(provisionalAttempt.capabilities.external_tiles, false);
+  assert.equal(provisionalAttempt.capabilities.gps_capture, false);
+  assert.equal(provisionalAttempt.jurisdictionAvailable, false);
+  assert.equal(provisionalAttempt.authoritativeJurisdictionAllowed, false);
+
+  // OFFICIAL_IGCA sem checksum + projecção visual -> rebaixa para PROVISIONAL_DERIVED sem autoridade jurisdicional
+  const officialMissingChecksum = resolveVisualGeoFallbackState(
+    defaultConfig({
+      geoEnabled: true,
+      geoCatalogEnabled: true,
+      geoVisualProjectionEnabled: true,
+      geoJurisdictionEnabled: true,
+      geoSourceStatus: 'OFFICIAL_IGCA',
+      geoDatasetVersion: OFFICIAL_DATASET_VERSION,
+      geoDatasetChecksumSha256: '',
+      geoGpsCaptureEnabled: true,
+      geoGpsMaxAccuracyMeters: 50,
+    }),
+  );
+  assert.equal(officialMissingChecksum.visualFallbackActive, true);
+  assert.equal(officialMissingChecksum.sourceStatus, 'PROVISIONAL_DERIVED');
+  assert.equal(officialMissingChecksum.capabilities.jurisdictional_resolution, false);
+  assert.equal(officialMissingChecksum.capabilities.gps_capture, true);
+  assert.equal(officialMissingChecksum.jurisdictionAvailable, false);
+  assert.equal(officialMissingChecksum.authoritativeJurisdictionAllowed, false);
+
+  // Sem GEO_ENABLED ou sem projecção visual -> mantém falha fechada
+  const disabledFallback = resolveVisualGeoFallbackState(
+    defaultConfig({ geoEnabled: false, geoVisualProjectionEnabled: true }),
+  );
+  assert.equal(disabledFallback.visualFallbackActive, false);
+  assertFullyDisabled(disabledFallback, 'GEO_CONFIG_INVALID');
 });

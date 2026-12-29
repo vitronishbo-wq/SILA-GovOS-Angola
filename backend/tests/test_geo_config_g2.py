@@ -22,6 +22,7 @@ from backend.app.geo.config import (
     assert_origin_allowed_for_jurisdiction,
     evaluate_geo_capabilities,
     is_origin_allowed_for_jurisdiction,
+    resolve_visual_geo_fallback_state,
     safe_resolve_geo_runtime_state,
     validate_geo_config,
 )
@@ -563,6 +564,125 @@ class GeoConfigG2Tests(unittest.TestCase):
                 case["name"],
             )
             self.assertEqual(py_state.error_code, ts_state["errorCode"], case["name"])
+
+    def test_visual_fallback_isolation_and_ts_python_parity(self) -> None:
+        cases = [
+            {
+                "name": "provisional_checksum_tile_gps_invalid",
+                "py": {
+                    "geo_enabled": True,
+                    "geo_catalog_enabled": False,
+                    "geo_visual_projection_enabled": True,
+                    "geo_jurisdiction_enabled": True,
+                    "geo_external_tiles_enabled": True,
+                    "geo_gps_capture_enabled": True,
+                    "geo_source_status": "PROVISIONAL_DERIVED",
+                    "geo_dataset_checksum_sha256": "bad-checksum",
+                    "geo_gps_max_accuracy_meters": 0.0,
+                },
+                "ts": {
+                    "geoEnabled": True,
+                    "geoCatalogEnabled": False,
+                    "geoVisualProjectionEnabled": True,
+                    "geoJurisdictionEnabled": True,
+                    "geoExternalTilesEnabled": True,
+                    "geoGpsCaptureEnabled": True,
+                    "geoSourceStatus": "PROVISIONAL_DERIVED",
+                    "geoDatasetVersion": "",
+                    "geoDatasetChecksumSha256": "bad-checksum",
+                    "geoTilesProviderId": "",
+                    "geoTilesLicenseRef": "",
+                    "geoGpsMaxAccuracyMeters": 0,
+                },
+            },
+            {
+                "name": "official_missing_checksum_demotes_to_provisional_visual",
+                "py": {
+                    "geo_enabled": True,
+                    "geo_catalog_enabled": True,
+                    "geo_visual_projection_enabled": True,
+                    "geo_jurisdiction_enabled": True,
+                    "geo_external_tiles_enabled": True,
+                    "geo_tiles_provider_id": "licensed-provider-ao",
+                    "geo_tiles_license_ref": "LIC-2026-001",
+                    "geo_gps_capture_enabled": True,
+                    "geo_gps_max_accuracy_meters": 50.0,
+                    "geo_source_status": "OFFICIAL_IGCA",
+                    "geo_dataset_version": OFFICIAL_DATASET_VERSION,
+                    "geo_dataset_checksum_sha256": "",
+                },
+                "ts": {
+                    "geoEnabled": True,
+                    "geoCatalogEnabled": True,
+                    "geoVisualProjectionEnabled": True,
+                    "geoJurisdictionEnabled": True,
+                    "geoExternalTilesEnabled": True,
+                    "geoGpsCaptureEnabled": True,
+                    "geoSourceStatus": "OFFICIAL_IGCA",
+                    "geoDatasetVersion": OFFICIAL_DATASET_VERSION,
+                    "geoDatasetChecksumSha256": "",
+                    "geoTilesProviderId": "licensed-provider-ao",
+                    "geoTilesLicenseRef": "LIC-2026-001",
+                    "geoGpsMaxAccuracyMeters": 50,
+                },
+            },
+            {
+                "name": "disabled_master_stays_closed",
+                "py": {
+                    "geo_enabled": False,
+                    "geo_visual_projection_enabled": True,
+                },
+                "ts": {
+                    "geoEnabled": False,
+                    "geoCatalogEnabled": False,
+                    "geoVisualProjectionEnabled": True,
+                    "geoJurisdictionEnabled": False,
+                    "geoExternalTilesEnabled": False,
+                    "geoGpsCaptureEnabled": False,
+                    "geoSourceStatus": "PROVISIONAL_DERIVED",
+                    "geoDatasetVersion": "",
+                    "geoDatasetChecksumSha256": "",
+                    "geoTilesProviderId": "",
+                    "geoTilesLicenseRef": "",
+                    "geoGpsMaxAccuracyMeters": 0,
+                },
+            },
+        ]
+        ts_payload = json.dumps([c["ts"] for c in cases])
+        script = (
+            "import { resolveVisualGeoFallbackState } from './src/geo/config.ts';\n"
+            f"const inputs = {ts_payload};\n"
+            "console.log(JSON.stringify(inputs.map((c) => resolveVisualGeoFallbackState(c))));\n"
+        )
+        proc = subprocess.run(
+            ["npx", "tsx", "-e", script],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        ts_results = json.loads(proc.stdout)
+        for case, ts_state in zip(cases, ts_results):
+            py_fb = resolve_visual_geo_fallback_state(GeoConfigInput(**case["py"]))  # type: ignore[arg-type]
+            py_rt = py_fb.runtime
+            self.assertEqual(py_fb.visual_fallback_active, ts_state["visualFallbackActive"], case["name"])
+            self.assertEqual(py_fb.fallback_mode, ts_state["fallbackMode"], case["name"])
+            self.assertEqual(py_fb.tile_layer_mode, ts_state["tileLayerMode"], case["name"])
+            self.assertEqual(py_rt.geo_enabled, ts_state["geoEnabled"], case["name"])
+            self.assertEqual(py_rt.source_status, ts_state["sourceStatus"], case["name"])
+            self.assertEqual(py_rt.dataset_version, ts_state["datasetVersion"], case["name"])
+            self.assertEqual(dict(py_rt.capabilities), ts_state["capabilities"], case["name"])
+            self.assertEqual(py_rt.jurisdiction_available, ts_state["jurisdictionAvailable"], case["name"])
+            self.assertEqual(
+                py_rt.authoritative_jurisdiction_allowed,
+                ts_state["authoritativeJurisdictionAllowed"],
+                case["name"],
+            )
+            self.assertEqual(py_rt.error_code, ts_state["errorCode"], case["name"])
+            # Invariant: fallback visual nunca habilita jurisdição autoritativa
+            self.assertFalse(py_rt.capabilities["jurisdictional_resolution"], case["name"])
+            self.assertFalse(py_rt.jurisdiction_available, case["name"])
+            self.assertFalse(py_rt.authoritative_jurisdiction_allowed, case["name"])
 
 
 if __name__ == "__main__":
