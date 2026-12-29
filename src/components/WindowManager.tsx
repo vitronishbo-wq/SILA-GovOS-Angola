@@ -24,6 +24,7 @@ import { AccessControlView, useAccessControl } from './AccessControl';
 import { AuditServiceView } from './AuditService';
 import { ConnectorsPanel } from './ConnectorsPanel';
 import { DossiersWorkspacePanel } from './DossiersWorkspacePanel';
+import { GeoSituationalPanel } from './GeoSituationalPanel';
 import {
   OBJECT_STORAGE_STATUS,
   SearchWindowBody,
@@ -1254,6 +1255,11 @@ export function WindowManager({
                     initialCorrelationContext={win.payload?.correlationContext}
                     onOpenWindow={onOpenWindow}
                   />
+                </div>
+              )}
+              {win.type === 'geo' && (
+                <div className="h-full flex flex-col overflow-hidden" data-window="GeoSituationalWindow">
+                  <GeoSituationalPanel onOpenWindow={onOpenWindow} />
                 </div>
               )}
             </div>

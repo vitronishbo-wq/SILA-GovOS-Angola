@@ -46,6 +46,9 @@ jobs:
       - name: Run Node security & contract tests
         run: npm test
 
+      - name: Build frontend and server bundle
+        run: npm run build
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

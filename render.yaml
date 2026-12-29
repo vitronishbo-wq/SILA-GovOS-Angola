@@ -19,6 +19,10 @@ services:
         value: "false"
       - key: CLEARANCE_PROVIDER_ENABLED
         value: "false"
+      - key: GEO_SOURCE_STATUS
+        value: PROVISIONAL_DERIVED
+      - key: GEO_JURISDICTION_ENABLED
+        value: "false"
       - key: API_CONTRACT_VERSION
         value: "1.0.0"
       - key: SESSION_COOKIE_NAME

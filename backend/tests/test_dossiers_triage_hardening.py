@@ -530,8 +530,8 @@ class DossiersTriageHardeningTests(unittest.TestCase):
             )
 
         # Verify PEP matrix counts remain synchronized
-        self.assertEqual(len(PROTECTED_RESOURCE_POLICIES), 40)
-        self.assertEqual(len(ROUTE_ACCESS_MATRIX), 49)
+        self.assertEqual(len(PROTECTED_RESOURCE_POLICIES), 41)
+        self.assertEqual(len(ROUTE_ACCESS_MATRIX), 50)
 
     def test_ci_workflow_actions_use_node20_versions(self) -> None:
         ci_src = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")

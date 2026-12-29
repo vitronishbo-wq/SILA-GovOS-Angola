@@ -159,7 +159,8 @@ export type WindowType =
   | 'access'
   | 'status'
   | 'connectors'
-  | 'workspace';
+  | 'workspace'
+  | 'geo';
 
 export interface CorrelationHandoffMatch {
   rule_id: string;
@@ -763,4 +764,68 @@ export interface MediaIngestPayload {
   assetOrigin?: MediaAssetOrigin;
   classificationRank?: number;
 }
+
+export interface GeoCatalogProvinceSummary {
+  id: string;
+  code: string;
+  officialCode: string | null;
+  name: string;
+  legacyName: string;
+  capital: string;
+  region: string;
+  diplomaRef: string;
+  status: string;
+  municipalityCount: number;
+  communeCount: number;
+}
+
+export interface GeoCatalogMunicipalitySummary {
+  id: string;
+  provinceId: string;
+  officialCode: string | null;
+  name: string;
+  isProvincialSeat: boolean;
+  diplomaRef: string;
+  status: string;
+  communeCount: number;
+}
+
+export interface GeoCatalogCommuneSummary {
+  id: string;
+  municipalityId: string;
+  provinceId: string;
+  officialCode: string | null;
+  name: string;
+  diplomaRef: string;
+  status: string;
+}
+
+export interface GeoCatalogResponse {
+  contractVersion: string;
+  requestId: string;
+  data: {
+    seedOrigin: string;
+    datasetVersion: string;
+    srid: string;
+    geometryStatus: string;
+    sourceStatus: string;
+    authoritativeJurisdictionAllowed: boolean;
+    jurisdictionAvailable: boolean;
+    jurisdictionStatus: 'BLOCKED';
+    postgisStatus: 'UNAVAILABLE_NOT_PROMOTED';
+    counts: {
+      provinces: number;
+      municipalities: number;
+      communes: number;
+    };
+    knownLimitations: string[];
+    provinces: GeoCatalogProvinceSummary[];
+    selectedProvince?: {
+      province: GeoCatalogProvinceSummary;
+      municipalities: GeoCatalogMunicipalitySummary[];
+      communes: GeoCatalogCommuneSummary[];
+    };
+  };
+}
+
 

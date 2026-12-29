@@ -4,6 +4,7 @@ import {
   FileText,
   GitBranch,
   KeyRound,
+  MapPin,
   Plug,
   ScrollText,
   Search,
@@ -66,6 +67,8 @@ function getWindowIcon(type: WindowType) {
       return Plug;
     case 'workspace':
       return GitBranch;
+    case 'geo':
+      return MapPin;
   }
 }
 

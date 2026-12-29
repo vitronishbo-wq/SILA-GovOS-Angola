@@ -48,6 +48,7 @@ export const WINDOW_DEFAULTS: Record<
   status: { title: 'Estado (resumo operacional)', width: 480, height: 400, singleton: true },
   connectors: { title: 'Conectores & Triagem', width: 780, height: 560, permission: 'search:execute' },
   workspace: { title: 'Dossiers, Grafo & Linha Temporal', width: 900, height: 580, permission: 'search:execute' },
+  geo: { title: 'Inteligência Territorial (GEO)', width: 960, height: 620, permission: 'search:execute' },
 };
 
 /**
@@ -241,7 +242,7 @@ function AppShellInner() {
   );
 
   const selectMobileWindow = useCallback(
-    (type: WindowType) => {
+    (type: WindowType, payload?: OperationalWindow['payload']) => {
       const def = WINDOW_DEFAULTS[type];
       if (def.permission && !hasPermission(def.permission)) {
         if (!authenticated) {
@@ -251,10 +252,19 @@ function AppShellInner() {
       }
       const existing = windows.find((w) => w.type === type);
       if (existing) {
+        if (payload !== undefined) {
+          const safePayload =
+            type === 'access' && payload.initialTab === 'tear-line'
+              ? { ...payload, initialTab: 'session' as const }
+              : payload;
+          setWindows((prev) =>
+            prev.map((w) => (w.id === existing.id ? { ...w, payload: safePayload } : w)),
+          );
+        }
         bringToFront(existing.id);
         return;
       }
-      openWindow(type);
+      openWindow(type, payload);
     },
     [authenticated, hasPermission, windows, bringToFront, openWindow],
   );

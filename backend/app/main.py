@@ -100,6 +100,20 @@ from .dossiers_triage_ports import (
     validate_validation_state,
 )
 from .dossiers_triage_repository import SqlAlchemyDossierTriageRepository
+from .geo.domain import (
+    OFFICIAL_COMMUNES_COUNT,
+    OFFICIAL_COMMUNES_SEED,
+    OFFICIAL_MUNICIPALITIES_COUNT,
+    OFFICIAL_MUNICIPALITIES_SEED,
+    OFFICIAL_PROVINCES_COUNT,
+    OFFICIAL_PROVINCES_SEED,
+    TERRITORIAL_DATASET_VERSION,
+    TERRITORIAL_GEOMETRY_STATUS,
+    TERRITORIAL_KNOWN_LIMITATIONS,
+    TERRITORIAL_SEED_ORIGIN,
+    TERRITORIAL_SRID,
+    normalize_province_id,
+)
 from .models import AuditEvent, Role, RolePermission, User, UserSession
 from .pep import (
     ClearanceProvider,
@@ -867,6 +881,7 @@ def list_commands(ctx=Depends(_current_session), db: Session = Depends(get_db)):
         {"id": "open-access-tearline", "label": "Controlo de Acesso — Tear-Line / ABAC", "category": "Segurança", "requiredPermission": "access:read", "windowType": "access", "available": True, "description": "Abrir separador Tear-Line & ABAC (read-only fail-closed)."},
         {"id": "open-connectors", "label": "Conectores & Triagem OSINT", "category": "Operações", "requiredPermission": "search:execute", "windowType": "connectors", "available": True, "description": "Abrir janela isolada de conectores agnósticos, OSINT preview e triagem."},
         {"id": "open-workspace", "label": "Dossiers, Grafo & Linha Temporal", "category": "Operações", "requiredPermission": "search:execute", "windowType": "workspace", "available": True, "description": "Abrir workspace analítico isolado de dossiers, grafo e linha temporal."},
+        {"id": "open-geo", "label": "Inteligência Territorial (GEO)", "category": "Operações", "requiredPermission": "search:execute", "windowType": "geo", "available": True, "description": "Abrir mapa situacional provisório das 21 províncias (PROVISIONAL_DERIVED)."},
         {"id": "open-status", "label": "Estado do Sistema", "category": "Sistema", "shortcut": "Ctrl+Shift+S", "requiredPermission": "system:read", "windowType": "status", "available": True, "description": "Consultar estado técnico mínimo e verificável do servidor."},
     ]
     visible = []
@@ -3561,5 +3576,155 @@ def promote_media_asset(
             "promotionAllowed": False,
         },
     )
+
+
+@app.get("/api/geo/catalog")
+def get_geo_catalog(
+    province: str | None = Query(default=None, max_length=80),
+    _ctx=Depends(_require_permission("search:execute")),
+):
+    """Read-only territorial catalog (Lei n.º 14/24, PROVISIONAL_DERIVED).
+
+    Strictly fail-closed:
+    - 401/403 enforced by `_require_permission("search:execute")` + PEP audit.
+    - 503 when GEO is disabled, config is invalid, or catalog flag is off.
+    - 400 when `province` filter does not match any official province.
+    - Official jurisdiction (OFFICIAL_IGCA / PostGIS ST_Covers) stays BLOCKED.
+    """
+    geo_state = get_settings().geo_runtime_state()
+    if geo_state.error_code is not None:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "code": geo_state.error_code,
+                "error": "Configuração geoespacial inválida ou indisponível (fail-closed).",
+                "errors": list(geo_state.validation_errors),
+                "jurisdictionAvailable": False,
+                "authoritativeJurisdictionAllowed": False,
+                "jurisdictionStatus": "BLOCKED",
+                "postgisStatus": "UNAVAILABLE_NOT_PROMOTED",
+            },
+        )
+    if not geo_state.geo_enabled:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "code": "GEO_DISABLED",
+                "error": "Módulo geoespacial desactivado (GEO_ENABLED=false).",
+                "jurisdictionAvailable": False,
+                "authoritativeJurisdictionAllowed": False,
+                "jurisdictionStatus": "BLOCKED",
+                "postgisStatus": "UNAVAILABLE_NOT_PROMOTED",
+            },
+        )
+    if not geo_state.capabilities.get("territorial_catalog_read", False):
+        return JSONResponse(
+            status_code=503,
+            content={
+                "code": "GEO_CATALOG_DISABLED",
+                "error": "Catálogo territorial desactivado (GEO_CATALOG_ENABLED=false).",
+                "jurisdictionAvailable": False,
+                "authoritativeJurisdictionAllowed": False,
+                "jurisdictionStatus": "BLOCKED",
+                "postgisStatus": "UNAVAILABLE_NOT_PROMOTED",
+            },
+        )
+
+    mun_counts: dict[str, int] = {}
+    for mun in OFFICIAL_MUNICIPALITIES_SEED:
+        mun_counts[mun.province_id] = mun_counts.get(mun.province_id, 0) + 1
+
+    com_counts_by_prov: dict[str, int] = {}
+    com_counts_by_mun: dict[str, int] = {}
+    for com in OFFICIAL_COMMUNES_SEED:
+        com_counts_by_prov[com.province_id] = com_counts_by_prov.get(com.province_id, 0) + 1
+        com_counts_by_mun[com.municipality_id] = com_counts_by_mun.get(com.municipality_id, 0) + 1
+
+    province_summaries = [
+        {
+            "id": p.id,
+            "code": p.code,
+            "officialCode": p.official_code,
+            "name": p.name,
+            "legacyName": p.legacy_name,
+            "capital": p.capital,
+            "region": p.region,
+            "diplomaRef": p.diploma_ref,
+            "status": p.status,
+            "municipalityCount": mun_counts.get(p.id, 0),
+            "communeCount": com_counts_by_prov.get(p.id, 0),
+        }
+        for p in OFFICIAL_PROVINCES_SEED
+    ]
+    summary_by_id = {row["id"]: row for row in province_summaries}
+
+    selected_payload: dict[str, Any] | None = None
+    if province is not None and province.strip():
+        resolved_id = normalize_province_id(province)
+        if resolved_id is None or resolved_id not in summary_by_id:
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "code": "INVALID_PROVINCE_ID",
+                    "error": "Identificador de província inválido ou desconhecido.",
+                    "jurisdictionAvailable": False,
+                    "authoritativeJurisdictionAllowed": False,
+                },
+            )
+        selected_payload = {
+            "province": summary_by_id[resolved_id],
+            "municipalities": [
+                {
+                    "id": m.id,
+                    "provinceId": m.province_id,
+                    "officialCode": m.official_code,
+                    "name": m.name,
+                    "isProvincialSeat": m.is_provincial_seat,
+                    "diplomaRef": m.diploma_ref,
+                    "status": m.status,
+                    "communeCount": com_counts_by_mun.get(m.id, 0),
+                }
+                for m in OFFICIAL_MUNICIPALITIES_SEED
+                if m.province_id == resolved_id
+            ],
+            "communes": [
+                {
+                    "id": c.id,
+                    "municipalityId": c.municipality_id,
+                    "provinceId": c.province_id,
+                    "officialCode": c.official_code,
+                    "name": c.name,
+                    "diplomaRef": c.diploma_ref,
+                    "status": c.status,
+                }
+                for c in OFFICIAL_COMMUNES_SEED
+                if c.province_id == resolved_id
+            ],
+        }
+
+    # Official jurisdiction remains strictly blocked until OFFICIAL_IGCA + PostGIS 0009 validation.
+    data: dict[str, Any] = {
+        "seedOrigin": TERRITORIAL_SEED_ORIGIN,
+        "datasetVersion": geo_state.dataset_version or TERRITORIAL_DATASET_VERSION,
+        "srid": TERRITORIAL_SRID,
+        "geometryStatus": TERRITORIAL_GEOMETRY_STATUS,
+        "sourceStatus": geo_state.source_status,
+        "authoritativeJurisdictionAllowed": False,
+        "jurisdictionAvailable": False,
+        "jurisdictionStatus": "BLOCKED",
+        "postgisStatus": "UNAVAILABLE_NOT_PROMOTED",
+        "counts": {
+            "provinces": OFFICIAL_PROVINCES_COUNT,
+            "municipalities": OFFICIAL_MUNICIPALITIES_COUNT,
+            "communes": OFFICIAL_COMMUNES_COUNT,
+        },
+        "knownLimitations": list(TERRITORIAL_KNOWN_LIMITATIONS),
+        "provinces": province_summaries,
+    }
+    if selected_payload is not None:
+        data["selectedProvince"] = selected_payload
+
+    return _envelope(data)
+
 
 

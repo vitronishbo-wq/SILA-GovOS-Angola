@@ -190,7 +190,7 @@ export interface CommandDefinition {
   category: 'Navegação' | 'Operações' | 'Segurança' | 'Sistema';
   shortcut?: string;
   requiredPermission: Permission;
-  windowType: 'search' | 'document' | 'audit' | 'access' | 'status' | 'connectors' | 'workspace';
+  windowType: 'search' | 'document' | 'audit' | 'access' | 'status' | 'connectors' | 'workspace' | 'geo';
   available: boolean;
   description: string;
 }
@@ -313,6 +313,15 @@ export const COMMAND_CATALOG: CommandDefinition[] = [
     windowType: 'workspace',
     available: true,
     description: 'Abrir workspace analítico isolado de dossiers, grafo e linha temporal.',
+  },
+  {
+    id: 'open-geo',
+    label: 'Inteligência Territorial (GEO)',
+    category: 'Operações',
+    requiredPermission: 'search:execute',
+    windowType: 'geo',
+    available: true,
+    description: 'Abrir mapa situacional provisório das 21 províncias (PROVISIONAL_DERIVED).',
   },
   {
     id: 'open-status',

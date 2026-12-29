@@ -1218,6 +1218,15 @@ export const apiClient = {
     const raw = await requestJson<unknown>('/api/preview/dossiers', { timeoutMs });
     return validateDossierPreviewListResponse(raw);
   },
+  getGeoCatalog: async (province?: string, timeoutMs = 8000) => {
+    const qs = province && province.trim()
+      ? `?province=${encodeURIComponent(province.trim())}`
+      : '';
+    return requestJson<import('../types/sinse').GeoCatalogResponse>(
+      `/api/geo/catalog${qs}`,
+      { timeoutMs },
+    );
+  },
 
   createDossierPreview: (payload: Record<string, unknown>, timeoutMs = 8000) =>
     requestJson<FailClosed503Response>('/api/preview/dossiers', {

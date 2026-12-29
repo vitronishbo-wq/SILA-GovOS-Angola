@@ -139,6 +139,17 @@ export function SearchWindowBody({
   }, [tab, canMetadata, canCrossLink]);
 
   useEffect(() => {
+    if (initialQuery !== undefined) {
+      setQuery(initialQuery);
+    }
+  }, [initialQuery]);
+
+  useEffect(() => {
+    const resolved = resolveSearchWindowTab(initialTab, canMetadata, canCrossLink);
+    setTab(resolved);
+  }, [initialTab, canMetadata, canCrossLink]);
+
+  useEffect(() => {
     if (!canSearch) {
       searchSeqRef.current += 1;
       docSeqRef.current += 1;

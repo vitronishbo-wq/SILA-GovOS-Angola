@@ -74,6 +74,7 @@ export interface RouteSupport {
   fastapiConnectors: boolean;
   fastapiOsintAndTriage: boolean;
   fastapiDossiers: boolean;
+  fastapiGeoCatalog: boolean;
   expressPreviewOsint: boolean;
   expressPreviewDossiers: boolean;
 }
@@ -131,6 +132,7 @@ export const ROUTE_OWNERSHIP_MATRIX: {
     { method: 'GET', path: '/api/connectors/status' },
     { method: 'GET', path: '/api/dossiers' },
     { method: 'GET', path: '/api/dossiers/:param' },
+    { method: 'GET', path: '/api/geo/catalog' },
     { method: 'GET', path: '/api/triage' },
     { method: 'PATCH', path: '/api/dossiers/:param' },
     { method: 'POST', path: '/api/connectors/:param/query' },
@@ -168,6 +170,7 @@ export function resolveRouteSupport(runtime: BackendRuntime): RouteSupport {
     fastapiConnectors: runtime === 'fastapi-postgresql',
     fastapiOsintAndTriage: runtime === 'fastapi-postgresql',
     fastapiDossiers: runtime === 'fastapi-postgresql',
+    fastapiGeoCatalog: runtime === 'fastapi-postgresql',
     expressPreviewOsint: runtime === 'node-preview',
     expressPreviewDossiers: runtime === 'node-preview',
   };

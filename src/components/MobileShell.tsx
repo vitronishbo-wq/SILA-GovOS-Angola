@@ -12,6 +12,7 @@ import {
   KeyRound,
   Lock,
   LogOut,
+  MapPin,
   Menu,
   Plug,
   ScrollText,
@@ -24,6 +25,7 @@ import { AccessControlView, useAccessControl } from './AccessControl';
 import { AuditServiceView } from './AuditService';
 import { ConnectorsPanel } from './ConnectorsPanel';
 import { DossiersWorkspacePanel } from './DossiersWorkspacePanel';
+import { GeoSituationalPanel } from './GeoSituationalPanel';
 import { SystemStatusView } from './SystemStatus';
 import { DocumentWindowBody, SearchWindowBody } from './WindowManager';
 import type { OperationalWindow, Permission, WindowType } from '../types/sinse';
@@ -31,7 +33,7 @@ import type { OperationalWindow, Permission, WindowType } from '../types/sinse';
 interface MobileShellProps {
   windows: OperationalWindow[];
   activeWindowId: string | null;
-  onSelectWindow: (type: WindowType) => void;
+  onSelectWindow: (type: WindowType, payload?: OperationalWindow['payload']) => void;
   onShowHome: () => void;
   onCloseWindow: (id: string) => void;
   onOpenCommandSearch: () => void;
@@ -57,6 +59,15 @@ const MORE_ITEMS: MoreMenuItem[] = [
     permission: 'search:execute',
     action: 'window',
     windowType: 'connectors',
+  },
+  {
+    id: 'geo',
+    label: 'Territorial (GEO)',
+    description: 'Mapa situacional provisório (21 províncias)',
+    icon: MapPin,
+    permission: 'search:execute',
+    action: 'window',
+    windowType: 'geo',
   },
   {
     id: 'document',
@@ -232,7 +243,14 @@ export function MobileShell({
           className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[#14161a]"
         >
           {activeWindow.type === 'search' && (
-            <SearchWindowBody initialQuery={activeWindow.payload?.initialQuery} />
+            <SearchWindowBody
+              initialQuery={activeWindow.payload?.initialQuery}
+              initialTab={activeWindow.payload?.initialSearchTab}
+              initialCorrelationKeys={activeWindow.payload?.initialCorrelationKeys}
+              initialEntityType={activeWindow.payload?.initialEntityType}
+              initialEntityRef={activeWindow.payload?.initialEntityRef}
+              onOpenWindow={onSelectWindow}
+            />
           )}
           {activeWindow.type === 'document' && (
             <DocumentWindowBody
@@ -248,7 +266,7 @@ export function MobileShell({
           {activeWindow.type === 'status' && <SystemStatusView scope="operational" />}
           {activeWindow.type === 'connectors' && (
             <div className="h-full flex flex-col overflow-hidden" data-window="ConnectorsTriageWindow">
-              <ConnectorsPanel />
+              <ConnectorsPanel onOpenWindow={onSelectWindow} />
             </div>
           )}
           {activeWindow.type === 'workspace' && (
@@ -256,7 +274,17 @@ export function MobileShell({
               className="h-full flex flex-col overflow-auto sinse-scroll p-3"
               data-window="GothamWorkspaceWindow"
             >
-              <DossiersWorkspacePanel defaultExpanded />
+              <DossiersWorkspacePanel
+                defaultExpanded
+                initialDossierId={activeWindow.payload?.initialDossierId}
+                initialCorrelationContext={activeWindow.payload?.correlationContext}
+                onOpenWindow={onSelectWindow}
+              />
+            </div>
+          )}
+          {activeWindow.type === 'geo' && (
+            <div className="h-full flex flex-col overflow-hidden" data-window="GeoSituationalWindow">
+              <GeoSituationalPanel onOpenWindow={onSelectWindow} />
             </div>
           )}
         </main>
