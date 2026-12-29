@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   Activity,
+  Bell,
   ChevronDown,
   ChevronRight,
   Command,
@@ -87,6 +88,15 @@ const TREE_GROUPS: TreeGroup[] = [
         action: 'window',
         windowType: 'geo',
         description: 'Mapa situacional provisório (21 províncias)',
+      },
+      {
+        id: 'watchlists',
+        label: 'Watchlists & Alertas',
+        icon: Bell,
+        permission: 'metadata:read',
+        action: 'window',
+        windowType: 'watchlists',
+        description: 'Monitorização incremental por cursor',
       },
     ],
   },

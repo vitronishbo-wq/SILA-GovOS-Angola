@@ -160,7 +160,8 @@ export type WindowType =
   | 'status'
   | 'connectors'
   | 'workspace'
-  | 'geo';
+  | 'geo'
+  | 'watchlists';
 
 export interface CorrelationHandoffMatch {
   rule_id: string;
@@ -828,4 +829,126 @@ export interface GeoCatalogResponse {
   };
 }
 
+export type WatchlistStatus = 'ACTIVO' | 'PAUSADO' | 'BLOQUEADO' | 'ERRO';
+export type AlertStatus = 'PROCESSAMENTO' | 'ENTREGUE' | 'BLOQUEADO' | 'ERRO';
+export type WatchlistSeverity = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+export type WatchlistEntityType = '' | 'processo' | 'infraestrutura' | 'documento' | 'evento';
+export type WatchlistScope = 'all' | 'documents' | 'events' | 'metadata';
 
+export interface WatchlistRecord {
+  id: string;
+  name: string;
+  keywords: string[];
+  entityType: WatchlistEntityType;
+  scope: WatchlistScope;
+  severity: WatchlistSeverity;
+  intervalSeconds: number;
+  status: WatchlistStatus;
+  statusReason: string | null;
+  version: number;
+  clientRequestId: string | null;
+  classificationRank: number;
+  classificationLevel: string;
+  isSynthetic: boolean;
+  storageMode: 'in-memory-preview' | 'postgresql';
+  matchCount: number;
+  lastEvaluatedAt: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface WatchlistVersionEntry {
+  version: number;
+  changeType: 'created' | 'updated' | 'toggled' | 'blocked' | 'recovered';
+  changedBy: string;
+  changedAt: string;
+  snapshot: WatchlistRecord;
+}
+
+export interface WatchlistAlertRecord {
+  id: string;
+  seq: number;
+  dedupeKey: string;
+  watchlistId: string;
+  watchlistName: string;
+  severity: WatchlistSeverity;
+  status: AlertStatus;
+  statusReason: string | null;
+  sourceRecordId: string;
+  sourceRecordKey: string;
+  sourceRecordVersion: number;
+  matchedTerms: string[];
+  summary: string;
+  classificationRank: number;
+  classificationLevel: string;
+  isSynthetic: boolean;
+  storageMode: 'in-memory-preview' | 'postgresql';
+  createdAt: string;
+  deliveredAt: string | null;
+  deliveryCount: number;
+  acknowledgedAt: string | null;
+  acknowledgedBy: string | null;
+  ackNote: string | null;
+}
+
+export interface WatchlistDetailRecord extends WatchlistRecord {
+  recentAlerts: WatchlistAlertRecord[];
+  versionHistory: WatchlistVersionEntry[];
+}
+
+export interface WatchlistCreatePayload {
+  name: string;
+  keywords: string[];
+  entityType?: WatchlistEntityType;
+  scope?: WatchlistScope;
+  severity?: WatchlistSeverity;
+  intervalSeconds?: number;
+  clientRequestId?: string;
+  classificationRank?: number;
+  classificationLevel?: string;
+}
+
+export interface WatchlistUpdatePayload {
+  name?: string;
+  keywords?: string[];
+  entityType?: WatchlistEntityType;
+  scope?: WatchlistScope;
+  severity?: WatchlistSeverity;
+  intervalSeconds?: number;
+  classificationRank?: number;
+  classificationLevel?: string;
+}
+
+export interface WatchlistListMeta {
+  total: number;
+  limit: number;
+  offset: number;
+  storageMode: string;
+  isSynthetic: boolean;
+  clearanceCeiling: string;
+  clearanceLockedReason: string | null;
+  deliveryMode: string;
+  serverTime: string;
+}
+
+export interface WatchlistAlertFeedMeta {
+  nextCursor: number;
+  highWaterSeq: number;
+  hasMore: boolean;
+  total: number;
+  storageMode: string;
+  isSynthetic: boolean;
+  clearanceCeiling: string;
+  clearanceLockedReason: string | null;
+  deliveryMode: string;
+  serverTime: string;
+}
+
+export interface WatchlistEvaluationResult {
+  watchlist: WatchlistRecord;
+  createdAlerts: WatchlistAlertRecord[];
+  deduplicatedCount: number;
+  evaluatedRecords: number;
+}

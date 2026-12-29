@@ -25,6 +25,7 @@ import { AuditServiceView } from './AuditService';
 import { ConnectorsPanel } from './ConnectorsPanel';
 import { DossiersWorkspacePanel } from './DossiersWorkspacePanel';
 import { GeoSituationalPanel } from './GeoSituationalPanel';
+import { WatchlistsPanel } from './WatchlistsPanel';
 import {
   OBJECT_STORAGE_STATUS,
   SearchWindowBody,
@@ -1260,6 +1261,11 @@ export function WindowManager({
               {win.type === 'geo' && (
                 <div className="h-full flex flex-col overflow-hidden" data-window="GeoSituationalWindow">
                   <GeoSituationalPanel onOpenWindow={onOpenWindow} />
+                </div>
+              )}
+              {win.type === 'watchlists' && (
+                <div className="h-full flex flex-col overflow-hidden" data-window="WatchlistsWindow">
+                  <WatchlistsPanel />
                 </div>
               )}
             </div>

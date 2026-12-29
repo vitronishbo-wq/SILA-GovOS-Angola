@@ -613,9 +613,9 @@ class B3AbacTearLineDisclosureTests(unittest.TestCase):
         self.assertEqual(ctx_store.exception.error_code, DOSSIER_STORAGE_NOT_CONFIGURED)
         self.assertEqual(ctx_store.exception.http_status, 503)
 
-        # Verify exact protected invariants (41 protected / 50 total + UnconfiguredClearanceProvider).
-        self.assertEqual(len(PROTECTED_RESOURCE_POLICIES), 42)
-        self.assertEqual(len(ROUTE_ACCESS_MATRIX), 51)
+        # Verify exact protected invariants (50 protected / 59 total + UnconfiguredClearanceProvider).
+        self.assertEqual(len(PROTECTED_RESOURCE_POLICIES), 50)
+        self.assertEqual(len(ROUTE_ACCESS_MATRIX), 59)
         main_src = (ROOT / "backend" / "app" / "main.py").read_text(encoding="utf-8")
         self.assertIn("CLEARANCE_PROVIDER: ClearanceProvider = UnconfiguredClearanceProvider()", main_src)
         # Ensure disclosure module remains pure stdlib (no fastapi/sqlalchemy/psycopg/urllib imports).

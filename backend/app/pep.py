@@ -145,6 +145,14 @@ PROTECTED_RESOURCE_POLICIES: Final[dict[tuple[str, str], ResourceAttributes]] = 
     ("GET", "/api/media"): _public_resource("api:media:list", "documents:read"),
     ("GET", "/api/media/{asset_id}"): _public_resource("api:media:read", "documents:read"),
     ("POST", "/api/media/{asset_id}/promote"): _public_resource("api:media:promote", "metadata:write"),
+    ("GET", "/api/watchlists"): _public_resource("api:watchlists:list", "metadata:read"),
+    ("POST", "/api/watchlists"): _public_resource("api:watchlists:create", "metadata:write"),
+    ("GET", "/api/watchlists/alerts"): _public_resource("api:watchlists:alerts:poll", "metadata:read"),
+    ("POST", "/api/watchlists/alerts/{alert_id}/ack"): _public_resource("api:watchlists:alerts:ack", "metadata:write"),
+    ("GET", "/api/watchlists/{watchlist_id}"): _public_resource("api:watchlists:read", "metadata:read"),
+    ("PATCH", "/api/watchlists/{watchlist_id}"): _public_resource("api:watchlists:update", "metadata:write"),
+    ("POST", "/api/watchlists/{watchlist_id}/toggle"): _public_resource("api:watchlists:toggle", "metadata:write"),
+    ("POST", "/api/watchlists/{watchlist_id}/evaluate"): _public_resource("api:watchlists:evaluate", "metadata:write"),
 }
 
 # Closed registry for direct connector service execution (prevents service bypass).
@@ -175,7 +183,7 @@ class RouteAccessPolicy:
     audit_mode: str
 
 
-# Explicit, exhaustive access matrix for all 50 FastAPI route registrations.
+# Explicit, exhaustive access matrix for all 59 FastAPI route registrations.
 # Public routes are declared explicitly — never inferred from missing clearance.
 # Categories:
 #   - public_unauthenticated: health/status/contract endpoints (no session, no clearance)
@@ -235,6 +243,14 @@ ROUTE_ACCESS_MATRIX: Final[dict[tuple[str, str], RouteAccessPolicy]] = {
     ("GET", "/api/media"): RouteAccessPolicy("protected_public", "documents:read", CLEARANCE_PUBLICO, (), "pre_op_mandatory"),
     ("GET", "/api/media/{asset_id}"): RouteAccessPolicy("protected_public", "documents:read", CLEARANCE_PUBLICO, (), "pre_op_mandatory"),
     ("POST", "/api/media/{asset_id}/promote"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
+    ("GET", "/api/watchlists"): RouteAccessPolicy("protected_public", "metadata:read", CLEARANCE_PUBLICO, (), "pre_op_mandatory"),
+    ("POST", "/api/watchlists"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
+    ("GET", "/api/watchlists/alerts"): RouteAccessPolicy("protected_public", "metadata:read", CLEARANCE_PUBLICO, (), "pre_op_mandatory"),
+    ("POST", "/api/watchlists/alerts/{alert_id}/ack"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
+    ("GET", "/api/watchlists/{watchlist_id}"): RouteAccessPolicy("protected_public", "metadata:read", CLEARANCE_PUBLICO, (), "pre_op_mandatory"),
+    ("PATCH", "/api/watchlists/{watchlist_id}"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
+    ("POST", "/api/watchlists/{watchlist_id}/toggle"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
+    ("POST", "/api/watchlists/{watchlist_id}/evaluate"): RouteAccessPolicy("protected_public", "metadata:write", CLEARANCE_PUBLICO, (), "pre_and_post_atomic"),
 }
 
 

@@ -177,7 +177,14 @@ export interface AuditEvent {
     | 'MEDIA_DUPLICATE_DETECTED'
     | 'MEDIA_PROMOTION_DENIED'
     | 'MEDIA_VIEWED'
-    | 'MEDIA_LIST_VIEWED';
+    | 'MEDIA_LIST_VIEWED'
+    | 'WATCHLIST_CREATED'
+    | 'WATCHLIST_UPDATED'
+    | 'WATCHLIST_TOGGLED'
+    | 'WATCHLIST_EVALUATED'
+    | 'WATCHLIST_ALERTS_DELIVERED'
+    | 'WATCHLIST_ALERT_ACKED'
+    | 'WATCHLIST_REJECTED';
   actor: string;
   outcome: 'ALLOWED' | 'DENIED' | 'INFO';
   ip: string;
@@ -190,7 +197,7 @@ export interface CommandDefinition {
   category: 'Navegação' | 'Operações' | 'Segurança' | 'Sistema';
   shortcut?: string;
   requiredPermission: Permission;
-  windowType: 'search' | 'document' | 'audit' | 'access' | 'status' | 'connectors' | 'workspace' | 'geo';
+  windowType: 'search' | 'document' | 'audit' | 'access' | 'status' | 'connectors' | 'workspace' | 'geo' | 'watchlists';
   available: boolean;
   description: string;
 }
@@ -322,6 +329,15 @@ export const COMMAND_CATALOG: CommandDefinition[] = [
     windowType: 'geo',
     available: true,
     description: 'Abrir mapa situacional provisório das 21 províncias (PROVISIONAL_DERIVED).',
+  },
+  {
+    id: 'open-watchlists',
+    label: 'Watchlists & Alertas',
+    category: 'Operações',
+    requiredPermission: 'metadata:read',
+    windowType: 'watchlists',
+    available: true,
+    description: 'Gerir watchlists e receber alertas incrementais por cursor.',
   },
   {
     id: 'open-status',

@@ -46,6 +46,7 @@ import {
 import { registerOsintPreviewRoutes } from './server/connectorsPreview.js';
 import { registerDossierPreviewRoutes } from './server/dossiersPreview.js';
 import { registerMediaPreviewRoutes, type MediaPreviewService } from './server/mediaPreview.js';
+import { registerWatchlistRoutes } from './server/watchlists.js';
 import {
   buildStorageUnavailablePayload,
   isEligibleForOperationalSearch,
@@ -1081,6 +1082,9 @@ export function createApp(
 
   // 18. Controlled vertical slice: PDF media reception (EPHEMERAL, fail-closed)
   registerMediaPreviewRoutes(app, { store, repo, mediaService: injectedMediaService });
+
+  // 19. Watchlists & Alerts preview routes (cursor polling, deduplication, live RBAC)
+  registerWatchlistRoutes(app, { store, repo });
 
   // Reject unknown API endpoints with JSON 404
   app.use('/api', (_req, res) => {

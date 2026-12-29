@@ -30,9 +30,9 @@ def _extract_revision_meta(py_file: Path) -> tuple[str | None, str | None]:
 
 
 class AlembicChainAndCandidateTest(unittest.TestCase):
-    def test_active_alembic_head_is_strictly_0008(self) -> None:
+    def test_active_alembic_head_is_strictly_0009(self) -> None:
         files = sorted(p for p in VERSIONS_DIR.glob("*.py") if not p.name.startswith("__"))
-        self.assertEqual(len(files), 8, f"Unexpected active Alembic revisions: {[f.name for f in files]}")
+        self.assertEqual(len(files), 9, f"Unexpected active Alembic revisions: {[f.name for f in files]}")
 
         revisions: dict[str, str | None] = {}
         for py_file in files:
@@ -43,7 +43,8 @@ class AlembicChainAndCandidateTest(unittest.TestCase):
 
         parents = {down for down in revisions.values() if down is not None}
         heads = sorted(set(revisions.keys()) - parents)
-        self.assertEqual(heads, ["0008_role_permission_bootstrap"])
+        self.assertEqual(heads, ["0009_watchlists_outbox_persistence"])
+        self.assertEqual(revisions["0009_watchlists_outbox_persistence"], "0008_role_permission_bootstrap")
         self.assertEqual(revisions["0008_role_permission_bootstrap"], "0007_media_assets_persistence")
         self.assertEqual(revisions["0007_media_assets_persistence"], "0006_dossiers_triage")
         self.assertEqual(revisions["0006_dossiers_triage"], "0005_audit_events_append_only")
@@ -83,16 +84,18 @@ class AlembicChainAndCandidateTest(unittest.TestCase):
         self.assertIn("chk_audit_events_outcome", models_src)
         self.assertIn("outcome IN ('ALLOWED', 'DENIED', 'INFO')", models_src)
 
-    def test_promoted_linear_chain_0001_to_0008_single_head(self) -> None:
+    def test_promoted_linear_chain_0001_to_0009_single_head(self) -> None:
         candidate_dir = ROOT / "backend" / "alembic" / "versions_candidate"
         promoted_audit = VERSIONS_DIR / "0005_audit_events_append_only.py"
         promoted_dossiers = VERSIONS_DIR / "0006_dossiers_triage.py"
         promoted_media = VERSIONS_DIR / "0007_media_assets_persistence.py"
         promoted_rbac = VERSIONS_DIR / "0008_role_permission_bootstrap.py"
+        promoted_watchlists = VERSIONS_DIR / "0009_watchlists_outbox_persistence.py"
         self.assertTrue(promoted_audit.is_file())
         self.assertTrue(promoted_dossiers.is_file())
         self.assertTrue(promoted_media.is_file())
         self.assertTrue(promoted_rbac.is_file())
+        self.assertTrue(promoted_watchlists.is_file())
         self.assertFalse((candidate_dir / "0005_audit_events_append_only.py").exists())
         self.assertFalse((candidate_dir / "0005_dossiers_triage.py").exists())
         self.assertFalse((candidate_dir / "0006_dossiers_triage.py").exists())
@@ -110,9 +113,11 @@ class AlembicChainAndCandidateTest(unittest.TestCase):
         self.assertIn("Revises: 0006_dossiers_triage", media_src)
         rbac_src = promoted_rbac.read_text(encoding="utf-8")
         self.assertIn("Revises: 0007_media_assets_persistence", rbac_src)
+        watchlists_src = promoted_watchlists.read_text(encoding="utf-8")
+        self.assertIn("Revises: 0008_role_permission_bootstrap", watchlists_src)
 
         all_files = sorted(p for p in VERSIONS_DIR.glob("*.py") if not p.name.startswith("__"))
-        self.assertEqual(len(all_files), 8, f"Unexpected active Alembic files: {[f.name for f in all_files]}")
+        self.assertEqual(len(all_files), 9, f"Unexpected active Alembic files: {[f.name for f in all_files]}")
 
         revisions: dict[str, str | None] = {}
         for py_file in all_files:
@@ -131,7 +136,7 @@ class AlembicChainAndCandidateTest(unittest.TestCase):
 
         parents = {down for down in revisions.values() if down is not None}
         heads = sorted(set(revisions.keys()) - parents)
-        self.assertEqual(heads, ["0008_role_permission_bootstrap"])
+        self.assertEqual(heads, ["0009_watchlists_outbox_persistence"])
 
         # Walk from single head back to root and verify zero cycles and exact linear order
         walked: list[str] = []
@@ -155,6 +160,7 @@ class AlembicChainAndCandidateTest(unittest.TestCase):
                 "0006_dossiers_triage",
                 "0007_media_assets_persistence",
                 "0008_role_permission_bootstrap",
+                "0009_watchlists_outbox_persistence",
             ],
         )
 

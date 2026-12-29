@@ -47,6 +47,7 @@ function extractExpressRoutes(): Set<string> {
     path.join(ROOT, 'server', 'connectorsPreview.ts'),
     path.join(ROOT, 'server', 'dossiersPreview.ts'),
     path.join(ROOT, 'server', 'mediaPreview.ts'),
+    path.join(ROOT, 'server', 'watchlists.ts'),
   ];
   const routes = new Set<string>();
   const re = /app\.(get|post|put|patch|delete)\(\s*'([^']+)'/g;
@@ -62,7 +63,7 @@ function extractExpressRoutes(): Set<string> {
   return routes;
 }
 
-test('route ownership matrix matches actual FastAPI and Express routes (31 shared, 20 FastAPI-only, 7 Express-only)', () => {
+test('route ownership matrix matches actual FastAPI and Express routes (31 shared, 28 FastAPI-only, 15 Express-only)', () => {
   const fastapiRoutes = extractFastApiRoutes();
   const expressRoutes = extractExpressRoutes();
 
@@ -75,8 +76,8 @@ test('route ownership matrix matches actual FastAPI and Express routes (31 share
   const expectedExpressOnly = ROUTE_OWNERSHIP_MATRIX.expressOnly.map((r) => formatKey(r.method, r.path)).sort();
 
   assert.equal(actualShared.length, 31);
-  assert.equal(actualFastApiOnly.length, 20);
-  assert.equal(actualExpressOnly.length, 7);
+  assert.equal(actualFastApiOnly.length, 28);
+  assert.equal(actualExpressOnly.length, 15);
 
   assert.deepEqual(actualShared, expectedShared);
   assert.deepEqual(actualFastApiOnly, expectedFastApiOnly);
@@ -94,24 +95,30 @@ test('runtime classifier and route support gate exclusive routes cleanly', () =>
     fastapiOsintAndTriage: false,
     fastapiDossiers: false,
     fastapiGeoCatalog: false,
+    fastapiWatchlists: false,
     expressPreviewOsint: true,
     expressPreviewDossiers: true,
+    expressPreviewWatchlists: true,
   });
   assert.deepEqual(resolveRouteSupport('fastapi-postgresql'), {
     fastapiConnectors: true,
     fastapiOsintAndTriage: true,
     fastapiDossiers: true,
     fastapiGeoCatalog: true,
+    fastapiWatchlists: true,
     expressPreviewOsint: false,
     expressPreviewDossiers: false,
+    expressPreviewWatchlists: false,
   });
   assert.deepEqual(resolveRouteSupport('unknown'), {
     fastapiConnectors: false,
     fastapiOsintAndTriage: false,
     fastapiDossiers: false,
     fastapiGeoCatalog: false,
+    fastapiWatchlists: false,
     expressPreviewOsint: false,
     expressPreviewDossiers: false,
+    expressPreviewWatchlists: false,
   });
 });
 

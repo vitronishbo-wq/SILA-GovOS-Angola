@@ -49,6 +49,7 @@ export const WINDOW_DEFAULTS: Record<
   connectors: { title: 'Conectores & Triagem', width: 780, height: 560, permission: 'search:execute' },
   workspace: { title: 'Dossiers, Grafo & Linha Temporal', width: 900, height: 580, permission: 'search:execute' },
   geo: { title: 'Inteligência Territorial (GEO)', width: 960, height: 620, permission: 'search:execute' },
+  watchlists: { title: 'Watchlists & Alertas', width: 760, height: 500, permission: 'metadata:read', singleton: true },
 };
 
 /**

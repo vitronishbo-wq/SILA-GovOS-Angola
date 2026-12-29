@@ -42,9 +42,19 @@ import type {
   SessionResponse,
   SystemStatusData,
   TaskJob,
+  WatchlistAlertFeedMeta,
+  WatchlistAlertRecord,
+  WatchlistCreatePayload,
+  WatchlistDetailRecord,
+  WatchlistEvaluationResult,
+  WatchlistListMeta,
+  WatchlistRecord,
+  WatchlistStatus,
+  WatchlistUpdatePayload,
+  AlertStatus,
 } from '../types/sinse';
 import { CONNECTOR_STATUS_VALUES } from './connectorErrors';
-import { buildApiUrl } from './runtime';
+import { buildApiUrl, getCachedBackendRuntime, type BackendRuntime } from './runtime';
 
 export { buildApiUrl };
 
@@ -1352,7 +1362,379 @@ export const apiClient = {
         timeoutMs,
       },
     ),
+
+  listWatchlists: async (
+    options?: { status?: WatchlistStatus; q?: string; limit?: number; offset?: number; runtime?: BackendRuntime },
+    timeoutMs = 8000,
+  ): Promise<ApiEnvelope<WatchlistRecord[]> & { meta: WatchlistListMeta }> => {
+    const base = resolveWatchlistsBasePath(options?.runtime);
+    const params = new URLSearchParams();
+    if (options?.status) params.set('status', options.status);
+    if (options?.q?.trim()) params.set('q', options.q.trim());
+    if (options?.limit !== undefined) params.set('limit', String(options.limit));
+    if (options?.offset !== undefined) params.set('offset', String(options.offset));
+    const qs = params.toString();
+    const raw = await requestJson<unknown>(
+      `${base}${qs ? `?${qs}` : ''}`,
+      { timeoutMs },
+    );
+    return validateWatchlistListResponse(raw);
+  },
+
+  getWatchlist: async (
+    id: string,
+    timeoutMs = 8000,
+    runtime?: BackendRuntime,
+  ): Promise<ApiEnvelope<WatchlistDetailRecord>> => {
+    const base = resolveWatchlistsBasePath(runtime);
+    const raw = await requestJson<unknown>(
+      `${base}/${encodeURIComponent(id)}`,
+      { timeoutMs },
+    );
+    return validateWatchlistEnvelope(raw, 'detail') as ApiEnvelope<WatchlistDetailRecord>;
+  },
+
+  createWatchlist: async (
+    payload: WatchlistCreatePayload,
+    timeoutMs = 8000,
+    runtime?: BackendRuntime,
+  ): Promise<ApiEnvelope<WatchlistRecord>> => {
+    const base = resolveWatchlistsBasePath(runtime);
+    const raw = await requestJson<unknown>(base, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      timeoutMs,
+    });
+    return validateWatchlistEnvelope(raw, 'record') as ApiEnvelope<WatchlistRecord>;
+  },
+
+  updateWatchlist: async (
+    id: string,
+    payload: WatchlistUpdatePayload,
+    timeoutMs = 8000,
+    runtime?: BackendRuntime,
+  ): Promise<ApiEnvelope<WatchlistRecord>> => {
+    const base = resolveWatchlistsBasePath(runtime);
+    const raw = await requestJson<unknown>(
+      `${base}/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+        timeoutMs,
+      },
+    );
+    return validateWatchlistEnvelope(raw, 'record') as ApiEnvelope<WatchlistRecord>;
+  },
+
+  toggleWatchlist: async (
+    id: string,
+    active?: boolean,
+    timeoutMs = 8000,
+    runtime?: BackendRuntime,
+  ): Promise<ApiEnvelope<WatchlistRecord>> => {
+    const base = resolveWatchlistsBasePath(runtime);
+    const raw = await requestJson<unknown>(
+      `${base}/${encodeURIComponent(id)}/toggle`,
+      {
+        method: 'POST',
+        body: JSON.stringify(active === undefined ? {} : { active }),
+        timeoutMs,
+      },
+    );
+    return validateWatchlistEnvelope(raw, 'record') as ApiEnvelope<WatchlistRecord>;
+  },
+
+  evaluateWatchlist: async (
+    id: string,
+    timeoutMs = 8000,
+    runtime?: BackendRuntime,
+  ): Promise<ApiEnvelope<WatchlistEvaluationResult>> => {
+    const base = resolveWatchlistsBasePath(runtime);
+    const raw = await requestJson<unknown>(
+      `${base}/${encodeURIComponent(id)}/evaluate`,
+      {
+        method: 'POST',
+        timeoutMs,
+      },
+    );
+    return validateWatchlistEnvelope(raw, 'evaluation') as ApiEnvelope<WatchlistEvaluationResult>;
+  },
+
+  pollWatchlistAlerts: async (
+    options?: {
+      since?: number;
+      limit?: number;
+      status?: AlertStatus;
+      watchlistId?: string;
+      signal?: AbortSignal;
+      runtime?: BackendRuntime;
+    },
+    timeoutMs = 8000,
+  ): Promise<ApiEnvelope<WatchlistAlertRecord[]> & { meta: WatchlistAlertFeedMeta }> => {
+    const base = resolveWatchlistsBasePath(options?.runtime);
+    const since = options?.since ?? 0;
+    if (!Number.isInteger(since) || since < 0) {
+      throw new ApiError('Cursor since inválido.', 400, { code: 'INVALID_CURSOR' });
+    }
+    const params = new URLSearchParams({ since: String(since) });
+    if (options?.limit !== undefined) params.set('limit', String(options.limit));
+    if (options?.status) params.set('status', options.status);
+    if (options?.watchlistId) params.set('watchlistId', options.watchlistId);
+    const raw = await requestJson<unknown>(
+      `${base}/alerts?${params.toString()}`,
+      { timeoutMs, signal: options?.signal },
+    );
+    return validateWatchlistAlertFeedResponse(raw);
+  },
+
+  acknowledgeWatchlistAlert: async (
+    alertId: string,
+    note?: string,
+    timeoutMs = 8000,
+    runtime?: BackendRuntime,
+  ): Promise<ApiEnvelope<WatchlistAlertRecord>> => {
+    const base = resolveWatchlistsBasePath(runtime);
+    const raw = await requestJson<unknown>(
+      `${base}/alerts/${encodeURIComponent(alertId)}/ack`,
+      {
+        method: 'POST',
+        body: JSON.stringify(note ? { note } : {}),
+        timeoutMs,
+      },
+    );
+    return validateWatchlistEnvelope(raw, 'alert') as ApiEnvelope<WatchlistAlertRecord>;
+  },
 };
+
+const WATCHLIST_STORAGE_MODES_SET = new Set<string>(['in-memory-preview', 'postgresql']);
+const WATCHLIST_STATUS_SET = new Set<string>(['ACTIVO', 'PAUSADO', 'BLOQUEADO', 'ERRO']);
+const ALERT_STATUS_SET = new Set<string>(['PROCESSAMENTO', 'ENTREGUE', 'BLOQUEADO', 'ERRO']);
+
+export function resolveWatchlistsBasePath(runtime?: BackendRuntime | null): string {
+  const effective = runtime ?? getCachedBackendRuntime();
+  if (effective === 'fastapi-postgresql') {
+    return '/api/watchlists';
+  }
+  if (effective === 'node-preview') {
+    return '/api/preview/watchlists';
+  }
+  throw new ApiError('Runtime de watchlists indisponível ou não resolvido.', 503, {
+    code: 'RUNTIME_UNKNOWN',
+  });
+}
+
+function validateWatchlistProvenanceMeta(meta: Record<string, unknown>): {
+  storageMode: string;
+  isSynthetic: boolean;
+  clearanceCeiling: string;
+  clearanceLockedReason: string | null;
+  deliveryMode: string;
+  serverTime: string;
+} {
+  if (
+    typeof meta.storageMode !== 'string' ||
+    !WATCHLIST_STORAGE_MODES_SET.has(meta.storageMode) ||
+    typeof meta.isSynthetic !== 'boolean' ||
+    typeof meta.clearanceCeiling !== 'string' ||
+    !meta.clearanceCeiling.trim() ||
+    typeof meta.deliveryMode !== 'string' ||
+    !meta.deliveryMode.trim() ||
+    typeof meta.serverTime !== 'string' ||
+    !isValidUtcIso(meta.serverTime)
+  ) {
+    throw new ApiError('Metadados de proveniência ou credenciação ausentes na resposta de watchlists.', 502, {
+      code: 'INVALID_PROVENANCE',
+    });
+  }
+  const rawLocked = meta.clearanceLockedReason;
+  const lockedReason =
+    rawLocked === null
+      ? null
+      : typeof rawLocked === 'string' && rawLocked.trim()
+        ? rawLocked.trim()
+        : undefined;
+  if (lockedReason === undefined) {
+    throw new ApiError('Metadado clearanceLockedReason inválido na resposta de watchlists.', 502, {
+      code: 'INVALID_PROVENANCE',
+    });
+  }
+  if (meta.storageMode === 'in-memory-preview') {
+    if (!meta.isSynthetic) {
+      throw new ApiError('Watchlist em memória sem marcação isSynthetic=true.', 502, {
+        code: 'INVALID_PROVENANCE',
+      });
+    }
+    if (!lockedReason) {
+      throw new ApiError('Watchlist em memória sem motivo explícito de bloqueio de clearance.', 502, {
+        code: 'INVALID_PROVENANCE',
+      });
+    }
+  }
+  if (meta.storageMode === 'postgresql' && meta.isSynthetic) {
+    throw new ApiError('Resposta PostgreSQL de watchlists não pode declarar isSynthetic=true.', 502, {
+      code: 'INVALID_PROVENANCE',
+    });
+  }
+  return {
+    storageMode: meta.storageMode,
+    isSynthetic: meta.isSynthetic,
+    clearanceCeiling: meta.clearanceCeiling.trim().toUpperCase(),
+    clearanceLockedReason: lockedReason,
+    deliveryMode: meta.deliveryMode.trim(),
+    serverTime: meta.serverTime,
+  };
+}
+
+function assertWatchlistItemShape(entry: unknown, metaIsSynthetic: boolean): WatchlistRecord {
+  if (
+    !isPlainRecord(entry) ||
+    typeof entry.id !== 'string' ||
+    typeof entry.name !== 'string' ||
+    !Array.isArray(entry.keywords) ||
+    typeof entry.status !== 'string' ||
+    !WATCHLIST_STATUS_SET.has(entry.status) ||
+    typeof entry.classificationLevel !== 'string' ||
+    typeof entry.classificationRank !== 'number' ||
+    typeof entry.isSynthetic !== 'boolean'
+  ) {
+    throw new ApiError('Registo de watchlist fora do contrato.', 502, {
+      code: 'INVALID_ENVELOPE',
+    });
+  }
+  if (entry.isSynthetic !== metaIsSynthetic) {
+    throw new ApiError('Contradição de proveniência sintética no registo de watchlist.', 502, {
+      code: 'INVALID_PROVENANCE',
+    });
+  }
+  return entry as unknown as WatchlistRecord;
+}
+
+function assertAlertItemShape(entry: unknown, metaIsSynthetic: boolean): WatchlistAlertRecord {
+  if (
+    !isPlainRecord(entry) ||
+    typeof entry.id !== 'string' ||
+    typeof entry.seq !== 'number' ||
+    !Number.isInteger(entry.seq) ||
+    entry.seq < 1 ||
+    typeof entry.dedupeKey !== 'string' ||
+    typeof entry.status !== 'string' ||
+    !ALERT_STATUS_SET.has(entry.status) ||
+    typeof entry.classificationLevel !== 'string' ||
+    typeof entry.classificationRank !== 'number' ||
+    typeof entry.isSynthetic !== 'boolean'
+  ) {
+    throw new ApiError('Registo de alerta fora do contrato.', 502, {
+      code: 'INVALID_ENVELOPE',
+    });
+  }
+  if (entry.isSynthetic !== metaIsSynthetic) {
+    throw new ApiError('Contradição de proveniência sintética no alerta.', 502, {
+      code: 'INVALID_PROVENANCE',
+    });
+  }
+  return entry as unknown as WatchlistAlertRecord;
+}
+
+export function validateWatchlistEnvelope(
+  raw: unknown,
+  kind: 'record' | 'detail' | 'alert' | 'evaluation',
+): ApiEnvelope<unknown> {
+  if (!isPlainRecord(raw) || !isPlainRecord(raw.meta) || typeof raw.contractVersion !== 'string') {
+    throw new ApiError('Envelope de watchlists fora do contrato.', 502, {
+      code: 'INVALID_ENVELOPE',
+    });
+  }
+  const prov = validateWatchlistProvenanceMeta(raw.meta);
+  if (kind === 'record') {
+    assertWatchlistItemShape(raw.data, prov.isSynthetic);
+  } else if (kind === 'detail') {
+    assertWatchlistItemShape(raw.data, prov.isSynthetic);
+    const detail = raw.data as Record<string, unknown>;
+    if (!Array.isArray(detail.recentAlerts) || !Array.isArray(detail.versionHistory)) {
+      throw new ApiError('Detalhe de watchlist sem recentAlerts/versionHistory.', 502, {
+        code: 'INVALID_ENVELOPE',
+      });
+    }
+    detail.recentAlerts.forEach((a) => assertAlertItemShape(a, prov.isSynthetic));
+  } else if (kind === 'alert') {
+    assertAlertItemShape(raw.data, prov.isSynthetic);
+  } else if (kind === 'evaluation') {
+    if (!isPlainRecord(raw.data) || !Array.isArray(raw.data.createdAlerts)) {
+      throw new ApiError('Resultado de avaliação fora do contrato.', 502, {
+        code: 'INVALID_ENVELOPE',
+      });
+    }
+    assertWatchlistItemShape(raw.data.watchlist, prov.isSynthetic);
+    raw.data.createdAlerts.forEach((a) => assertAlertItemShape(a, prov.isSynthetic));
+  }
+  return {
+    contractVersion: raw.contractVersion,
+    requestId: typeof raw.requestId === 'string' ? raw.requestId : '',
+    data: raw.data,
+    meta: { ...raw.meta, ...prov },
+  };
+}
+
+export function validateWatchlistListResponse(
+  raw: unknown,
+): ApiEnvelope<WatchlistRecord[]> & { meta: WatchlistListMeta } {
+  if (!isPlainRecord(raw) || !Array.isArray(raw.data) || !isPlainRecord(raw.meta)) {
+    throw new ApiError('Resposta de watchlists fora do contrato.', 502, {
+      code: 'INVALID_ENVELOPE',
+    });
+  }
+  const prov = validateWatchlistProvenanceMeta(raw.meta);
+  const items = raw.data.map((entry) => assertWatchlistItemShape(entry, prov.isSynthetic));
+  return {
+    contractVersion: typeof raw.contractVersion === 'string' ? raw.contractVersion : '1.0.0',
+    requestId: typeof raw.requestId === 'string' ? raw.requestId : '',
+    data: items,
+    meta: {
+      total: typeof raw.meta.total === 'number' ? raw.meta.total : items.length,
+      limit: typeof raw.meta.limit === 'number' ? raw.meta.limit : 25,
+      offset: typeof raw.meta.offset === 'number' ? raw.meta.offset : 0,
+      ...prov,
+    },
+  };
+}
+
+export function validateWatchlistAlertFeedResponse(
+  raw: unknown,
+): ApiEnvelope<WatchlistAlertRecord[]> & { meta: WatchlistAlertFeedMeta } {
+  if (!isPlainRecord(raw) || !Array.isArray(raw.data) || !isPlainRecord(raw.meta)) {
+    throw new ApiError('Resposta do feed de alertas fora do contrato.', 502, {
+      code: 'INVALID_ENVELOPE',
+    });
+  }
+  const prov = validateWatchlistProvenanceMeta(raw.meta);
+  const nextCursor = raw.meta.nextCursor;
+  const highWaterSeq = raw.meta.highWaterSeq;
+  if (
+    typeof nextCursor !== 'number' ||
+    !Number.isInteger(nextCursor) ||
+    nextCursor < 0 ||
+    typeof highWaterSeq !== 'number' ||
+    !Number.isInteger(highWaterSeq) ||
+    highWaterSeq < 0
+  ) {
+    throw new ApiError('Cursor inválido recebido do feed de alertas.', 502, {
+      code: 'INVALID_CURSOR',
+    });
+  }
+  const items = raw.data.map((entry) => assertAlertItemShape(entry, prov.isSynthetic));
+  return {
+    contractVersion: typeof raw.contractVersion === 'string' ? raw.contractVersion : '1.0.0',
+    requestId: typeof raw.requestId === 'string' ? raw.requestId : '',
+    data: items,
+    meta: {
+      nextCursor,
+      highWaterSeq,
+      hasMore: Boolean(raw.meta.hasMore),
+      total: typeof raw.meta.total === 'number' ? raw.meta.total : items.length,
+      ...prov,
+    },
+  };
+}
 
 export interface CorrelationCriteria {
   keys?: string[];

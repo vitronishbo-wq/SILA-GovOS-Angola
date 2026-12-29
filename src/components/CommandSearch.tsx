@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  Bell,
   FileText,
   GitBranch,
   KeyRound,
@@ -69,6 +70,8 @@ function getWindowIcon(type: WindowType) {
       return GitBranch;
     case 'geo':
       return MapPin;
+    case 'watchlists':
+      return Bell;
   }
 }
 

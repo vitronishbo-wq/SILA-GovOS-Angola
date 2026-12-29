@@ -181,10 +181,10 @@ jobs:
           SQL
           }
 
-          # 1. Head linear único == 0008_role_permission_bootstrap
+          # 1. Head linear único == 0009_watchlists_outbox_persistence
           HEADS_OUT="$(cd backend && DATABASE_URL="${TEST_SA}" alembic -c alembic.ini heads | awk 'NF {print $1}')"
-          if [ "${HEADS_OUT}" != "0008_role_permission_bootstrap" ]; then
-            echo "FAIL: Head Alembic inesperado (esperado 0008_role_permission_bootstrap, obtido '${HEADS_OUT}')." >&2
+          if [ "${HEADS_OUT}" != "0009_watchlists_outbox_persistence" ]; then
+            echo "FAIL: Head Alembic inesperado (esperado 0009_watchlists_outbox_persistence, obtido '${HEADS_OUT}')." >&2
             exit 1
           fi
 
@@ -330,6 +330,9 @@ jobs:
           engine.dispose()
           print("PASS: [PG16] Re-upgrade 0007->0008 confirmou 30/30 pares ROLE_MATRIX")
           PY
+
+      - name: Verify Watchlists, Outbox, Dead-Letter & SKIP LOCKED (0009) on PostgreSQL 16
+        run: bash scripts/verify_watchlists_pg16.sh
 
 
   verify-postgis-ephemeral:

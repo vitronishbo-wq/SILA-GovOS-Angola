@@ -11,7 +11,9 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Identity,
     Index,
+    Integer,
     SmallInteger,
     String,
     Text,
@@ -138,6 +140,431 @@ class TaskJob(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     result_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+# ---------------------------------------------------------------------------
+# Incremental schema 0009_watchlists_outbox_persistence (active in versions/)
+# Strictly aligned with backend/alembic/versions/0009_watchlists_outbox_persistence.py
+# All foreign keys use ON DELETE RESTRICT. Zero TEXT[] / ARRAY / CASCADE.
+# ---------------------------------------------------------------------------
+
+
+class WatchlistModel(Base):
+    __tablename__ = "watchlists"
+    __table_args__ = (
+        CheckConstraint("id ~ '^[A-Za-z0-9._:-]{3,80}$'", name="chk_watchlists_id_format"),
+        CheckConstraint("length(btrim(name)) > 0", name="chk_watchlists_name_nonempty"),
+        CheckConstraint(
+            "scope IN ('all', 'metadata', 'documents', 'events')",
+            name="chk_watchlists_scope",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(keywords_json) = 'array' AND jsonb_array_length(keywords_json) BETWEEN 1 AND 32",
+            name="chk_watchlists_keywords_array",
+        ),
+        CheckConstraint(
+            "severity IN ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL')",
+            name="chk_watchlists_severity",
+        ),
+        CheckConstraint(
+            "status IN ('ACTIVO', 'PAUSADO', 'BLOQUEADO', 'ERRO')",
+            name="chk_watchlists_status",
+        ),
+        CheckConstraint("interval_seconds BETWEEN 5 AND 86400", name="chk_watchlists_interval_positive"),
+        CheckConstraint("version >= 1", name="chk_watchlists_version_positive"),
+        CheckConstraint("classification_rank BETWEEN 1 AND 4", name="chk_watchlists_classification_rank"),
+        CheckConstraint(
+            "length(btrim(created_by_actor)) > 0 AND length(btrim(updated_by_actor)) > 0",
+            name="chk_watchlists_actor_nonempty",
+        ),
+        CheckConstraint("isfinite(created_at_utc)", name="chk_watchlists_created_finite"),
+        CheckConstraint(
+            "isfinite(updated_at_utc) AND updated_at_utc >= created_at_utc",
+            name="chk_watchlists_updated_after_created",
+        ),
+        CheckConstraint(
+            "last_evaluated_at_utc IS NULL OR (isfinite(last_evaluated_at_utc) AND last_evaluated_at_utc >= created_at_utc)",
+            name="chk_watchlists_evaluated_after_created",
+        ),
+        UniqueConstraint("id", "is_synthetic", name="uq_watchlists_id_synthetic"),
+        ForeignKeyConstraint(
+            ["created_by_user_id"],
+            ["users.id"],
+            name="fk_watchlists_created_by_user",
+            ondelete="RESTRICT",
+        ),
+        Index(
+            "uq_watchlists_creator_client_request",
+            "created_by_actor",
+            "client_request_id",
+            unique=True,
+            postgresql_where=text("client_request_id IS NOT NULL"),
+        ),
+        Index("ix_watchlists_status_updated", "status", text("updated_at_utc DESC")),
+        Index("ix_watchlists_classification_rank", "classification_rank"),
+    )
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    scope: Mapped[str] = mapped_column(String(24), default="all", server_default=text("'all'"), nullable=False)
+    entity_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    keywords_json: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    severity: Mapped[str] = mapped_column(String(16), default="MEDIUM", server_default=text("'MEDIUM'"), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="ACTIVO", server_default=text("'ACTIVO'"), nullable=False)
+    status_reason: Mapped[str | None] = mapped_column(String(280), nullable=True)
+    interval_seconds: Mapped[int] = mapped_column(Integer, default=30, server_default=text("30"), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"), nullable=False)
+    classification_rank: Mapped[int] = mapped_column(SmallInteger, default=1, server_default=text("1"), nullable=False)
+    is_synthetic: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    client_request_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    created_by_actor: Mapped[str] = mapped_column(String(120), nullable=False)
+    updated_by_actor: Mapped[str] = mapped_column(String(120), nullable=False)
+    last_evaluated_at_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, server_default=text("now()"), nullable=False
+    )
+    updated_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, server_default=text("now()"), nullable=False
+    )
+
+
+class WatchlistVersionModel(Base):
+    __tablename__ = "watchlist_versions"
+    __table_args__ = (
+        CheckConstraint("version >= 1", name="chk_watchlist_versions_version_positive"),
+        CheckConstraint(
+            "change_type IN ('created', 'updated', 'toggled', 'blocked', 'recovered')",
+            name="chk_watchlist_versions_change_type",
+        ),
+        CheckConstraint("jsonb_typeof(snapshot_json) = 'object'", name="chk_watchlist_versions_snapshot_object"),
+        CheckConstraint("length(btrim(changed_by_actor)) > 0", name="chk_watchlist_versions_actor_nonempty"),
+        CheckConstraint("isfinite(changed_at_utc)", name="chk_watchlist_versions_changed_finite"),
+        UniqueConstraint("watchlist_id", "version", name="uq_watchlist_versions_wl_version"),
+        ForeignKeyConstraint(
+            ["watchlist_id"],
+            ["watchlists.id"],
+            name="fk_watchlist_versions_watchlist",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["changed_by_user_id"],
+            ["users.id"],
+            name="fk_watchlist_versions_user",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["audit_event_id"],
+            ["audit_events.id"],
+            name="fk_watchlist_versions_audit",
+            ondelete="RESTRICT",
+        ),
+        Index("ix_watchlist_versions_wl_changed", "watchlist_id", text("changed_at_utc DESC")),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    watchlist_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    change_type: Mapped[str] = mapped_column(String(24), nullable=False)
+    snapshot_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    changed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    changed_by_actor: Mapped[str] = mapped_column(String(120), nullable=False)
+    audit_event_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    changed_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, server_default=text("now()"), nullable=False
+    )
+
+
+class WatchlistAlertModel(Base):
+    __tablename__ = "watchlist_alerts"
+    __table_args__ = (
+        CheckConstraint("id ~ '^[A-Za-z0-9._:-]{3,80}$'", name="chk_watchlist_alerts_id_format"),
+        CheckConstraint("dedupe_key ~ '^[a-f0-9]{64}$'", name="chk_watchlist_alerts_dedupe_sha256"),
+        CheckConstraint(
+            "watchlist_version >= 1 AND source_record_version >= 1",
+            name="chk_watchlist_alerts_wl_version_positive",
+        ),
+        CheckConstraint(
+            "severity IN ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL')",
+            name="chk_watchlist_alerts_severity",
+        ),
+        CheckConstraint(
+            "status IN ('PROCESSAMENTO', 'ENTREGUE', 'BLOQUEADO', 'ERRO')",
+            name="chk_watchlist_alerts_status",
+        ),
+        CheckConstraint("jsonb_typeof(matched_terms_json) = 'array'", name="chk_watchlist_alerts_matched_array"),
+        CheckConstraint("length(btrim(summary)) > 0", name="chk_watchlist_alerts_summary_nonempty"),
+        CheckConstraint("classification_rank BETWEEN 1 AND 4", name="chk_watchlist_alerts_classification_rank"),
+        CheckConstraint("delivery_count >= 0", name="chk_watchlist_alerts_delivery_count_nonneg"),
+        CheckConstraint("isfinite(created_at_utc)", name="chk_watchlist_alerts_created_finite"),
+        CheckConstraint(
+            "status <> 'ENTREGUE' OR ("
+            "delivered_at_utc IS NOT NULL AND isfinite(delivered_at_utc)"
+            " AND delivered_at_utc >= created_at_utc AND delivery_count >= 1"
+            " AND delivery_audit_event_id IS NOT NULL)",
+            name="chk_watchlist_alerts_delivered_audited",
+        ),
+        CheckConstraint(
+            "(acknowledged_at_utc IS NULL AND acknowledged_by_actor IS NULL AND ack_audit_event_id IS NULL)"
+            " OR (acknowledged_at_utc IS NOT NULL AND isfinite(acknowledged_at_utc)"
+            " AND acknowledged_at_utc >= created_at_utc AND acknowledged_by_actor IS NOT NULL"
+            " AND length(btrim(acknowledged_by_actor)) > 0 AND ack_audit_event_id IS NOT NULL)",
+            name="chk_watchlist_alerts_ack_consistent",
+        ),
+        UniqueConstraint("seq", name="uq_watchlist_alerts_seq"),
+        UniqueConstraint("dedupe_key", name="uq_watchlist_alerts_dedupe_key"),
+        ForeignKeyConstraint(
+            ["watchlist_id", "is_synthetic"],
+            ["watchlists.id", "watchlists.is_synthetic"],
+            name="fk_watchlist_alerts_watchlist_synthetic",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["created_audit_event_id"],
+            ["audit_events.id"],
+            name="fk_watchlist_alerts_created_audit",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["delivery_audit_event_id"],
+            ["audit_events.id"],
+            name="fk_watchlist_alerts_delivery_audit",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["ack_audit_event_id"],
+            ["audit_events.id"],
+            name="fk_watchlist_alerts_ack_audit",
+            ondelete="RESTRICT",
+        ),
+        Index("ix_watchlist_alerts_status_seq", "status", text("seq ASC")),
+        Index("ix_watchlist_alerts_watchlist_seq", "watchlist_id", text("seq DESC")),
+    )
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(always=True), nullable=False)
+    dedupe_key: Mapped[str] = mapped_column(CHAR(64), nullable=False)
+    watchlist_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    watchlist_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    watchlist_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    severity: Mapped[str] = mapped_column(String(16), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(24), default="PROCESSAMENTO", server_default=text("'PROCESSAMENTO'"), nullable=False
+    )
+    status_reason: Mapped[str | None] = mapped_column(String(280), nullable=True)
+    source_record_id: Mapped[str] = mapped_column(String(120), nullable=False)
+    source_record_key: Mapped[str] = mapped_column(String(120), nullable=False)
+    source_record_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    matched_terms_json: Mapped[list[str]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb"), nullable=False
+    )
+    summary: Mapped[str] = mapped_column(String(500), nullable=False)
+    classification_rank: Mapped[int] = mapped_column(SmallInteger, default=1, server_default=text("1"), nullable=False)
+    is_synthetic: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    delivery_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"), nullable=False)
+    created_audit_event_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    delivery_audit_event_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    ack_audit_event_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    created_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, server_default=text("now()"), nullable=False
+    )
+    delivered_at_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    acknowledged_at_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    acknowledged_by_actor: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    acknowledgement_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+
+class WatchlistOutboxModel(Base):
+    __tablename__ = "watchlist_outbox"
+    __table_args__ = (
+        CheckConstraint("length(btrim(event_type)) > 0", name="chk_watchlist_outbox_event_type_nonempty"),
+        CheckConstraint("length(btrim(idempotency_key)) > 0", name="chk_watchlist_outbox_idem_nonempty"),
+        CheckConstraint("jsonb_typeof(payload_json) = 'object'", name="chk_watchlist_outbox_payload_object"),
+        CheckConstraint(
+            "status IN ('PENDING', 'PROCESSING', 'DELIVERED', 'DEAD_LETTER')",
+            name="chk_watchlist_outbox_status",
+        ),
+        CheckConstraint(
+            "attempt_count >= 0 AND max_attempts BETWEEN 1 AND 50 AND attempt_count <= max_attempts",
+            name="chk_watchlist_outbox_attempts",
+        ),
+        CheckConstraint(
+            "isfinite(next_attempt_at_utc) AND isfinite(created_at_utc)"
+            " AND isfinite(updated_at_utc) AND updated_at_utc >= created_at_utc",
+            name="chk_watchlist_outbox_timestamps_finite",
+        ),
+        CheckConstraint(
+            "status <> 'PROCESSING' OR ("
+            "locked_by IS NOT NULL AND length(btrim(locked_by)) > 0"
+            " AND locked_at_utc IS NOT NULL AND isfinite(locked_at_utc)"
+            " AND lease_expires_at_utc IS NOT NULL AND isfinite(lease_expires_at_utc)"
+            " AND lease_expires_at_utc >= locked_at_utc)",
+            name="chk_watchlist_outbox_processing_lease",
+        ),
+        CheckConstraint(
+            "status <> 'DELIVERED' OR ("
+            "delivered_at_utc IS NOT NULL AND isfinite(delivered_at_utc)"
+            " AND delivered_at_utc >= created_at_utc AND processed_audit_event_id IS NOT NULL"
+            " AND dead_lettered_at_utc IS NULL)",
+            name="chk_watchlist_outbox_delivered",
+        ),
+        CheckConstraint(
+            "status <> 'DEAD_LETTER' OR ("
+            "dead_lettered_at_utc IS NOT NULL AND isfinite(dead_lettered_at_utc)"
+            " AND dead_lettered_at_utc >= created_at_utc AND attempt_count >= max_attempts"
+            " AND processed_audit_event_id IS NOT NULL AND delivered_at_utc IS NULL)",
+            name="chk_watchlist_outbox_dead_letter",
+        ),
+        UniqueConstraint("idempotency_key", name="uq_watchlist_outbox_idempotency_key"),
+        UniqueConstraint("alert_id", "event_type", name="uq_watchlist_outbox_alert_event"),
+        ForeignKeyConstraint(
+            ["alert_id"],
+            ["watchlist_alerts.id"],
+            name="fk_watchlist_outbox_alert",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["watchlist_id"],
+            ["watchlists.id"],
+            name="fk_watchlist_outbox_watchlist",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["processed_audit_event_id"],
+            ["audit_events.id"],
+            name="fk_watchlist_outbox_audit",
+            ondelete="RESTRICT",
+        ),
+        Index(
+            "ix_watchlist_outbox_claimable",
+            text("next_attempt_at_utc ASC"),
+            text("created_at_utc ASC"),
+            postgresql_where=text("status IN ('PENDING', 'PROCESSING')"),
+        ),
+        Index("ix_watchlist_outbox_status_updated", "status", text("updated_at_utc DESC")),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    alert_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    watchlist_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    payload_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="PENDING", server_default=text("'PENDING'"), nullable=False)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"), nullable=False)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=5, server_default=text("5"), nullable=False)
+    next_attempt_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, server_default=text("now()"), nullable=False
+    )
+    locked_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    locked_at_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    lease_expires_at_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_error_detail: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    processed_audit_event_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    delivered_at_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    dead_lettered_at_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, server_default=text("now()"), nullable=False
+    )
+    updated_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, server_default=text("now()"), nullable=False
+    )
+
+
+class WatchlistDeadLetterModel(Base):
+    __tablename__ = "watchlist_dead_letters"
+    __table_args__ = (
+        CheckConstraint("final_attempt_count >= 1", name="chk_watchlist_dl_attempts_positive"),
+        CheckConstraint(
+            "length(btrim(error_code)) > 0 AND length(btrim(error_detail)) > 0",
+            name="chk_watchlist_dl_error_nonempty",
+        ),
+        CheckConstraint("jsonb_typeof(payload_snapshot_json) = 'object'", name="chk_watchlist_dl_payload_object"),
+        CheckConstraint("isfinite(moved_at_utc)", name="chk_watchlist_dl_moved_finite"),
+        UniqueConstraint("outbox_id", name="uq_watchlist_dead_letters_outbox"),
+        ForeignKeyConstraint(
+            ["outbox_id"],
+            ["watchlist_outbox.id"],
+            name="fk_watchlist_dl_outbox",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["alert_id"],
+            ["watchlist_alerts.id"],
+            name="fk_watchlist_dl_alert",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["watchlist_id"],
+            ["watchlists.id"],
+            name="fk_watchlist_dl_watchlist",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["audit_event_id"],
+            ["audit_events.id"],
+            name="fk_watchlist_dl_audit",
+            ondelete="RESTRICT",
+        ),
+        Index("ix_watchlist_dead_letters_moved", text("moved_at_utc DESC")),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    outbox_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    alert_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    watchlist_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    final_attempt_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    error_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    error_detail: Mapped[str] = mapped_column(String(500), nullable=False)
+    payload_snapshot_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    audit_event_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    moved_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, server_default=text("now()"), nullable=False
+    )
+
+
+class WatchlistAlertTransitionModel(Base):
+    __tablename__ = "watchlist_alert_transitions"
+    __table_args__ = (
+        CheckConstraint(
+            "from_status IS NULL OR from_status IN ('PROCESSAMENTO', 'ENTREGUE', 'BLOQUEADO', 'ERRO')",
+            name="chk_watchlist_alert_tr_from",
+        ),
+        CheckConstraint(
+            "to_status IN ('PROCESSAMENTO', 'ENTREGUE', 'BLOQUEADO', 'ERRO')",
+            name="chk_watchlist_alert_tr_to",
+        ),
+        CheckConstraint("length(btrim(actor)) > 0", name="chk_watchlist_alert_tr_actor_nonempty"),
+        CheckConstraint("isfinite(transitioned_at_utc)", name="chk_watchlist_alert_tr_finite"),
+        ForeignKeyConstraint(
+            ["alert_id"],
+            ["watchlist_alerts.id"],
+            name="fk_watchlist_alert_tr_alert",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["audit_event_id"],
+            ["audit_events.id"],
+            name="fk_watchlist_alert_tr_audit",
+            ondelete="RESTRICT",
+        ),
+        Index("ix_watchlist_alert_tr_alert_time", "alert_id", text("transitioned_at_utc ASC")),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    alert_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    from_status: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    to_status: Mapped[str] = mapped_column(String(24), nullable=False)
+    worker_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    actor: Mapped[str] = mapped_column(String(120), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(280), nullable=True)
+    audit_event_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    transitioned_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, server_default=text("now()"), nullable=False
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -763,5 +1190,3 @@ class DossierRequiredCompartment(Base):
     assigned_at_utc: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, server_default=text("now()"), nullable=False
     )
-
-

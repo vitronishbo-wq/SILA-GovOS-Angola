@@ -75,8 +75,10 @@ export interface RouteSupport {
   fastapiOsintAndTriage: boolean;
   fastapiDossiers: boolean;
   fastapiGeoCatalog: boolean;
+  fastapiWatchlists: boolean;
   expressPreviewOsint: boolean;
   expressPreviewDossiers: boolean;
+  expressPreviewWatchlists: boolean;
 }
 
 export interface RouteSpec {
@@ -135,7 +137,11 @@ export const ROUTE_OWNERSHIP_MATRIX: {
     { method: 'GET', path: '/api/dossiers/:param/briefing.pdf' },
     { method: 'GET', path: '/api/geo/catalog' },
     { method: 'GET', path: '/api/triage' },
+    { method: 'GET', path: '/api/watchlists' },
+    { method: 'GET', path: '/api/watchlists/:param' },
+    { method: 'GET', path: '/api/watchlists/alerts' },
     { method: 'PATCH', path: '/api/dossiers/:param' },
+    { method: 'PATCH', path: '/api/watchlists/:param' },
     { method: 'POST', path: '/api/connectors/:param/query' },
     { method: 'POST', path: '/api/connectors/osint/:param/query' },
     { method: 'POST', path: '/api/dossiers' },
@@ -148,15 +154,27 @@ export const ROUTE_OWNERSHIP_MATRIX: {
     { method: 'POST', path: '/api/triage' },
     { method: 'POST', path: '/api/triage/:param/discard' },
     { method: 'POST', path: '/api/triage/:param/promote' },
+    { method: 'POST', path: '/api/watchlists' },
+    { method: 'POST', path: '/api/watchlists/:param/evaluate' },
+    { method: 'POST', path: '/api/watchlists/:param/toggle' },
+    { method: 'POST', path: '/api/watchlists/alerts/:param/ack' },
   ],
   expressOnly: [
     { method: 'GET', path: '/api/preview/dossiers' },
     { method: 'GET', path: '/api/preview/osint/status' },
     { method: 'GET', path: '/api/preview/triage' },
+    { method: 'GET', path: '/api/preview/watchlists' },
+    { method: 'GET', path: '/api/preview/watchlists/:param' },
+    { method: 'GET', path: '/api/preview/watchlists/alerts' },
+    { method: 'PATCH', path: '/api/preview/watchlists/:param' },
     { method: 'POST', path: '/api/preview/dossiers' },
     { method: 'POST', path: '/api/preview/osint/:param/query' },
     { method: 'POST', path: '/api/preview/triage/:param/discard' },
     { method: 'POST', path: '/api/preview/triage/:param/promote' },
+    { method: 'POST', path: '/api/preview/watchlists' },
+    { method: 'POST', path: '/api/preview/watchlists/:param/evaluate' },
+    { method: 'POST', path: '/api/preview/watchlists/:param/toggle' },
+    { method: 'POST', path: '/api/preview/watchlists/alerts/:param/ack' },
   ],
 };
 
@@ -172,13 +190,19 @@ export function resolveRouteSupport(runtime: BackendRuntime): RouteSupport {
     fastapiOsintAndTriage: runtime === 'fastapi-postgresql',
     fastapiDossiers: runtime === 'fastapi-postgresql',
     fastapiGeoCatalog: runtime === 'fastapi-postgresql',
+    fastapiWatchlists: runtime === 'fastapi-postgresql',
     expressPreviewOsint: runtime === 'node-preview',
     expressPreviewDossiers: runtime === 'node-preview',
+    expressPreviewWatchlists: runtime === 'node-preview',
   };
 }
 
 let cachedRuntime: BackendRuntime | null = null;
 let inflightRuntime: Promise<BackendRuntime> | null = null;
+
+export function getCachedBackendRuntime(): BackendRuntime | null {
+  return cachedRuntime;
+}
 
 /**
  * Resolves the active backend runtime via GET /api/system/status.

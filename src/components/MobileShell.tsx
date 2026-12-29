@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
+  Bell,
   ChevronRight,
   ClipboardList,
   Command,
@@ -27,6 +28,7 @@ import { ConnectorsPanel } from './ConnectorsPanel';
 import { DossiersWorkspacePanel } from './DossiersWorkspacePanel';
 import { GeoSituationalPanel } from './GeoSituationalPanel';
 import { SystemStatusView } from './SystemStatus';
+import { WatchlistsPanel } from './WatchlistsPanel';
 import { DocumentWindowBody, SearchWindowBody } from './WindowManager';
 import type { OperationalWindow, Permission, WindowType } from '../types/sinse';
 
@@ -68,6 +70,15 @@ const MORE_ITEMS: MoreMenuItem[] = [
     permission: 'search:execute',
     action: 'window',
     windowType: 'geo',
+  },
+  {
+    id: 'watchlists',
+    label: 'Watchlists & Alertas',
+    description: 'Alertas incrementais por cursor',
+    icon: Bell,
+    permission: 'metadata:read',
+    action: 'window',
+    windowType: 'watchlists',
   },
   {
     id: 'document',
@@ -285,6 +296,11 @@ export function MobileShell({
           {activeWindow.type === 'geo' && (
             <div className="h-full flex flex-col overflow-hidden" data-window="GeoSituationalWindow">
               <GeoSituationalPanel onOpenWindow={onSelectWindow} />
+            </div>
+          )}
+          {activeWindow.type === 'watchlists' && (
+            <div className="h-full flex flex-col overflow-hidden" data-window="WatchlistsWindow">
+              <WatchlistsPanel />
             </div>
           )}
         </main>

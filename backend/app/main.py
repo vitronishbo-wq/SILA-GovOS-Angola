@@ -167,6 +167,22 @@ from .media.vertical_slice import (
     decode_media_base64,
     is_valid_asset_id,
 )
+from .watchlists.domain import (
+    CLEARANCE_PROVIDER_UNCONFIGURED as WL_CLEARANCE_UNCONFIGURED,
+    WATCHLIST_CLEARANCE_CEILING_LEVEL as WL_CLEARANCE_LEVEL,
+    WATCHLIST_CLEARANCE_CEILING_RANK as WL_CLEARANCE_RANK,
+    WatchlistClearanceError,
+    WatchlistDomainError,
+    reject_pii_keys,
+)
+from .watchlists.infrastructure.adapters.sqlalchemy_repository import (
+    SqlAlchemyWatchlistRepository,
+)
+from .watchlists.worker import (
+    PersistedFeedDeliverySink,
+    WatchlistOutboxWorker,
+    WatchlistWorkerRunner,
+)
 
 settings = get_settings()
 STARTED_AT = time.monotonic()
@@ -184,6 +200,7 @@ POLICY_CONFIG: TrustedPolicyConfig = TrustedPolicyConfig.from_env()
 CLEARANCE_PROVIDER: ClearanceProvider = UnconfiguredClearanceProvider()
 DOSSIERS_STORAGE_ENABLED: bool = False
 ALLOW_SYNTHETIC_HTTP_WRITES: bool = False
+WATCHLIST_WORKER_RUNNER: WatchlistWorkerRunner | None = None
 
 
 def _parse_allow_synthetic_http_writes(
@@ -346,7 +363,31 @@ async def _app_lifespan(_app: FastAPI):
         DOSSIERS_STORAGE_ENABLED = False
 
     ALLOW_SYNTHETIC_HTTP_WRITES = _parse_allow_synthetic_http_writes()
-    yield
+
+    # Auto-start transactional watchlist outbox worker on FastAPI startup
+    global WATCHLIST_WORKER_RUNNER
+    worker_enabled_raw = os.environ.get("WATCHLIST_WORKER_ENABLED", "true").strip().lower()
+    if SessionLocal is not None and worker_enabled_raw not in {"false", "0", "no", "off"}:
+        try:
+            poll_sec = float(os.environ.get("WATCHLIST_WORKER_POLL_SECONDS", "5.0"))
+        except ValueError:
+            poll_sec = 5.0
+        wl_repo = SqlAlchemyWatchlistRepository(SessionLocal)
+        wl_worker = WatchlistOutboxWorker(
+            worker_id=f"fastapi-wl-{os.getpid()}",
+            repository=wl_repo,
+            sink=PersistedFeedDeliverySink(),
+            max_allowed_rank_provider=_resolve_watchlist_max_rank,
+        )
+        WATCHLIST_WORKER_RUNNER = WatchlistWorkerRunner(wl_worker, poll_interval_seconds=poll_sec)
+        WATCHLIST_WORKER_RUNNER.start()
+
+    try:
+        yield
+    finally:
+        if WATCHLIST_WORKER_RUNNER is not None:
+            WATCHLIST_WORKER_RUNNER.stop(timeout_seconds=5.0)
+            WATCHLIST_WORKER_RUNNER = None
 
 
 app = FastAPI(
@@ -891,6 +932,7 @@ def list_commands(ctx=Depends(_current_session), db: Session = Depends(get_db)):
         {"id": "open-connectors", "label": "Conectores & Triagem OSINT", "category": "Operações", "requiredPermission": "search:execute", "windowType": "connectors", "available": True, "description": "Abrir janela isolada de conectores agnósticos, OSINT preview e triagem."},
         {"id": "open-workspace", "label": "Dossiers, Grafo & Linha Temporal", "category": "Operações", "requiredPermission": "search:execute", "windowType": "workspace", "available": True, "description": "Abrir workspace analítico isolado de dossiers, grafo e linha temporal."},
         {"id": "open-geo", "label": "Inteligência Territorial (GEO)", "category": "Operações", "requiredPermission": "search:execute", "windowType": "geo", "available": True, "description": "Abrir mapa situacional provisório das 21 províncias (PROVISIONAL_DERIVED)."},
+        {"id": "open-watchlists", "label": "Watchlists & Alertas", "category": "Operações", "requiredPermission": "metadata:read", "windowType": "watchlists", "available": True, "description": "Gerir watchlists e receber alertas incrementais por cursor."},
         {"id": "open-status", "label": "Estado do Sistema", "category": "Sistema", "shortcut": "Ctrl+Shift+S", "requiredPermission": "system:read", "windowType": "status", "available": True, "description": "Consultar estado técnico mínimo e verificável do servidor."},
     ]
     visible = []
@@ -3880,6 +3922,352 @@ def get_geo_catalog(
         data["selectedProvince"] = selected_payload
 
     return _envelope(data)
+
+
+# ---------------------------------------------------------------------------
+# Watchlists, Alerts & Transactional Outbox (PostgreSQL-only; zero memory fallback)
+# Express preview stays isolated at /api/preview/watchlists* (DADOS FICTÍCIOS).
+# ---------------------------------------------------------------------------
+
+
+def _resolve_watchlist_max_rank() -> int:
+    if isinstance(CLEARANCE_PROVIDER, UnconfiguredClearanceProvider):
+        return WL_CLEARANCE_RANK
+    return 4
+
+
+def _resolve_subject_max_watchlist_rank(sess: UserSession, user: User, db: Session) -> int:
+    if isinstance(CLEARANCE_PROVIDER, UnconfiguredClearanceProvider):
+        return WL_CLEARANCE_RANK
+    subject = _build_trusted_subject(sess, user, db=db)
+    return int(subject.clearance_rank)
+
+
+def _get_watchlist_repo() -> SqlAlchemyWatchlistRepository:
+    if SessionLocal is None:
+        raise HTTPException(
+            status_code=503,
+            detail="PERSISTENCE_NOT_CONFIGURED: DATABASE_URL PostgreSQL obrigatória para watchlists (sem fallback em memória).",
+        )
+    return SqlAlchemyWatchlistRepository(SessionLocal)
+
+
+def _watchlist_meta(extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    unconfigured = isinstance(CLEARANCE_PROVIDER, UnconfiguredClearanceProvider)
+    meta: dict[str, Any] = {
+        "storageMode": "postgresql",
+        "isSynthetic": False,
+        "clearanceCeiling": WL_CLEARANCE_LEVEL if unconfigured else "DYNAMIC",
+        "clearanceLockedReason": WL_CLEARANCE_UNCONFIGURED if unconfigured else None,
+        "deliveryMode": "outbox-cursor-polling",
+        "workerRunning": bool(WATCHLIST_WORKER_RUNNER and WATCHLIST_WORKER_RUNNER.is_running),
+        "serverTime": datetime.now(timezone.utc).isoformat(),
+    }
+    if extra:
+        meta.update(extra)
+    return meta
+
+
+class WatchlistTogglePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    active: StrictBool
+    reason: str | None = Field(default=None, max_length=280)
+
+
+class WatchlistAckPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    note: str | None = Field(default=None, max_length=500)
+
+
+@app.get("/api/watchlists")
+def list_watchlists(
+    status: str | None = Query(default=None, max_length=24),
+    q: str | None = Query(default=None, max_length=120),
+    limit: int = Query(default=PAGINATION_DEFAULT_LIMIT, ge=1, le=PAGINATION_MAX_LIMIT),
+    offset: int = Query(default=0, ge=0),
+    ctx=Depends(_require_permission("metadata:read")),
+    db: Session = Depends(get_db),
+):
+    sess, user, _perms = ctx
+    repo = _get_watchlist_repo()
+    max_rank = _resolve_subject_max_watchlist_rank(sess, user, db)
+    try:
+        result = repo.list_watchlists(
+            status=status,
+            query=q,
+            limit=limit,
+            offset=offset,
+            max_classification_rank=max_rank,
+        )
+    except WatchlistDomainError as exc:
+        raise HTTPException(status_code=400, detail=f"{exc.code}: {exc}") from exc
+    except Exception as exc:
+        raise PolicyAuditError("Falha ao consultar watchlists PostgreSQL.") from exc
+    return _envelope(
+        result["items"],
+        _watchlist_meta(
+            {
+                "total": result["total"],
+                "limit": result["limit"],
+                "offset": result["offset"],
+            }
+        ),
+    )
+
+
+@app.post("/api/watchlists", status_code=201)
+def create_watchlist(
+    payload: dict[str, Any],
+    request: Request,
+    response: Response,
+    ctx=Depends(_require_permission("metadata:write")),
+    db: Session = Depends(get_db),
+):
+    sess, user, _perms = ctx
+    repo = _get_watchlist_repo()
+    ip = _client_ip(request)
+    try:
+        reject_pii_keys(payload)
+        if "status" in payload:
+            raise WatchlistDomainError("Não é permitido definir status manualmente na criação.")
+        raw_interval = payload["intervalSeconds"] if "intervalSeconds" in payload else payload.get("interval_seconds")
+        parsed_interval = 30 if raw_interval is None else int(raw_interval)
+        raw_rank = payload["classificationRank"] if "classificationRank" in payload else payload.get("classification_rank")
+        raw_level = payload["classificationLevel"] if "classificationLevel" in payload else payload.get("classification_level")
+        created, deduplicated = repo.create_watchlist(
+            name=str(payload.get("name") or ""),
+            keywords=payload.get("keywords"),
+            scope=str(payload.get("scope") or "all"),
+            entity_type=payload.get("entityType") if "entityType" in payload else payload.get("entity_type"),
+            severity=str(payload.get("severity") or "MEDIUM"),
+            interval_seconds=parsed_interval,
+            actor=user.identifier,
+            actor_user_id=str(user.id),
+            client_request_id=payload.get("clientRequestId") if "clientRequestId" in payload else payload.get("client_request_id"),
+            classification_rank=raw_rank,
+            classification_level=raw_level,
+            is_synthetic=False,
+        )
+    except WatchlistClearanceError as exc:
+        _audit_protected_fail_closed(db, "WATCHLIST_REJECTED", user.identifier, "DENIED", ip, exc.code)
+        raise HTTPException(status_code=403, detail=f"{exc.code}: {exc}") from exc
+    except (WatchlistDomainError, ValueError, TypeError) as exc:
+        _audit_protected_fail_closed(db, "WATCHLIST_REJECTED", user.identifier, "DENIED", ip, "WATCHLIST_VALIDATION_ERROR")
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise PolicyAuditError("Falha ao persistir watchlist ou auditoria obrigatória.") from exc
+
+    if deduplicated:
+        response.status_code = 200
+    return _envelope(created, _watchlist_meta({"deduplicated": deduplicated}))
+
+
+@app.get("/api/watchlists/alerts")
+def poll_watchlist_alerts(
+    since: int = Query(default=0, ge=0),
+    limit: int = Query(default=PAGINATION_DEFAULT_LIMIT, ge=1, le=PAGINATION_MAX_LIMIT),
+    status: str | None = Query(default=None, max_length=24),
+    watchlistId: str | None = Query(default=None, max_length=80),
+    ctx=Depends(_require_permission("metadata:read")),
+    db: Session = Depends(get_db),
+):
+    sess, user, _perms = ctx
+    repo = _get_watchlist_repo()
+    max_rank = _resolve_subject_max_watchlist_rank(sess, user, db)
+    try:
+        feed = repo.poll_alerts(
+            since_seq=since,
+            limit=limit,
+            status=status,
+            watchlist_id=watchlistId,
+            max_classification_rank=max_rank,
+        )
+    except WatchlistDomainError as exc:
+        raise HTTPException(status_code=400, detail=f"{exc.code}: {exc}") from exc
+    except Exception as exc:
+        raise PolicyAuditError("Falha ao consultar feed persistido de alertas.") from exc
+
+    return _envelope(
+        feed["items"],
+        _watchlist_meta(
+            {
+                "nextCursor": feed["nextCursor"],
+                "highWaterSeq": feed["highWaterSeq"],
+                "hasMore": feed["hasMore"],
+                "total": feed["total"],
+            }
+        ),
+    )
+
+
+@app.post("/api/watchlists/alerts/{alert_id}/ack")
+def acknowledge_watchlist_alert(
+    alert_id: str,
+    payload: WatchlistAckPayload,
+    request: Request,
+    ctx=Depends(_require_permission("metadata:write")),
+    db: Session = Depends(get_db),
+):
+    sess, user, _perms = ctx
+    repo = _get_watchlist_repo()
+    max_rank = _resolve_subject_max_watchlist_rank(sess, user, db)
+    ip = _client_ip(request)
+    try:
+        raw_payload = payload.model_dump()
+        reject_pii_keys(raw_payload)
+        updated, already_acked = repo.acknowledge_alert(
+            alert_id=alert_id,
+            actor=user.identifier,
+            note=payload.note,
+            max_classification_rank=max_rank,
+        )
+    except WatchlistDomainError as exc:
+        _audit_protected_fail_closed(db, "WATCHLIST_REJECTED", user.identifier, "DENIED", ip, exc.code)
+        status_code = 403 if exc.code == WL_CLEARANCE_UNCONFIGURED else 400
+        raise HTTPException(status_code=status_code, detail=f"{exc.code}: {exc}") from exc
+    except Exception as exc:
+        raise PolicyAuditError("Falha ao reconhecer alerta ou persistir auditoria obrigatória.") from exc
+
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Alerta não encontrado.")
+    return _envelope(updated, _watchlist_meta({"alreadyAcknowledged": already_acked}))
+
+
+@app.get("/api/watchlists/{watchlist_id}")
+def get_watchlist_detail(
+    watchlist_id: str,
+    ctx=Depends(_require_permission("metadata:read")),
+    db: Session = Depends(get_db),
+):
+    sess, user, _perms = ctx
+    repo = _get_watchlist_repo()
+    max_rank = _resolve_subject_max_watchlist_rank(sess, user, db)
+    try:
+        detail = repo.get_watchlist_detail(watchlist_id, max_classification_rank=max_rank)
+    except WatchlistDomainError as exc:
+        status_code = 403 if exc.code == WL_CLEARANCE_UNCONFIGURED else 400
+        raise HTTPException(status_code=status_code, detail=f"{exc.code}: {exc}") from exc
+    except Exception as exc:
+        raise PolicyAuditError("Falha ao consultar detalhe da watchlist.") from exc
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Watchlist não encontrada.")
+    return _envelope(detail, _watchlist_meta())
+
+
+@app.patch("/api/watchlists/{watchlist_id}")
+def update_watchlist(
+    watchlist_id: str,
+    payload: dict[str, Any],
+    request: Request,
+    ctx=Depends(_require_permission("metadata:write")),
+    db: Session = Depends(get_db),
+):
+    sess, user, _perms = ctx
+    repo = _get_watchlist_repo()
+    max_rank = _resolve_subject_max_watchlist_rank(sess, user, db)
+    ip = _client_ip(request)
+    try:
+        reject_pii_keys(payload)
+        if "status" in payload:
+            raise WatchlistDomainError("Não é permitido alterar status manualmente via PATCH.")
+        updated = repo.update_watchlist(
+            watchlist_id,
+            actor=user.identifier,
+            actor_user_id=str(user.id),
+            name=payload.get("name"),
+            keywords=payload.get("keywords"),
+            scope=payload.get("scope"),
+            entity_type=payload.get("entityType") if "entityType" in payload else payload.get("entity_type"),
+            severity=payload.get("severity"),
+            interval_seconds=payload.get("intervalSeconds") if "intervalSeconds" in payload else payload.get("interval_seconds"),
+            classification_rank=payload.get("classificationRank") if "classificationRank" in payload else payload.get("classification_rank"),
+            classification_level=payload.get("classificationLevel") if "classificationLevel" in payload else payload.get("classification_level"),
+            max_classification_rank=max_rank,
+        )
+    except WatchlistClearanceError as exc:
+        _audit_protected_fail_closed(db, "WATCHLIST_REJECTED", user.identifier, "DENIED", ip, exc.code)
+        raise HTTPException(status_code=403, detail=f"{exc.code}: {exc}") from exc
+    except (WatchlistDomainError, ValueError, TypeError) as exc:
+        _audit_protected_fail_closed(db, "WATCHLIST_REJECTED", user.identifier, "DENIED", ip, "WATCHLIST_VALIDATION_ERROR")
+        status_code = 403 if isinstance(exc, WatchlistDomainError) and exc.code == WL_CLEARANCE_UNCONFIGURED else 400
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+    except Exception as exc:
+        raise PolicyAuditError("Falha ao actualizar watchlist ou persistir auditoria obrigatória.") from exc
+
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Watchlist não encontrada.")
+    return _envelope(updated, _watchlist_meta())
+
+
+@app.post("/api/watchlists/{watchlist_id}/toggle")
+def toggle_watchlist(
+    watchlist_id: str,
+    payload: WatchlistTogglePayload,
+    request: Request,
+    ctx=Depends(_require_permission("metadata:write")),
+    db: Session = Depends(get_db),
+):
+    sess, user, _perms = ctx
+    repo = _get_watchlist_repo()
+    max_rank = _resolve_subject_max_watchlist_rank(sess, user, db)
+    ip = _client_ip(request)
+    try:
+        updated = repo.set_watchlist_active(
+            watchlist_id,
+            active=payload.active,
+            actor=user.identifier,
+            actor_user_id=str(user.id),
+            reason=payload.reason,
+            max_classification_rank=max_rank,
+        )
+    except WatchlistDomainError as exc:
+        _audit_protected_fail_closed(db, "WATCHLIST_REJECTED", user.identifier, "DENIED", ip, exc.code)
+        status_code = 403 if exc.code == WL_CLEARANCE_UNCONFIGURED else 400
+        raise HTTPException(status_code=status_code, detail=f"{exc.code}: {exc}") from exc
+    except Exception as exc:
+        raise PolicyAuditError("Falha ao alternar estado da watchlist ou persistir auditoria obrigatória.") from exc
+
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Watchlist não encontrada.")
+    return _envelope(updated, _watchlist_meta())
+
+
+@app.post("/api/watchlists/{watchlist_id}/evaluate")
+def evaluate_watchlist(
+    watchlist_id: str,
+    request: Request,
+    ctx=Depends(_require_permission("metadata:write")),
+    db: Session = Depends(get_db),
+):
+    sess, user, _perms = ctx
+    repo = _get_watchlist_repo()
+    core_repo = _repo_for_session(db)
+    if isinstance(core_repo, MemoryCoreRepository):
+        raise HTTPException(
+            status_code=503,
+            detail="PERSISTENCE_NOT_CONFIGURED: avaliação operacional exige PostgreSQL real.",
+        )
+    max_rank = _resolve_subject_max_watchlist_rank(sess, user, db)
+    ip = _client_ip(request)
+    try:
+        records = core_repo.list_metadata(include_archived=False)
+        result = repo.evaluate_watchlist_records(
+            watchlist_id=watchlist_id,
+            actor=user.identifier,
+            metadata_records=records,
+            max_classification_rank=max_rank,
+        )
+    except WatchlistDomainError as exc:
+        _audit_protected_fail_closed(db, "WATCHLIST_REJECTED", user.identifier, "DENIED", ip, exc.code)
+        status_code = 403 if exc.code == WL_CLEARANCE_UNCONFIGURED else (409 if exc.code == "WATCHLIST_NOT_ACTIVE" else 400)
+        raise HTTPException(status_code=status_code, detail=f"{exc.code}: {exc}") from exc
+    except Exception as exc:
+        raise PolicyAuditError("Falha ao avaliar watchlist ou persistir outbox/auditoria.") from exc
+
+    if result is None:
+        raise HTTPException(status_code=404, detail="Watchlist não encontrada.")
+    return _envelope(result, _watchlist_meta())
+
 
 
 

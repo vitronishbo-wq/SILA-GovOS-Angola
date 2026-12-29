@@ -21,6 +21,7 @@ EXPECTED_IDS = [
     "open-connectors",
     "open-workspace",
     "open-geo",
+    "open-watchlists",
     "open-status",
 ]
 
