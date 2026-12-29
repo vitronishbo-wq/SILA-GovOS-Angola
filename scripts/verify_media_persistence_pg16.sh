@@ -247,7 +247,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from app.dossiers_storage_gating import resolve_dossiers_storage_enabled
-from app.media.domain.contracts import CustodyAuditRecord, StorageStatus
+from app.media.domain.contracts import BlobIntegrityError, CustodyAuditRecord, StorageStatus
 from app.media.infrastructure.adapters import (
     DurableLocalBlobStore,
     SqlAlchemyMediaAssetRepository,
@@ -451,8 +451,35 @@ with SessionLocal() as db:
 repo.record_attestation(saved["asset_id"], attestor_actor="ci-reviewer", note="ok")
 assert repo.list_attestations(saved["asset_id"]) == ("ci-reviewer",)
 
+# Simulated restart recovery: dispose pool/instances and reload metadata + bytes from scratch
 engine.dispose()
-print("PASS: Integração real PG16 Fase B concluída (insert, read, dedup concorrente, compensação, FK, CHECKs, gating 0007)")
+engine_restart = create_engine(os.environ["DATABASE_URL"], pool_pre_ping=True)
+SessionRestart = sessionmaker(bind=engine_restart, autoflush=False, autocommit=False)
+repo_restart = SqlAlchemyMediaAssetRepository(SessionRestart)
+store_restart = DurableLocalBlobStore(os.environ["MEDIA_STORAGE_DIR"])
+
+reloaded = repo_restart.get_by_asset_id(saved["asset_id"])
+assert reloaded is not None, "Activo persistido desapareceu após reinício simulado"
+assert reloaded["storage_status"] == StorageStatus.PERSISTED.value
+assert reloaded["read_back_verified"] is True
+assert reloaded["promotion_allowed"] is False
+assert reloaded["sha256"] == sha
+assert repo_restart.list_compartments(saved["asset_id"]) == ("CI_ALPHA",)
+assert repo_restart.list_attestations(saved["asset_id"]) == ("ci-reviewer",)
+
+read_back = store_restart.get(object_key=reloaded["object_key"], expected_sha256=sha)
+assert read_back.data == payload
+assert read_back.sha256 == sha
+assert read_back.byte_size == len(payload)
+
+try:
+    store_restart.get(object_key=reloaded["object_key"], expected_sha256="0" * 64)
+    raise AssertionError("store_restart.get deveria rejeitar SHA-256 divergente")
+except BlobIntegrityError as exc:
+    assert exc.code == "READ_BACK_SHA256_MISMATCH", exc.code
+
+engine_restart.dispose()
+print("PASS: Integração real PG16 Fase B concluída (insert, read, dedup concorrente, compensação, FK, CHECKs, gating 0007, reinício + read-back SHA-256)")
 PY
 
 # 5. Downgrade 0007 -> 0006 e confirmação de zero resíduos
