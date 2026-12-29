@@ -291,6 +291,88 @@ function windowsOverlap(
   return loA <= hiB && loB <= hiA;
 }
 
+function normalizeToken(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const collapsed = value.trim().replace(/\s+/g, ' ');
+  if (!collapsed) return '';
+  return collapsed
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+function validWindowBounds(
+  startMs: number | null,
+  endMs: number | null,
+): [number, number] | null {
+  if (startMs === null && endMs === null) return null;
+  const lo = startMs ?? endMs!;
+  const hi = endMs ?? startMs!;
+  if (lo > hi) return null;
+  return [lo, hi];
+}
+
+function boundsOverlap(
+  a: [number, number] | null,
+  b: [number, number] | null,
+): boolean {
+  if (!a || !b) return false;
+  return a[0] <= b[1] && b[0] <= a[1];
+}
+
+function normalizeAttrVal(val: unknown): string {
+  if (typeof val === 'boolean') return `bool:${val}`;
+  if (typeof val === 'number') return `num:${val}`;
+  if (typeof val === 'string') return `str:${normalizeToken(val)}`;
+  return `raw:${String(val)}`;
+}
+
+function detectAttributeContradictions(a: MetadataRecord, b: MetadataRecord): string[] {
+  const attrsA = a.attributes;
+  const attrsB = b.attributes;
+  if (!attrsA || typeof attrsA !== 'object' || !attrsB || typeof attrsB !== 'object') return [];
+  const keysA = Object.keys(attrsA);
+  const contradictions: string[] = [];
+  for (const key of keysA.filter((k) => Object.prototype.hasOwnProperty.call(attrsB, k)).sort()) {
+    const valA = attrsA[key];
+    const valB = attrsB[key];
+    if (valA === null || valA === undefined || valB === null || valB === undefined) continue;
+    if (typeof valA === 'string' && !valA.trim()) continue;
+    if (typeof valB === 'string' && !valB.trim()) continue;
+    if (normalizeAttrVal(valA) !== normalizeAttrVal(valB)) contradictions.push(key);
+  }
+  return contradictions;
+}
+
+function isSameSourceDuplicate(a: MetadataRecord, b: MetadataRecord): boolean {
+  const srcA = normalizeToken(a.sourceRef);
+  const srcB = normalizeToken(b.sourceRef);
+  if (!srcA || srcA !== srcB) return false;
+  return (
+    normalizeToken(a.recordKey) === normalizeToken(b.recordKey) &&
+    normalizeToken(a.entityType) === normalizeToken(b.entityType) &&
+    normalizeToken(a.entityRef) === normalizeToken(b.entityRef)
+  );
+}
+
+function prepareRecord(r: MetadataRecord) {
+  const isSynthetic = Boolean((r as unknown as { is_synthetic?: unknown }).is_synthetic);
+  return {
+    raw: r,
+    id: String(r.id ?? ''),
+    recordKey: String(r.recordKey ?? ''),
+    recordKeyNorm: normalizeToken(r.recordKey),
+    entityTypeNorm: normalizeToken(r.entityType),
+    entityRef: String(r.entityRef ?? ''),
+    entityRefNorm: normalizeToken(r.entityRef),
+    provenance: String(r.provenance ?? '').trim(),
+    sourceRef: String(r.sourceRef ?? '').trim(),
+    tagsNorm: new Set((r.tags ?? []).map((t) => normalizeToken(t)).filter(Boolean)),
+    windowBounds: validWindowBounds(parseTs(r.windowStart), parseTs(r.windowEnd)),
+    isSynthetic,
+  };
+}
+
 /** Preview adapter mirroring backend/app/domain.py using core.v1.json constants. */
 export function computeCrossLinks(records: MetadataRecord[], query: CrossLinkQuery): CrossLinkResult {
   const ruleVersion = query.ruleVersion || CORE_CONTRACT.meta.defaultRuleVersion;
@@ -298,56 +380,68 @@ export function computeCrossLinks(records: MetadataRecord[], query: CrossLinkQue
     throw new DomainValidationError(`Versão de regra não suportada: ${ruleVersion}`);
   }
 
-  const keys = new Set((query.keys ?? []).map((k) => k.trim().toLowerCase()).filter(Boolean));
-  const entityType = query.entityType?.trim().toLowerCase() || null;
-  const entityRef = query.entityRef?.trim().toLowerCase() || null;
+  const keys = new Set((query.keys ?? []).map((k) => normalizeToken(k)).filter(Boolean));
+  const entityType = normalizeToken(query.entityType) || null;
+  const entityRef = normalizeToken(query.entityRef) || null;
   const minScore = typeof query.minScore === 'number' ? query.minScore : 0.35;
+  const hasQueryWindow = Boolean(
+    (typeof query.windowStart === 'string' && query.windowStart.trim()) ||
+      (typeof query.windowEnd === 'string' && query.windowEnd.trim()),
+  );
+  const queryBounds = validWindowBounds(parseTs(query.windowStart), parseTs(query.windowEnd));
 
-  let active = records.filter((r) => !r.archived);
+  let prepared = records.filter(isRecordCorrelatable).map(prepareRecord);
   if (entityType) {
-    active = active.filter((r) => r.entityType.toLowerCase() === entityType);
+    prepared = prepared.filter((p) => p.entityTypeNorm === entityType);
   }
+  prepared.sort((x, y) => x.id.localeCompare(y.id));
 
   const matches: CrossLinkMatch[] = [];
-  for (let i = 0; i < active.length; i += 1) {
-    for (let j = i + 1; j < active.length; j += 1) {
-      const a = active[i];
-      const b = active[j];
+  for (let i = 0; i < prepared.length; i += 1) {
+    const pa = prepared[i];
+    for (let j = i + 1; j < prepared.length; j += 1) {
+      const pb = prepared[j];
+      if (pa.isSynthetic !== pb.isSynthetic) continue;
+
       let score = 0;
       const reasons: string[] = [];
+      const sameKey = Boolean(pa.recordKeyNorm) && pa.recordKeyNorm === pb.recordKeyNorm;
+      const sameEntity =
+        Boolean(pa.entityRefNorm) &&
+        pa.entityTypeNorm === pb.entityTypeNorm &&
+        pa.entityRefNorm === pb.entityRefNorm;
 
-      if (keys.size > 0 && (keys.has(a.recordKey.toLowerCase()) || keys.has(b.recordKey.toLowerCase()))) {
+      if (keys.size > 0 && (keys.has(pa.recordKeyNorm) || keys.has(pb.recordKeyNorm))) {
         score += 0.25;
         reasons.push('key_match_query');
       }
-      if (a.recordKey.toLowerCase() === b.recordKey.toLowerCase()) {
+      if (sameKey) {
         score += 0.4;
         reasons.push('shared_record_key');
       }
-      if (
-        a.entityType.toLowerCase() === b.entityType.toLowerCase() &&
-        a.entityRef.toLowerCase() === b.entityRef.toLowerCase()
-      ) {
+      if (sameEntity) {
         score += 0.45;
         reasons.push('shared_entity_ref');
-        if (entityRef && a.entityRef.toLowerCase() === entityRef) {
+        if (entityRef && pa.entityRefNorm === entityRef) {
           score += 0.1;
           reasons.push('entity_ref_match_query');
         }
       }
 
-      const tagSetA = new Set(a.tags.map((t) => t.toLowerCase()));
-      const sharedTags = Array.from(new Set(b.tags.map((t) => t.toLowerCase()).filter((t) => tagSetA.has(t)))).sort();
+      const sharedTags = Array.from(pa.tagsNorm)
+        .filter((t) => pb.tagsNorm.has(t))
+        .sort();
       if (sharedTags.length > 0) {
         score += Math.min(0.25, 0.1 * sharedTags.length);
         reasons.push(`shared_tags:${sharedTags.join(',')}`);
       }
 
-      if (windowsOverlap(a.windowStart, a.windowEnd, b.windowStart, b.windowEnd)) {
-        if (query.windowStart || query.windowEnd) {
+      if (boundsOverlap(pa.windowBounds, pb.windowBounds)) {
+        if (hasQueryWindow) {
           if (
-            windowsOverlap(a.windowStart, a.windowEnd, query.windowStart, query.windowEnd) &&
-            windowsOverlap(b.windowStart, b.windowEnd, query.windowStart, query.windowEnd)
+            queryBounds !== null &&
+            boundsOverlap(pa.windowBounds, queryBounds) &&
+            boundsOverlap(pb.windowBounds, queryBounds)
           ) {
             score += 0.2;
             reasons.push('temporal_window_overlap_query');
@@ -358,13 +452,33 @@ export function computeCrossLinks(records: MetadataRecord[], query: CrossLinkQue
         }
       }
 
-      const finalScore = Math.round(Math.min(1, score) * 10000) / 10000;
-      if (finalScore >= minScore && reasons.length > 0) {
+      if (reasons.length === 0) continue;
+
+      const isDuplicate = isSameSourceDuplicate(pa.raw, pb.raw);
+      const isAmbiguous = sameKey && !sameEntity;
+      const contradictions =
+        sameKey || sameEntity ? detectAttributeContradictions(pa.raw, pb.raw) : [];
+
+      if (isDuplicate) {
+        score -= 0.25;
+        reasons.push(`duplicate_source:${pa.sourceRef}`);
+      }
+      if (isAmbiguous) {
+        score -= 0.15;
+        reasons.push('entity_ambiguity:divergent_entity_ref');
+      }
+      if (contradictions.length > 0) {
+        score -= 0.3;
+        reasons.push(`contradiction:${contradictions.join(',')}`);
+      }
+
+      const finalScore = Math.round(Math.max(0, Math.min(1, score)) * 10000) / 10000;
+      if (finalScore >= minScore) {
         matches.push({
-          sourceId: a.id,
-          targetId: b.id,
-          sourceKey: a.recordKey,
-          targetKey: b.recordKey,
+          sourceId: pa.id,
+          targetId: pb.id,
+          sourceKey: pa.recordKey,
+          targetKey: pb.recordKey,
           score: finalScore,
           ruleVersion,
           reasons,
@@ -373,10 +487,17 @@ export function computeCrossLinks(records: MetadataRecord[], query: CrossLinkQue
     }
   }
 
-  matches.sort((x, y) => y.score - x.score || x.sourceKey.localeCompare(y.sourceKey) || x.targetKey.localeCompare(y.targetKey));
+  matches.sort(
+    (x, y) =>
+      y.score - x.score ||
+      x.sourceKey.localeCompare(y.sourceKey) ||
+      x.targetKey.localeCompare(y.targetKey) ||
+      x.sourceId.localeCompare(y.sourceId) ||
+      x.targetId.localeCompare(y.targetId),
+  );
   return {
     ruleVersion,
-    evaluatedRecords: active.length,
+    evaluatedRecords: prepared.length,
     matchCount: matches.length,
     matches,
   };
@@ -387,7 +508,7 @@ const CORRELATION_DEFAULT_MAX_RESULTS = CORE_CONTRACT.meta.correlation?.defaultM
 const CORRELATION_MAX_RESULTS = CORE_CONTRACT.meta.correlation?.maxResults ?? 100;
 const CORRELATION_MAX_SOURCE_RECORDS = CORE_CONTRACT.meta.correlation?.maxSourceRecords ?? 500;
 const ALLOWED_ENTITY_TYPES = new Set(
-  Object.keys(CORE_CONTRACT.meta.entityAttributeSchemas ?? {}).map((k) => k.toLowerCase()),
+  Object.keys(CORE_CONTRACT.meta.entityAttributeSchemas ?? {}).map((k) => normalizeToken(k)),
 );
 const CORRELATION_ALLOWED_CRITERIA = new Set([
   'keys',
@@ -401,7 +522,7 @@ const CORRELATION_ALLOWED_CRITERIA = new Set([
 
 function isRecordCorrelatable(record: MetadataRecord): boolean {
   if (record.archived) return false;
-  const etype = record.entityType?.trim().toLowerCase();
+  const etype = normalizeToken(record.entityType);
   if (!etype || !ALLOWED_ENTITY_TYPES.has(etype)) return false;
   if (record.attributes && typeof record.attributes === 'object') {
     for (const rawKey of Object.keys(record.attributes)) {
@@ -447,13 +568,13 @@ export function correlateMetadata(
   }
   const keys = new Set(
     rawKeys
-      .filter((k): k is string => typeof k === 'string' && k.trim().length > 0)
-      .map((k) => k.trim().toLowerCase()),
+      .filter((k): k is string => typeof k === 'string' && normalizeToken(k).length > 0)
+      .map((k) => normalizeToken(k)),
   );
 
   let entityType: string | null = null;
   if (criteria.entityType !== undefined && criteria.entityType !== null && String(criteria.entityType).trim()) {
-    entityType = String(criteria.entityType).trim().toLowerCase();
+    entityType = normalizeToken(String(criteria.entityType));
     if (!ALLOWED_ENTITY_TYPES.has(entityType)) {
       const allowed = Array.from(ALLOWED_ENTITY_TYPES).sort().join(', ');
       throw new DomainValidationError(
@@ -463,8 +584,8 @@ export function correlateMetadata(
   }
 
   const entityRef =
-    typeof criteria.entityRef === 'string' && criteria.entityRef.trim()
-      ? criteria.entityRef.trim().toLowerCase()
+    typeof criteria.entityRef === 'string' && normalizeToken(criteria.entityRef)
+      ? normalizeToken(criteria.entityRef)
       : null;
 
   const winStart =
@@ -486,6 +607,7 @@ export function correlateMetadata(
   if (parsedStart !== null && parsedEnd !== null && parsedStart > parsedEnd) {
     throw new DomainValidationError('Janela temporal inválida: windowStart posterior a windowEnd.');
   }
+  const queryBounds = validWindowBounds(parsedStart, parsedEnd);
 
   if (keys.size === 0 && !entityType && !entityRef && !winStart && !winEnd) {
     throw new DomainValidationError(
@@ -493,71 +615,89 @@ export function correlateMetadata(
     );
   }
 
-  let eligible = records.filter(isRecordCorrelatable);
+  let prepared = records.filter(isRecordCorrelatable).map(prepareRecord);
   if (entityType) {
-    eligible = eligible.filter((r) => r.entityType.trim().toLowerCase() === entityType);
+    prepared = prepared.filter((p) => p.entityTypeNorm === entityType);
   }
-  if (winStart || winEnd) {
-    eligible = eligible.filter((r) => windowsOverlap(r.windowStart, r.windowEnd, winStart, winEnd));
+  if (queryBounds !== null) {
+    prepared = prepared.filter((p) => boundsOverlap(p.windowBounds, queryBounds));
   }
 
-  eligible.sort((a, b) => a.id.localeCompare(b.id));
-  const candidates = eligible.slice(0, CORRELATION_MAX_SOURCE_RECORDS);
+  prepared.sort((a, b) => a.id.localeCompare(b.id));
+  const candidates = prepared.slice(0, CORRELATION_MAX_SOURCE_RECORDS);
 
   const matches: CorrelationMatchEntry[] = [];
   for (let i = 0; i < candidates.length; i += 1) {
+    const pa = candidates[i];
     for (let j = i + 1; j < candidates.length; j += 1) {
-      const a = candidates[i];
-      const b = candidates[j];
-      const keyA = a.recordKey.trim().toLowerCase();
-      const keyB = b.recordKey.trim().toLowerCase();
-      const typeA = a.entityType.trim().toLowerCase();
-      const typeB = b.entityType.trim().toLowerCase();
-      const refA = a.entityRef.trim().toLowerCase();
-      const refB = b.entityRef.trim().toLowerCase();
+      const pb = candidates[j];
+      if (pa.isSynthetic !== pb.isSynthetic) continue;
 
-      if (keys.size > 0 && !keys.has(keyA) && !keys.has(keyB)) continue;
-      if (entityRef && (refA !== entityRef || refB !== entityRef)) continue;
+      if (keys.size > 0 && !keys.has(pa.recordKeyNorm) && !keys.has(pb.recordKeyNorm)) continue;
+      if (entityRef && (pa.entityRefNorm !== entityRef || pb.entityRefNorm !== entityRef)) continue;
 
-      const srcIds = [a.id, b.id].sort();
-      const provenances = Array.from(
-        new Set([a.provenance.trim(), b.provenance.trim()].filter(Boolean)),
-      ).sort();
+      const srcIds = [pa.id, pb.id];
+      const provenances = Array.from(new Set([pa.provenance, pb.provenance].filter(Boolean))).sort();
+      const sameKey = Boolean(pa.recordKeyNorm) && pa.recordKeyNorm === pb.recordKeyNorm;
+      const sameEntity =
+        Boolean(pa.entityRefNorm) &&
+        pa.entityTypeNorm === pb.entityTypeNorm &&
+        pa.entityRefNorm === pb.entityRefNorm;
+      const isDuplicate = isSameSourceDuplicate(pa.raw, pb.raw);
+      const isAmbiguous = sameKey && !sameEntity;
+      const contradictions =
+        sameKey || sameEntity ? detectAttributeContradictions(pa.raw, pb.raw) : [];
 
-      if (keyA === keyB) {
+      const suffixParts: string[] = [];
+      let penalty = 0;
+      if (isDuplicate) {
+        suffixParts.push(`[duplicado_mesma_fonte: ${pa.sourceRef}]`);
+        penalty += 0.25;
+      }
+      if (isAmbiguous) {
+        suffixParts.push(`[ambiguidade: entidades divergentes ${pa.entityRef} vs ${pb.entityRef}]`);
+        penalty += 0.15;
+      }
+      if (contradictions.length > 0) {
+        suffixParts.push(`[CONTRADIÇÃO: ${contradictions.join(',')}]`);
+        penalty += 0.3;
+      }
+      const suffix = suffixParts.length > 0 ? ` ${suffixParts.join(' ')}` : '';
+
+      if (sameKey) {
         matches.push({
           rule_id: 'CORR-KEY-01',
           rule_version: ruleVersion,
           source_ids: srcIds,
           provenance: provenances,
-          reason: `Chave partilhada exata: ${a.recordKey}.`,
-          score: 0.9,
+          reason: `Chave partilhada exata: ${pa.recordKey}.${suffix}`,
+          score: Math.round(Math.max(0.05, 0.9 - penalty) * 10000) / 10000,
         });
       }
 
-      if (typeA === typeB && refA === refB) {
+      if (sameEntity) {
         matches.push({
           rule_id: 'CORR-ENTITY-01',
           rule_version: ruleVersion,
           source_ids: srcIds,
           provenance: provenances,
-          reason: `Mesmo entityType (${typeA}) e entityRef (${a.entityRef}).`,
-          score: 0.85,
+          reason: `Mesmo entityType (${pa.entityTypeNorm}) e entityRef (${pa.entityRef}).${suffix}`,
+          score: Math.round(Math.max(0.05, 0.85 - penalty) * 10000) / 10000,
         });
       }
 
-      if (windowsOverlap(a.windowStart, a.windowEnd, b.windowStart, b.windowEnd)) {
+      if (boundsOverlap(pa.windowBounds, pb.windowBounds)) {
         const reason =
           winStart || winEnd
             ? `Sobreposição temporal dentro da janela solicitada (${winStart ?? '*'}..${winEnd ?? '*'}).`
-            : `Sobreposição temporal entre registos filtrados (${typeA}).`;
+            : `Sobreposição temporal entre registos filtrados (${pa.entityTypeNorm}).`;
         matches.push({
           rule_id: 'CORR-WINDOW-01',
           rule_version: ruleVersion,
           source_ids: srcIds,
           provenance: provenances,
           reason,
-          score: 0.6,
+          score: Math.round(Math.max(0.05, 0.6 - (isDuplicate ? 0.2 : 0)) * 10000) / 10000,
         });
       }
     }

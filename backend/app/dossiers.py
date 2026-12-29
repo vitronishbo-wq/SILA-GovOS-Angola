@@ -584,3 +584,194 @@ def create_dossier_guarded(
         raise PolicyAuditError("Falha ao registar auditoria obrigatória.") from exc
 
     raise DossierStorageNotConfiguredError(provenance=prov)
+
+
+_RESOLUTION_EDGE_MAP: Final[dict[str, tuple[str, EvidenceBucket, ValidationState]]] = {
+    "CONTESTED": (
+        "conflicting_attribute_signal",
+        EvidenceBucket.UNVERIFIED_CONTENT,
+        ValidationState.DISPUTED,
+    ),
+    "AMBIGUOUS": (
+        "shared_key_ambiguous_entity",
+        EvidenceBucket.METADATA,
+        ValidationState.UNVERIFIED,
+    ),
+    "DUPLICATE_SOURCE": (
+        "duplicate_source_echo",
+        EvidenceBucket.METADATA,
+        ValidationState.UNVERIFIED,
+    ),
+    "EXACT_CORROBORATED": (
+        "corroborated_metadata_link",
+        EvidenceBucket.METADATA,
+        ValidationState.UNVERIFIED,
+    ),
+}
+
+
+def project_correlation_to_dossier_graph(
+    *,
+    dossier_id: str,
+    title: str,
+    records: Iterable[Mapping[str, Any]],
+    cross_link_result: Mapping[str, Any],
+    correlation_id: str,
+    server_is_synthetic: bool,
+    classification_level: int | str = CLEARANCE_PUBLICO,
+) -> DossierRecord:
+    """Bridge crosslink.v1 matches into a validated DossierRecord without promoting inferences to facts.
+
+    - Preserves provenance, source references, and UTC timestamps when valid.
+    - Maps ``CONTESTED`` contradictions to ``ValidationState.DISPUTED`` (never silently merged).
+    - Never auto-promotes correlation output to ``FACT_CONFIRMED`` / ``VERIFIED``.
+    - Fails closed on mixed synthetic/operational inputs.
+    """
+    rank = parse_clearance_rank(classification_level)
+    if rank is None:
+        raise DossierValidationError("classification_level inválido.")
+    corr_id = normalize_correlation_id(correlation_id)
+
+    record_map: dict[str, Mapping[str, Any]] = {}
+    for rec in records:
+        rec_id = str(rec.get("id", "")).strip()
+        if not rec_id:
+            continue
+        if bool(rec.get("is_synthetic", False)) != server_is_synthetic:
+            raise DossierValidationError(
+                "Isolamento sintético violado ao projectar correlação para grafo."
+            )
+        record_map[rec_id] = rec
+
+    matches = list(cross_link_result.get("matches") or [])
+    artifacts: dict[str, DossierArtifact] = {}
+    nodes: dict[str, GraphNode] = {}
+    edges: list[GraphEdge] = []
+    events: list[TimelineEvent] = []
+    has_disputed = False
+
+    for idx, match in enumerate(matches, start=1):
+        src_id = str(match.get("sourceId", "")).strip()
+        tgt_id = str(match.get("targetId", "")).strip()
+        if src_id not in record_map or tgt_id not in record_map:
+            continue
+        rec_a = record_map[src_id]
+        rec_b = record_map[tgt_id]
+        res_state = str(match.get("resolutionState") or "EXACT_CORROBORATED")
+        relation_type, bucket, val_state = _RESOLUTION_EDGE_MAP.get(
+            res_state,
+            _RESOLUTION_EDGE_MAP["EXACT_CORROBORATED"],
+        )
+        if val_state == ValidationState.DISPUTED:
+            has_disputed = True
+
+        provenances = list(match.get("provenance") or [])
+        contradictions = list(match.get("contradictions") or [])
+        prov_label = ",".join(provenances) if provenances else "unknown"
+        art_id = f"art-xl-{idx}"
+        basis_parts = [
+            f"rule={match.get('ruleVersion', 'crosslink.v1')}",
+            f"score={match.get('score', 0)}",
+            f"state={res_state}",
+        ]
+        if contradictions:
+            basis_parts.append(f"contradictions={','.join(contradictions)}")
+        explicit_basis = " ".join(basis_parts)[:160]
+
+        artifacts[art_id] = build_dossier_artifact(
+            artifact_id=art_id,
+            source=f"crosslink:{prov_label}"[:120],
+            artifact_type="correlacao_metadados",
+            bucket=bucket,
+            classification_level=rank,
+            provenance_date=None,
+            validation_state=val_state,
+            correlation_id=corr_id,
+            server_is_synthetic=server_is_synthetic,
+            summary=f"Correlação {res_state} ({src_id} <-> {tgt_id}): {explicit_basis}",
+        )
+
+        for rec_id, rec in ((src_id, rec_a), (tgt_id, rec_b)):
+            node_id = f"node-{rec_id}"
+            raw_date = rec.get("windowStart")
+            safe_date = raw_date.strip() if isinstance(raw_date, str) and is_valid_utc_iso(raw_date.strip()) else None
+            existing = nodes.get(node_id)
+            if existing is None:
+                nodes[node_id] = GraphNode(
+                    node_id=node_id,
+                    label=str(rec.get("entityRef") or rec_id)[:120],
+                    node_type=str(rec.get("entityType") or "entidade")[:64],
+                    source=str(rec.get("provenance") or "unknown")[:120],
+                    classification_level=rank,
+                    provenance_date=safe_date,
+                    validation_state=val_state,
+                    correlation_id=corr_id,
+                    is_synthetic=server_is_synthetic,
+                    artifact_ids=(art_id,),
+                )
+            else:
+                merged_state = (
+                    ValidationState.DISPUTED
+                    if existing.validation_state == ValidationState.DISPUTED or val_state == ValidationState.DISPUTED
+                    else existing.validation_state
+                )
+                merged_arts = tuple(sorted(set(existing.artifact_ids) | {art_id}))
+                nodes[node_id] = GraphNode(
+                    node_id=existing.node_id,
+                    label=existing.label,
+                    node_type=existing.node_type,
+                    source=existing.source,
+                    classification_level=existing.classification_level,
+                    provenance_date=existing.provenance_date or safe_date,
+                    validation_state=merged_state,
+                    correlation_id=existing.correlation_id,
+                    is_synthetic=existing.is_synthetic,
+                    artifact_ids=merged_arts,
+                )
+
+        edges.append(
+            GraphEdge(
+                edge_id=f"edge-xl-{idx}",
+                source_node_id=f"node-{src_id}",
+                target_node_id=f"node-{tgt_id}",
+                relation_type=relation_type,
+                explicit_basis=explicit_basis,
+                evidence_artifact_id=art_id,
+                source=f"crosslink:{prov_label}"[:120],
+                classification_level=rank,
+                validation_state=val_state,
+                is_synthetic=server_is_synthetic,
+            )
+        )
+
+        raw_ev_date = rec_a.get("windowStart")
+        ev_date = raw_ev_date.strip() if isinstance(raw_ev_date, str) and is_valid_utc_iso(raw_ev_date.strip()) else None
+        events.append(
+            TimelineEvent(
+                event_id=f"ev-xl-{idx}",
+                node_id=f"node-{src_id}",
+                artifact_id=art_id,
+                occurred_at_utc=ev_date,
+                label=f"{res_state}: {src_id} ↔ {tgt_id}",
+                source=f"crosslink:{prov_label}"[:120],
+                bucket=bucket,
+                classification_level=rank,
+                validation_state=val_state,
+                correlation_id=corr_id,
+                is_synthetic=server_is_synthetic,
+            )
+        )
+
+    record = DossierRecord(
+        dossier_id=dossier_id,
+        title=title,
+        classification_level=rank,
+        validation_state=ValidationState.DISPUTED if has_disputed else ValidationState.UNVERIFIED,
+        correlation_id=corr_id,
+        is_synthetic=server_is_synthetic,
+        artifacts=tuple(artifacts.values()),
+        graph_nodes=tuple(nodes.values()),
+        graph_edges=tuple(edges),
+        timeline_events=tuple(events),
+    )
+    return validate_dossier_integrity(record)

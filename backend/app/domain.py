@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -129,8 +130,22 @@ def validate_metadata_payload(entity_type: str, attributes: Any) -> tuple[str, d
     return norm_type, sanitized
 
 
+def _normalize_token(value: Any) -> str:
+    """Canonical ASCII-folded, whitespace-collapsed lowercase token for deterministic matching."""
+    if not isinstance(value, str):
+        return ""
+    collapsed = " ".join(value.strip().split())
+    if not collapsed:
+        return ""
+    lowered = collapsed.lower()
+    if lowered.isascii():
+        return lowered
+    decomposed = unicodedata.normalize("NFD", lowered)
+    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+
+
 def _parse_iso(value: str | None) -> datetime | None:
-    if not value:
+    if not isinstance(value, str) or not value.strip():
         return None
     cleaned = value.strip()
     if cleaned.endswith("Z"):
@@ -139,23 +154,113 @@ def _parse_iso(value: str | None) -> datetime | None:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
+def _safe_parse_iso(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return _parse_iso(value)
+    except ValueError:
+        return None
+
+
+def _valid_window_bounds(
+    start_dt: datetime | None,
+    end_dt: datetime | None,
+) -> tuple[datetime, datetime] | None:
+    if start_dt is None and end_dt is None:
+        return None
+    lo = start_dt if start_dt is not None else end_dt
+    hi = end_dt if end_dt is not None else start_dt
+    assert lo is not None and hi is not None
+    # Reject inverted windows fail-closed instead of producing false overlaps.
+    if lo > hi:
+        return None
+    return (lo, hi)
+
+
 def windows_overlap(
     start_a: str | None,
     end_a: str | None,
     start_b: str | None,
     end_b: str | None,
 ) -> bool:
-    sa, ea, sb, eb = _parse_iso(start_a), _parse_iso(end_a), _parse_iso(start_b), _parse_iso(end_b)
-    if sa is None and ea is None:
+    bounds_a = _valid_window_bounds(_safe_parse_iso(start_a), _safe_parse_iso(end_a))
+    bounds_b = _valid_window_bounds(_safe_parse_iso(start_b), _safe_parse_iso(end_b))
+    if bounds_a is None or bounds_b is None:
         return False
-    if sb is None and eb is None:
+    return bounds_a[0] <= bounds_b[1] and bounds_b[0] <= bounds_a[1]
+
+
+def _bounds_overlap(
+    bounds_a: tuple[datetime, datetime] | None,
+    bounds_b: tuple[datetime, datetime] | None,
+) -> bool:
+    if bounds_a is None or bounds_b is None:
         return False
-    lo_a = sa or ea
-    hi_a = ea or sa
-    lo_b = sb or eb
-    hi_b = eb or sb
-    assert lo_a and hi_a and lo_b and hi_b
-    return lo_a <= hi_b and lo_b <= hi_a
+    return bounds_a[0] <= bounds_b[1] and bounds_b[0] <= bounds_a[1]
+
+
+def _synthetic_pair_compatible(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Strictly prevent mixing synthetic/demo records with operational records."""
+    return bool(a.get("is_synthetic", False)) == bool(b.get("is_synthetic", False))
+
+
+def _normalize_attr_value(value: Any) -> Any:
+    if isinstance(value, bool):
+        return ("bool", value)
+    if isinstance(value, (int, float)):
+        return ("num", value)
+    if isinstance(value, str):
+        return ("str", _normalize_token(value))
+    return ("raw", str(value))
+
+
+def detect_attribute_contradictions(a: dict[str, Any], b: dict[str, Any]) -> list[str]:
+    """Return sorted attribute keys where two records report conflicting non-empty values."""
+    attrs_a = a.get("attributes")
+    attrs_b = b.get("attributes")
+    if not isinstance(attrs_a, dict) or not isinstance(attrs_b, dict):
+        return []
+    contradictions: list[str] = []
+    for key in sorted(set(attrs_a.keys()) & set(attrs_b.keys())):
+        val_a = attrs_a[key]
+        val_b = attrs_b[key]
+        if val_a is None or val_b is None:
+            continue
+        if isinstance(val_a, str) and not val_a.strip():
+            continue
+        if isinstance(val_b, str) and not val_b.strip():
+            continue
+        if _normalize_attr_value(val_a) != _normalize_attr_value(val_b):
+            contradictions.append(str(key))
+    return contradictions
+
+
+def _is_same_source_duplicate(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    src_a = _normalize_token(a.get("sourceRef"))
+    src_b = _normalize_token(b.get("sourceRef"))
+    if not src_a or src_a != src_b:
+        return False
+    return (
+        _normalize_token(a.get("recordKey")) == _normalize_token(b.get("recordKey"))
+        and _normalize_token(a.get("entityType")) == _normalize_token(b.get("entityType"))
+        and _normalize_token(a.get("entityRef")) == _normalize_token(b.get("entityRef"))
+    )
+
+
+def _classify_resolution_state(
+    *,
+    is_duplicate: bool,
+    is_ambiguous: bool,
+    contradictions: list[str],
+) -> str:
+    if contradictions:
+        return "CONTESTED"
+    if is_ambiguous:
+        return "AMBIGUOUS"
+    if is_duplicate:
+        return "DUPLICATE_SOURCE"
+    return "EXACT_CORROBORATED"
 
 
 @dataclass(frozen=True)
@@ -167,6 +272,10 @@ class CorrelationMatch:
     score: float
     ruleVersion: str
     reasons: list[str]
+    provenance: list[str] | None = None
+    sourceRefs: list[str] | None = None
+    resolutionState: str = "EXACT_CORROBORATED"
+    contradictions: list[str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -177,56 +286,139 @@ class CorrelationMatch:
             "score": self.score,
             "ruleVersion": self.ruleVersion,
             "reasons": self.reasons,
+            "provenance": list(self.provenance or []),
+            "sourceRefs": list(self.sourceRefs or []),
+            "resolutionState": self.resolutionState,
+            "contradictions": list(self.contradictions or []),
         }
 
 
+def _prepare_attrs_norm(record: dict[str, Any]) -> dict[str, Any]:
+    attrs = record.get("attributes")
+    if not isinstance(attrs, dict) or not attrs:
+        return {}
+    out: dict[str, Any] = {}
+    for key, val in attrs.items():
+        if val is None:
+            continue
+        if isinstance(val, str) and not val.strip():
+            continue
+        out[str(key)] = _normalize_attr_value(val)
+    return out
+
+
+def _detect_contradictions_prepared(attrs_a: dict[str, Any], attrs_b: dict[str, Any]) -> list[str]:
+    if not attrs_a or not attrs_b:
+        return []
+    if len(attrs_a) > len(attrs_b):
+        attrs_a, attrs_b = attrs_b, attrs_a
+    found = [key for key, val_a in attrs_a.items() if key in attrs_b and attrs_b[key] != val_a]
+    if len(found) > 1:
+        found.sort()
+    return found
+
+
+def _prepare_record(record: dict[str, Any]) -> dict[str, Any]:
+    tags_raw = record.get("tags") or []
+    tags_norm = frozenset(t_norm for t in tags_raw if (t_norm := _normalize_token(t)))
+    source_ref = str(record.get("sourceRef", "")).strip()
+    return {
+        "raw": record,
+        "id": str(record.get("id", "")),
+        "recordKey": str(record.get("recordKey", "")),
+        "recordKeyNorm": _normalize_token(record.get("recordKey")),
+        "entityTypeNorm": _normalize_token(record.get("entityType")),
+        "entityRef": str(record.get("entityRef", "")),
+        "entityRefNorm": _normalize_token(record.get("entityRef")),
+        "provenance": str(record.get("provenance", "")).strip(),
+        "sourceRef": source_ref,
+        "sourceRefNorm": _normalize_token(source_ref),
+        "tagsNorm": tags_norm,
+        "attrsNorm": _prepare_attrs_norm(record),
+        "windowBounds": _valid_window_bounds(
+            _safe_parse_iso(record.get("windowStart")),
+            _safe_parse_iso(record.get("windowEnd")),
+        ),
+        "isSynthetic": bool(record.get("is_synthetic", False)),
+    }
+
+
 def compute_cross_links(records: list[dict[str, Any]], query: dict[str, Any]) -> dict[str, Any]:
-    """Deterministic, explainable cross-link correlation (rule crosslink.v1). No PII/tracking."""
+    """Deterministic, explainable cross-link correlation (rule crosslink.v1).
+
+    Enforces PII filtering, synthetic/operational isolation, canonical normalization,
+    safe temporal bounds, duplicate-source damping, ambiguity separation, and explicit
+    contradiction flagging with traceable provenance.
+    """
     rule_version = query.get("ruleVersion") or DEFAULT_RULE_VERSION
     if rule_version != DEFAULT_RULE_VERSION:
         raise ValueError(f"Versão de regra não suportada: {rule_version}")
 
-    keys = {k.strip().lower() for k in (query.get("keys") or []) if isinstance(k, str) and k.strip()}
-    entity_type = (query.get("entityType") or "").strip().lower() or None
-    entity_ref = (query.get("entityRef") or "").strip().lower() or None
-    win_start = query.get("windowStart")
-    win_end = query.get("windowEnd")
+    keys = {_normalize_token(k) for k in (query.get("keys") or []) if _normalize_token(k)}
+    entity_type = _normalize_token(query.get("entityType")) or None
+    entity_ref = _normalize_token(query.get("entityRef")) or None
+    win_start_raw = query.get("windowStart")
+    win_end_raw = query.get("windowEnd")
+    query_bounds = _valid_window_bounds(
+        _safe_parse_iso(win_start_raw),
+        _safe_parse_iso(win_end_raw),
+    )
+    has_query_window = bool(
+        (isinstance(win_start_raw, str) and win_start_raw.strip())
+        or (isinstance(win_end_raw, str) and win_end_raw.strip())
+    )
     min_score = float(query.get("minScore") if query.get("minScore") is not None else 0.35)
 
-    active = [r for r in records if not r.get("archived")]
+    prepared = [_prepare_record(r) for r in records if _record_is_correlatable(r)]
     if entity_type:
-        active = [r for r in active if r["entityType"].lower() == entity_type]
+        prepared = [p for p in prepared if p["entityTypeNorm"] == entity_type]
+    prepared.sort(key=lambda p: p["id"])
 
     matches: list[CorrelationMatch] = []
-    for i in range(len(active)):
-        for j in range(i + 1, len(active)):
-            a, b = active[i], active[j]
+    for i in range(len(prepared)):
+        pa = prepared[i]
+        a = pa["raw"]
+        for j in range(i + 1, len(prepared)):
+            pb = prepared[j]
+            b = pb["raw"]
+            if pa["isSynthetic"] != pb["isSynthetic"]:
+                continue
+
             score = 0.0
             reasons: list[str] = []
 
-            if keys and (a["recordKey"].lower() in keys or b["recordKey"].lower() in keys):
+            same_key = bool(pa["recordKeyNorm"]) and pa["recordKeyNorm"] == pb["recordKeyNorm"]
+            same_entity = (
+                bool(pa["entityRefNorm"])
+                and pa["entityTypeNorm"] == pb["entityTypeNorm"]
+                and pa["entityRefNorm"] == pb["entityRefNorm"]
+            )
+
+            if keys and (pa["recordKeyNorm"] in keys or pb["recordKeyNorm"] in keys):
                 score += 0.25
                 reasons.append("key_match_query")
-            if a["recordKey"].lower() == b["recordKey"].lower():
+            if same_key:
                 score += 0.40
                 reasons.append("shared_record_key")
-            if a["entityType"].lower() == b["entityType"].lower() and a["entityRef"].lower() == b["entityRef"].lower():
+            if same_entity:
                 score += 0.45
                 reasons.append("shared_entity_ref")
-                if entity_ref and a["entityRef"].lower() == entity_ref:
+                if entity_ref and pa["entityRefNorm"] == entity_ref:
                     score += 0.10
                     reasons.append("entity_ref_match_query")
 
-            shared_tags = sorted(set(t.lower() for t in a.get("tags", [])) & set(t.lower() for t in b.get("tags", [])))
+            shared_tags = sorted(pa["tagsNorm"] & pb["tagsNorm"])
             if shared_tags:
                 tag_bonus = min(0.25, 0.10 * len(shared_tags))
                 score += tag_bonus
                 reasons.append(f"shared_tags:{','.join(shared_tags)}")
 
-            if windows_overlap(a.get("windowStart"), a.get("windowEnd"), b.get("windowStart"), b.get("windowEnd")):
-                if win_start or win_end:
-                    if windows_overlap(a.get("windowStart"), a.get("windowEnd"), win_start, win_end) and windows_overlap(
-                        b.get("windowStart"), b.get("windowEnd"), win_start, win_end
+            if _bounds_overlap(pa["windowBounds"], pb["windowBounds"]):
+                if has_query_window:
+                    if (
+                        query_bounds is not None
+                        and _bounds_overlap(pa["windowBounds"], query_bounds)
+                        and _bounds_overlap(pb["windowBounds"], query_bounds)
                     ):
                         score += 0.20
                         reasons.append("temporal_window_overlap_query")
@@ -234,24 +426,61 @@ def compute_cross_links(records: list[dict[str, Any]], query: dict[str, Any]) ->
                     score += 0.15
                     reasons.append("temporal_window_overlap")
 
-            final_score = round(min(1.0, score), 4)
-            if final_score >= min_score and reasons:
+            if not reasons:
+                continue
+
+            is_duplicate = (
+                bool(pa["sourceRefNorm"])
+                and pa["sourceRefNorm"] == pb["sourceRefNorm"]
+                and same_key
+                and same_entity
+            )
+            is_ambiguous = same_key and not same_entity
+            contradictions = (
+                _detect_contradictions_prepared(pa["attrsNorm"], pb["attrsNorm"])
+                if (same_key or same_entity)
+                else []
+            )
+
+            if is_duplicate:
+                score -= 0.25
+                reasons.append(f"duplicate_source:{pa['sourceRef']}")
+            if is_ambiguous:
+                score -= 0.15
+                reasons.append("entity_ambiguity:divergent_entity_ref")
+            if contradictions:
+                score -= 0.30
+                reasons.append(f"contradiction:{','.join(contradictions)}")
+
+            resolution_state = _classify_resolution_state(
+                is_duplicate=is_duplicate,
+                is_ambiguous=is_ambiguous,
+                contradictions=contradictions,
+            )
+            final_score = round(max(0.0, min(1.0, score)), 4)
+            if final_score >= min_score:
+                provenances = sorted({pa["provenance"], pb["provenance"]} - {""})
+                source_refs = sorted({pa["sourceRef"], pb["sourceRef"]} - {""})
                 matches.append(
                     CorrelationMatch(
-                        sourceId=a["id"],
-                        targetId=b["id"],
-                        sourceKey=a["recordKey"],
-                        targetKey=b["recordKey"],
+                        sourceId=pa["id"],
+                        targetId=pb["id"],
+                        sourceKey=pa["recordKey"],
+                        targetKey=pb["recordKey"],
                         score=final_score,
                         ruleVersion=rule_version,
                         reasons=reasons,
+                        provenance=provenances,
+                        sourceRefs=source_refs,
+                        resolutionState=resolution_state,
+                        contradictions=contradictions,
                     )
                 )
 
-    matches.sort(key=lambda m: (-m.score, m.sourceKey, m.targetKey))
+    matches.sort(key=lambda m: (-m.score, m.sourceKey, m.targetKey, m.sourceId, m.targetId))
     return {
         "ruleVersion": rule_version,
-        "evaluatedRecords": len(active),
+        "evaluatedRecords": len(prepared),
         "matchCount": len(matches),
         "matches": [m.to_dict() for m in matches],
     }
@@ -261,8 +490,8 @@ def _record_is_correlatable(record: dict[str, Any]) -> bool:
     """Exclude archived records, disallowed entityTypes, and any record containing PII attributes."""
     if record.get("archived"):
         return False
-    etype = record.get("entityType")
-    if not isinstance(etype, str) or etype.strip().lower() not in ALLOWED_ENTITY_TYPES:
+    etype = _normalize_token(record.get("entityType"))
+    if etype not in ALLOWED_ENTITY_TYPES:
         return False
     attrs = record.get("attributes")
     if attrs is not None:
@@ -275,7 +504,12 @@ def _record_is_correlatable(record: dict[str, Any]) -> bool:
 
 
 def correlate_metadata(records: list[dict[str, Any]], criteria: dict[str, Any]) -> dict[str, Any]:
-    """Synchronous, deterministic, traceable metadata correlation (correlate.v1). No TaskJob, zero PII."""
+    """Synchronous, deterministic, traceable metadata correlation (correlate.v1). No TaskJob, zero PII.
+
+    Preserves exact core.v1.json CorrelationResponse/CorrelationMatch schema while adding
+    canonical normalization, synthetic/operational isolation, inverted-window rejection,
+    duplicate-source damping, ambiguity flagging, and explicit attribute contradiction warnings.
+    """
     if not isinstance(criteria, dict):
         raise ValueError("Critérios de correlação inválidos.")
     extra_keys = set(criteria.keys()) - _CORRELATION_ALLOWED_CRITERIA
@@ -296,20 +530,22 @@ def correlate_metadata(records: list[dict[str, Any]], criteria: dict[str, Any]) 
     if not isinstance(raw_keys, list) or len(raw_keys) > 32:
         raise ValueError("keys deve ser uma lista com no máximo 32 entradas.")
     keys: frozenset[str] = frozenset(
-        k.strip().lower() for k in raw_keys if isinstance(k, str) and k.strip()
+        _normalize_token(k) for k in raw_keys if _normalize_token(k)
     )
 
     entity_type_raw = criteria.get("entityType")
     entity_type: str | None = None
     if entity_type_raw is not None and str(entity_type_raw).strip():
-        entity_type = str(entity_type_raw).strip().lower()
+        entity_type = _normalize_token(str(entity_type_raw))
         if entity_type not in ALLOWED_ENTITY_TYPES:
             allowed = ", ".join(sorted(ALLOWED_ENTITY_TYPES))
             raise ValueError(f"entityType inválido: '{entity_type_raw}'. Permitidos: {allowed}.")
 
     entity_ref_raw = criteria.get("entityRef")
     entity_ref: str | None = (
-        str(entity_ref_raw).strip().lower() if isinstance(entity_ref_raw, str) and entity_ref_raw.strip() else None
+        _normalize_token(entity_ref_raw)
+        if isinstance(entity_ref_raw, str) and _normalize_token(entity_ref_raw)
+        else None
     )
 
     win_start_raw = criteria.get("windowStart")
@@ -320,67 +556,106 @@ def correlate_metadata(records: list[dict[str, Any]], criteria: dict[str, Any]) 
     parsed_end = _parse_iso(win_end)
     if parsed_start and parsed_end and parsed_start > parsed_end:
         raise ValueError("Janela temporal inválida: windowStart posterior a windowEnd.")
+    query_bounds = _valid_window_bounds(parsed_start, parsed_end)
 
     if not keys and not entity_type and not entity_ref and not win_start and not win_end:
         raise ValueError("Informe pelo menos um critério explícito (keys, entityType, entityRef ou janela temporal).")
 
-    # Filter eligible records deterministically (exclude archived, unknown types, and PII)
-    eligible = [r for r in records if _record_is_correlatable(r)]
+    # Filter and pre-parse eligible records once (O(n) instead of redundant O(n^2) parsing).
+    prepared = [_prepare_record(r) for r in records if _record_is_correlatable(r)]
     if entity_type:
-        eligible = [r for r in eligible if r["entityType"].strip().lower() == entity_type]
-    if win_start or win_end:
-        eligible = [
-            r for r in eligible if windows_overlap(r.get("windowStart"), r.get("windowEnd"), win_start, win_end)
-        ]
+        prepared = [p for p in prepared if p["entityTypeNorm"] == entity_type]
+    if query_bounds is not None:
+        prepared = [p for p in prepared if _bounds_overlap(p["windowBounds"], query_bounds)]
 
-    # Stable deterministic ordering and explicit source cap
-    eligible.sort(key=lambda r: str(r.get("id", "")))
-    candidates = eligible[:CORRELATION_MAX_SOURCE_RECORDS]
+    prepared.sort(key=lambda p: p["id"])
+    candidates = prepared[:CORRELATION_MAX_SOURCE_RECORDS]
 
     matches: list[dict[str, Any]] = []
     for i in range(len(candidates)):
+        pa = candidates[i]
         for j in range(i + 1, len(candidates)):
-            a, b = candidates[i], candidates[j]
-            key_a = str(a["recordKey"]).strip().lower()
-            key_b = str(b["recordKey"]).strip().lower()
-            type_a = str(a["entityType"]).strip().lower()
-            type_b = str(b["entityType"]).strip().lower()
-            ref_a = str(a["entityRef"]).strip().lower()
-            ref_b = str(b["entityRef"]).strip().lower()
+            pb = candidates[j]
+            if pa["isSynthetic"] != pb["isSynthetic"]:
+                continue
+
+            key_a = pa["recordKeyNorm"]
+            key_b = pb["recordKeyNorm"]
+            type_a = pa["entityTypeNorm"]
+            type_b = pb["entityTypeNorm"]
+            ref_a = pa["entityRefNorm"]
+            ref_b = pb["entityRefNorm"]
 
             if keys and key_a not in keys and key_b not in keys:
                 continue
             if entity_ref and (ref_a != entity_ref or ref_b != entity_ref):
                 continue
 
-            src_ids = sorted([str(a["id"]), str(b["id"])])
-            provenances = sorted({str(a.get("provenance", "")).strip(), str(b.get("provenance", "")).strip()} - {""})
+            prov_a = pa["provenance"]
+            prov_b = pb["provenance"]
+            if prov_a and prov_b:
+                provenances = [prov_a] if prov_a == prov_b else ([prov_a, prov_b] if prov_a < prov_b else [prov_b, prov_a])
+            elif prov_a:
+                provenances = [prov_a]
+            elif prov_b:
+                provenances = [prov_b]
+            else:
+                provenances = []
+            same_key = bool(key_a) and key_a == key_b
+            same_entity = bool(ref_a) and type_a == type_b and ref_a == ref_b
+            src_ref_a = pa["sourceRefNorm"]
+            is_duplicate = bool(src_ref_a) and src_ref_a == pb["sourceRefNorm"] and same_key and same_entity
+            is_ambiguous = same_key and not same_entity
+            contradictions = (
+                _detect_contradictions_prepared(pa["attrsNorm"], pb["attrsNorm"])
+                if (same_key or same_entity)
+                else []
+            )
+            overlap = _bounds_overlap(pa["windowBounds"], pb["windowBounds"])
+            if not same_key and not same_entity and not overlap:
+                continue
 
-            if key_a == key_b:
+            src_ids = [pa["id"], pb["id"]]
+            suffix = ""
+            penalty = 0.0
+            if is_duplicate or is_ambiguous or contradictions:
+                suffix_parts: list[str] = []
+                if is_duplicate:
+                    suffix_parts.append(f"[duplicado_mesma_fonte: {pa['sourceRef']}]")
+                    penalty += 0.25
+                if is_ambiguous:
+                    suffix_parts.append(f"[ambiguidade: entidades divergentes {pa['entityRef']} vs {pb['entityRef']}]")
+                    penalty += 0.15
+                if contradictions:
+                    suffix_parts.append(f"[CONTRADIÇÃO: {','.join(contradictions)}]")
+                    penalty += 0.30
+                suffix = f" {' '.join(suffix_parts)}"
+
+            if same_key:
                 matches.append(
                     {
                         "rule_id": "CORR-KEY-01",
                         "rule_version": rule_version,
                         "source_ids": src_ids,
                         "provenance": provenances,
-                        "reason": f"Chave partilhada exata: {a['recordKey']}.",
-                        "score": 0.9,
+                        "reason": f"Chave partilhada exata: {pa['recordKey']}.{suffix}",
+                        "score": round(max(0.05, 0.9 - penalty), 4),
                     }
                 )
 
-            if type_a == type_b and ref_a == ref_b:
+            if same_entity:
                 matches.append(
                     {
                         "rule_id": "CORR-ENTITY-01",
                         "rule_version": rule_version,
                         "source_ids": src_ids,
                         "provenance": provenances,
-                        "reason": f"Mesmo entityType ({type_a}) e entityRef ({a['entityRef']}).",
-                        "score": 0.85,
+                        "reason": f"Mesmo entityType ({type_a}) e entityRef ({pa['entityRef']}).{suffix}",
+                        "score": round(max(0.05, 0.85 - penalty), 4),
                     }
                 )
 
-            if windows_overlap(a.get("windowStart"), a.get("windowEnd"), b.get("windowStart"), b.get("windowEnd")):
+            if overlap:
                 if win_start or win_end:
                     reason = f"Sobreposição temporal dentro da janela solicitada ({win_start or '*'}..{win_end or '*'})."
                 else:
@@ -392,7 +667,7 @@ def correlate_metadata(records: list[dict[str, Any]], criteria: dict[str, Any]) 
                         "source_ids": src_ids,
                         "provenance": provenances,
                         "reason": reason,
-                        "score": 0.6,
+                        "score": round(max(0.05, 0.6 - (0.20 if is_duplicate else 0.0)), 4),
                     }
                 )
 
