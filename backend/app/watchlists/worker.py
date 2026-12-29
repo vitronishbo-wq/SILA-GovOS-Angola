@@ -138,6 +138,25 @@ class WatchlistOutboxWorker:
         )
 
 
+def _is_missing_watchlist_schema_error(exc: BaseException) -> bool:
+    """Detect PostgreSQL UndefinedTable errors for Watchlist 0009 tables without importing DB drivers."""
+    orig = getattr(exc, "orig", None)
+    exc_names = {type(exc).__name__.lower()}
+    if orig is not None:
+        exc_names.add(type(orig).__name__.lower())
+    msg = str(exc).lower()
+    if orig is not None:
+        msg = f"{msg} {str(orig).lower()}"
+    if "undefinedtable" in exc_names or "undefinedtable" in msg:
+        return "watchlist" in msg
+    return "does not exist" in msg and (
+        "watchlist_outbox" in msg
+        or "watchlist_alerts" in msg
+        or "watchlist_dead_letters" in msg
+        or 'relation "watchlists"' in msg
+    )
+
+
 class WatchlistWorkerRunner:
     """Managed background loop started/stopped automatically inside FastAPI lifespan."""
 
@@ -146,12 +165,20 @@ class WatchlistWorkerRunner:
         worker: WatchlistOutboxWorker,
         *,
         poll_interval_seconds: float = 5.0,
+        schema_missing_backoff_seconds: float = 60.0,
     ) -> None:
         self._worker = worker
         self._poll_interval = max(1.0, min(60.0, float(poll_interval_seconds)))
+        self._schema_missing_backoff = max(
+            self._poll_interval,
+            min(300.0, float(schema_missing_backoff_seconds)),
+        )
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self.startup_recovery_completed = False
+        self.schema_ready = False
+        self.schema_missing = False
+        self._schema_missing_logged = False
         self.last_error: str | None = None
 
     @property
@@ -175,13 +202,32 @@ class WatchlistWorkerRunner:
             self._thread.join(timeout=timeout_seconds)
             self._thread = None
 
+    def _run_cycle_once(self) -> float:
+        try:
+            self._worker.run_once()
+            self.startup_recovery_completed = True
+            self.schema_ready = True
+            self.schema_missing = False
+            self._schema_missing_logged = False
+            self.last_error = None
+            return self._poll_interval
+        except Exception as exc:  # noqa: BLE001 — keep background runner alive and surface error
+            self.last_error = f"{type(exc).__name__}: {exc}"
+            if _is_missing_watchlist_schema_error(exc):
+                self.schema_ready = False
+                self.schema_missing = True
+                if not self._schema_missing_logged:
+                    logger.warning(
+                        "Watchlist schema missing (expected migration 0009_watchlists_outbox_persistence); "
+                        "backing off polling to %.0fs until schema is applied.",
+                        self._schema_missing_backoff,
+                    )
+                    self._schema_missing_logged = True
+                return self._schema_missing_backoff
+            logger.warning("Watchlist worker cycle failed: %s", self.last_error)
+            return self._poll_interval
+
     def _loop(self) -> None:
         while not self._stop_event.is_set():
-            try:
-                self._worker.run_once()
-                self.startup_recovery_completed = True
-                self.last_error = None
-            except Exception as exc:  # noqa: BLE001 — keep background runner alive and surface error
-                self.last_error = f"{type(exc).__name__}: {exc}"
-                logger.warning("Watchlist worker cycle failed: %s", self.last_error)
-            self._stop_event.wait(self._poll_interval)
+            wait_seconds = self._run_cycle_once()
+            self._stop_event.wait(wait_seconds)

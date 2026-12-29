@@ -32,7 +32,7 @@ from app.watchlists.domain import (  # noqa: E402
     validate_alert_transition,
 )
 from app.watchlists.ports import AlertDeliverySink, WatchlistRepository  # noqa: E402
-from app.watchlists.worker import WatchlistOutboxWorker  # noqa: E402
+from app.watchlists.worker import WatchlistOutboxWorker, WatchlistWorkerRunner  # noqa: E402
 
 MIG_0009 = ROOT / "backend" / "alembic" / "versions" / "0009_watchlists_outbox_persistence.py"
 MODELS_PY = ROOT / "backend" / "app" / "models.py"
@@ -696,6 +696,53 @@ class WatchlistsMigrationAndWorkerTests(unittest.TestCase):
         self.assertIn("WATCHLIST_WORKER_RUNNER.stop(", main_src)
         self.assertIn('"storageMode": "postgresql"', main_src)
         self.assertNotIn("in-memory-preview", main_src.split("# Watchlists, Alerts")[1])
+
+    def test_worker_runner_detects_missing_schema_logs_once_and_recovers(self) -> None:
+        from unittest.mock import patch
+
+        class UndefinedTable(Exception):
+            pass
+
+        class _ProgrammingError(Exception):
+            def __init__(self, msg: str, orig: Exception) -> None:
+                super().__init__(msg)
+                self.orig = orig
+
+        class _FlakyWorker:
+            worker_id = "w-schema-check"
+
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def run_once(self) -> None:
+                self.calls += 1
+                if self.calls <= 2:
+                    raise _ProgrammingError(
+                        '(psycopg.errors.UndefinedTable) relation "watchlist_outbox" does not exist',
+                        UndefinedTable('relation "watchlist_outbox" does not exist'),
+                    )
+
+        worker = _FlakyWorker()
+        runner = WatchlistWorkerRunner(
+            worker,  # type: ignore[arg-type]
+            poll_interval_seconds=5.0,
+            schema_missing_backoff_seconds=60.0,
+        )
+        with patch("app.watchlists.worker.logger.warning") as warn_mock:
+            wait1 = runner._run_cycle_once()
+            wait2 = runner._run_cycle_once()
+            self.assertEqual(wait1, 60.0)
+            self.assertEqual(wait2, 60.0)
+            self.assertTrue(runner.schema_missing)
+            self.assertFalse(runner.schema_ready)
+            self.assertEqual(warn_mock.call_count, 1)
+            # Simulate 0009 migration applied; worker resumes normal polling interval
+            wait3 = runner._run_cycle_once()
+            self.assertEqual(wait3, 5.0)
+            self.assertFalse(runner.schema_missing)
+            self.assertTrue(runner.schema_ready)
+            self.assertTrue(runner.startup_recovery_completed)
+            self.assertIsNone(runner.last_error)
 
 
 if __name__ == "__main__":
