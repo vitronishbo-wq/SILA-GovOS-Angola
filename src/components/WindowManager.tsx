@@ -688,14 +688,19 @@ export function DocumentWindowBody({
                     </button>
                   </div>
                 </div>
-                <p className="text-xs text-zinc-500 leading-relaxed">
-                  Seleccione um registo documental, envie um ficheiro multimédia (<span className="font-mono">PDF</span>, <span className="font-mono">Imagem</span>, <span className="font-mono">Áudio</span> ou <span className="font-mono">Vídeo</span>) pela recepção controlada efémera (<span className="font-mono">EPHEMERAL</span>) ou abra um ficheiro de texto temporário apenas em memória do navegador. Motores de OCR e transcrição permanecem não configurados (<span className="font-mono">NOT_CONFIGURED</span>).
-                </p>
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                  <span className="px-1.5 py-0.5 border border-amber-600/50 text-amber-300 bg-amber-950/35 rounded">
+                    EPHEMERAL
+                  </span>
+                  <span className="px-1.5 py-0.5 border border-zinc-600 text-zinc-300 bg-zinc-800/70 rounded">
+                    OCR / Transcrição não configurados · NOT_CONFIGURED
+                  </span>
+                </div>
               </div>
 
               {!canReadRemote && (
-                <div className="p-2.5 border border-[#2c3038] bg-[#14161b] rounded text-[11px] text-zinc-400">
-                  Sem permissão <span className="font-mono text-zinc-300">documents:read</span> para consultar o índice documental do backend. A leitura local temporária continua disponível em memória.
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 border border-[#2c3038] bg-[#14161b] rounded text-[11px] font-mono text-zinc-400">
+                  <span>Sem permissão · documents:read · apenas memória local</span>
                 </div>
               )}
 
@@ -869,18 +874,13 @@ export function DocumentWindowBody({
 
               {canReadRemote && !docsLoading && !docsError && partitionedDocs.demo.length > 0 && (
                 <section className="p-3 border border-[#c9a24b]/35 bg-[#191610] rounded space-y-2">
-                  <div className="space-y-1 border-b border-[#c9a24b]/25 pb-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
-                      <span className="text-[#e0bd6d] font-medium">
-                        Modo Demonstração — DADOS FICTÍCIOS ({partitionedDocs.demo.length})
-                      </span>
-                      <span className="px-1.5 py-0.5 text-[9px] border border-[#c9a24b]/40 text-[#e0bd6d] bg-[#c9a24b]/10 rounded">
-                        {docsBadge ?? 'DADOS FICTÍCIOS'} · Não persistido
-                      </span>
-                    </div>
-                    <p className="text-[10px] text-amber-200/75 leading-snug">
-                      Estes registos sintéticos (fixtures/seed_angola_demo.json) são carregados em modo de demonstração quando não existe fonte operacional ligada e nunca são tratados como documentos persistidos.
-                    </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono border-b border-[#c9a24b]/25 pb-2">
+                    <span className="text-[#e0bd6d] font-medium">
+                      Modo Demonstração — DADOS FICTÍCIOS ({partitionedDocs.demo.length})
+                    </span>
+                    <span className="px-1.5 py-0.5 text-[9px] border border-[#c9a24b]/40 text-[#e0bd6d] bg-[#c9a24b]/10 rounded">
+                      {docsBadge ?? 'DADOS FICTÍCIOS'} · Não persistido
+                    </span>
                   </div>
                   <ul className="divide-y divide-[#2e291d]">
                     {partitionedDocs.demo.map((doc) => (
