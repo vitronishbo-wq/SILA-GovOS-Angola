@@ -51,7 +51,7 @@ Este registo existe para impedir ambiguidades em apresentações institucionais,
 | `TD-11` | Pesquisa documental e exploração de conhecimento | `P1` | `IMPLEMENTADO` (filtro Python básico) | Agente | Sem FTS PostgreSQL (`tsvector`/`pg_trgm`), OpenSearch ou pesquisa semântica | `backend/app/main.py` (`search`), `backend/app/media/domain/policies.py` |
 | `TD-12` | Briefings PDF, dossiers e divulgação controlada | `P1` | `IMPLEMENTADO` / `BLOCKED` (`DOSSIERS_STORAGE_ENABLED=false`) | Misto | Activação de armazenamento `0006`, clearance real e homologação jurídica | `backend/app/disclosure.py`, `backend/app/tear_line.py`, `backend/app/dossiers_storage_gating.py` |
 
-> **Nota sobre a contagem actual:** **0 capacidades** entre `TD-01` e `TD-12` têm estado `VALIDADO EM AMBIENTE REAL` comprovado neste checkout/sandbox. Os blocos `IMPLEMENTADO` estão cobertos por testes offline (308 testes Python, suíte Node/TS e `build`), mas dependem da execução de CI PostgreSQL 16 e staging para promoção.
+> **Nota sobre a contagem actual:** **0 capacidades** entre `TD-01` e `TD-20` têm estado `VALIDADO EM AMBIENTE REAL` comprovado neste checkout/sandbox. Os blocos `IMPLEMENTADO` estão cobertos por testes offline (308 testes Python, suíte Node/TS e `build`), mas dependem da execução de CI PostgreSQL 16 e staging para promoção. Ver também a secção 3 (`TD-13` a `TD-20`) para dívidas transversais de maturidade de plataforma.
 
 ---
 
@@ -271,7 +271,32 @@ Este registo existe para impedir ambiguidades em apresentações institucionais,
 
 ---
 
-## 3. Dívidas de Integração e Operação
+## 3. Dívidas de Maturidade de Plataforma (`TD-13` a `TD-20`)
+
+> **Nota:** Complementar a `TD-01`–`TD-12`. O estado abaixo reflecte apenas o que foi verificado no repositório (sem criar módulos paralelos). Não implementar em paralelo antes de fechar a prova integrada da fundação (`TD-03`, `TD-04`, `TD-06`).
+
+| ID | Título | Categoria | Estado Factual no Repositório | Já Existe (Parcial) | Lacuna | Critério de Aceitação |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **`TD-13`** | Modelo semântico comum (Ontology Layer) | Estrutural | `IMPLEMENTADO` (parcial) / `BLOCKED` | `schemas/contracts/core.v1.json` (`entityType`: `processo`, `infraestrutura`, `documento`, `evento`), `backend/app/domain.py` (`validate_metadata_payload`), `schemas/contracts/geo.v1.json`. | Falta modelo transversal com conceitos, IDs, relações, estados de validade e proveniência partilhados entre todos os módulos. | Entidade definida uma vez consultável de forma consistente em pesquisa, dossiers, grafo, GEO e alertas, preservando origem e classificação. |
+| **`TD-14`** | Linhagem e qualidade de dados ponta a ponta | Transversal | `IMPLEMENTADO` (parcial) / `BLOCKED` | `metadata_versions`, `watchlist_versions`, `media_asset_attestations`, SHA-256, `provenance` e flags de `CONTRADIÇÃO`/`ambiguidade`/`duplicado_mesma_fonte` em `backend/app/domain.py`. | Hash e auditoria isolada não rastreiam toda a cadeia analítica nem detectam registos desactualizados, incompletos ou contraditórios. | Cada conclusão expõe cadeia de proveniência consultável, versões das fontes, transformações aplicadas e limitações conhecidas. |
+| **`TD-15`** | Motor de workflows e acções controladas | Funcional | `IMPLEMENTADO` (parcial) / `BLOCKED` | `triage_items` (`QUARANTINED`/`PROMOTED`/`DISCARDED`), `watchlist_alert_transitions` (`validate_alert_transition`), `watchlist_outbox` e `task_jobs` em `backend/app/models.py`. | Outbox e workers não constituem um motor geral de workflows (eventos, regras, tarefas, aprovações humanas e recuperação). | Fluxo ponta a ponta percorre etapas configuradas, retoma após falha, audita autorizações por transição e exige aprovação em acções críticas. |
+| **`TD-16`** | Plataforma de modelos analíticos e IA governada | Capacidade | `NOT_CONFIGURED` | Apenas correlação determinística (`CORR-KEY-01`, `CORR-ENTITY-01`, `CORR-WINDOW-01`). Sem dependências ML/LLM (`sklearn`, `torch`, `onnx`, `embedding`, `drift` ausentes em `backend/app`). | Correlação determinística não cobre ciclo de vida de modelos estatísticos/IA, avaliação, versionamento nem monitorização de degradação. | Modelos com versão, métricas reproduzíveis, critérios de aprovação, rastreabilidade entrada→saída e desactivação controlada; IA não promove hipótese a facto. |
+| **`TD-17`** | Ambiente analítico integrado | Capacidade | `IMPLEMENTADO` (parcial — painéis isolados) | Shell de 4 zonas com painéis separados (`src/components/SearchWindowBody.tsx`, `CorrelationPanel.tsx`, `DossiersWorkspacePanel.tsx`, `GeoSituationalPanel.tsx`, `WatchlistsPanel.tsx`, `ConnectorsPanel.tsx`). | Falta ambiente unificado para cruzar dados estruturados, documentos, relações e tempo sem perder contexto. | Caso de teste vai de pesquisa → fontes → relações → cronologia com filtros combinados e agregações, preservando proveniência e permissões. |
+| **`TD-18`** | Actualização contínua e fluxos de dados | Evidência | `IMPLEMENTADO` (parcial) / `BLOCKED` | Polling incremental de Watchlists com cursor, `watchlist_outbox`, `OsintLruCache`, `GlobalRateLimiter` e `OsintCircuitBreaker` em `backend/app/connectors/osint_providers.py`. | Conectores e outbox não comprovam ingestão contínua, medição de atraso nem gestão de eventos repetidos ou fora de ordem em ambiente real. | Latência alteração→disponibilidade medida, com reconciliação e recuperação após interrupções. |
+| **`TD-19`** | Colaboração e contexto partilhado | Maturidade | `IMPLEMENTADO` (parcial) / `BLOCKED` | Compartimentos RBAC/ABAC (`dossier_required_compartments`, `media_asset_compartments`), `acknowledgement_note` (alertas) e `note` (atestações multimédia). | Falta passagem consistente de contexto, histórico de alterações, notas e partilha governada entre perfis. | Perfis distintos continuam o mesmo fluxo autorizado sem reconstruir contexto nem aceder fora do seu nível. |
+| **`TD-20`** | Escalabilidade, observabilidade e operação | Evidência | `IMPLEMENTADO` (parcial) / `BLOCKED` | Endpoint `GET /api/health` (`backend/app/main.py`) e scripts/jobs efémeros em `scripts/` e `.github/workflows/ci.yml`. Sem Prometheus/OpenTelemetry, `k6`/`locust` ou métricas p95. | Testes offline não comprovam carga real, concorrência, SLOs, alertas nem recuperação. | Ensaios com volume representativo, latência p95 medida, backup/restore reproduzível e procedimentos de actualização validados. |
+
+### Sequência Recomendada (Prova Integrada de Maturidade)
+1. Ingerir documentos e registos heterogéneos preservando origem, data, versão e classificação.
+2. Extrair e indexar o disponível, marcando honestamente capacidades `NOT_CONFIGURED`.
+3. Relacionar entidades com regras explicáveis, exibindo conflitos e incertezas.
+4. Explorar pesquisa, relações, cronologia e contexto geográfico em fluxo coordenado.
+5. Gerar briefing com referências verificáveis, classificação correcta e auditoria.
+6. Repetir após falhas controladas e medir qualidade, latência, persistência e recuperação.
+
+---
+
+## 4. Dívidas de Integração e Operação
 
 | Área | Estado Actual | Evidência / Realidade no Repositório | Acção Necessária & Dono |
 | --- | --- | --- | --- |
@@ -285,7 +310,7 @@ Este registo existe para impedir ambiguidades em apresentações institucionais,
 
 ---
 
-## 4. Roteiro de Execução Priorizado (`P0` → `P1` → `P2`)
+## 5. Roteiro de Execução Priorizado (`P0` → `P1` → `P2`)
 
 ### Onda `P0` — Fecho de Fundação Segura (obrigatório antes de operação real)
 1. **`TD-03` + CI/YAML:** Correr `actionlint` e o job `verify-postgres-ephemeral` (incluindo `scripts/verify_watchlists_pg16.sh`) no GitHub Actions; só depois aplicar `0009_watchlists_outbox_persistence` em **staging** e executar smoke tests + reinício.
@@ -309,7 +334,7 @@ Este registo existe para impedir ambiguidades em apresentações institucionais,
 
 ---
 
-## 5. Narrativa Rigorosa para Apresentação Institucional
+## 6. Narrativa Rigorosa para Apresentação Institucional
 
 > *"O SINSE 2.0 está arquitecturalmente preparado para evoluir com segurança: possui separação clara entre domínio, contratos e adaptadores; mecanismos de controlo de acesso (RBAC/ABAC) e divulgação minimizada (*tear-line*); auditoria imutável (*append-only*); pipeline multimédia com validação de integridade SHA-256; correlação determinística explicável; e sistema de Watchlists com outbox transaccional e recuperação de falhas.*
 >
@@ -319,7 +344,7 @@ Este registo existe para impedir ambiguidades em apresentações institucionais,
 
 ---
 
-## 6. Governança do Registo e Checklist de Promoção
+## 7. Governança do Registo e Checklist de Promoção
 
 ### Checklist obrigatório para promover um item para `VALIDADO EM AMBIENTE REAL`
 - [ ] Executado contra infraestrutura real (não *mock*, não `in-memory-preview`, não SQLite).
