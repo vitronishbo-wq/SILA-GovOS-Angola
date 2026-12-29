@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { WindowManager } from './WindowManager';
-import type { OperationalWindow } from '../types/sinse';
+import type { OperationalWindow, WindowType } from '../types/sinse';
 
 interface WorkspaceProps {
   windows: OperationalWindow[];
@@ -11,6 +11,7 @@ interface WorkspaceProps {
   onRestore: (id: string) => void;
   onToggleMaximize: (id: string) => void;
   onUpdateGeometry: (id: string, patch: Partial<Pick<OperationalWindow, 'x' | 'y' | 'width' | 'height'>>) => void;
+  onOpenWindow?: (type: WindowType, payload?: OperationalWindow['payload']) => void;
 }
 
 export function Workspace({
@@ -22,6 +23,7 @@ export function Workspace({
   onRestore,
   onToggleMaximize,
   onUpdateGeometry,
+  onOpenWindow,
 }: WorkspaceProps) {
   const containerRef = useRef<HTMLElement>(null);
   const [size, setSize] = useState({ width: 1024, height: 640 });
@@ -72,6 +74,7 @@ export function Workspace({
         onMinimize={onMinimize}
         onToggleMaximize={onToggleMaximize}
         onUpdateGeometry={onUpdateGeometry}
+        onOpenWindow={onOpenWindow}
       />
 
       {minimizedWindows.length > 0 && (

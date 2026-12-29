@@ -24,12 +24,16 @@ import type {
   ConnectorEnvelope,
   ConnectorStatus,
   ConnectorStatusItem,
+  FastApiDossierSummary,
+  FastApiTriageResponse,
+  OperationalWindow,
   OsintPreviewQueryResponse,
   OsintPreviewStatusResponse,
   OsintPreviewTriageResponse,
   OsintProviderHealth,
   OsintProviderId,
   OsintProviderMode,
+  WindowType,
 } from '../types/sinse';
 
 const CONNECTOR_LABELS: Record<ConnectorDomain, string> = {
@@ -207,9 +211,15 @@ function osintHealthClass(health: OsintProviderHealth): string {
   }
 }
 
-export function ConnectorsPanel() {
+export interface ConnectorsPanelProps {
+  onOpenWindow?: (type: WindowType, payload?: OperationalWindow['payload']) => void;
+}
+
+export function ConnectorsPanel({ onOpenWindow }: ConnectorsPanelProps = {}) {
   const { authenticated, hasPermission } = useAccessControl();
   const canExecute = authenticated && hasPermission('search:execute');
+  const canWriteMetadata = authenticated && hasPermission('metadata:write');
+  const canCrossLink = authenticated && hasPermission('crosslink:execute');
 
   const [runtime, setRuntime] = useState<BackendRuntime | null>(null);
   const [connectors, setConnectors] = useState<ConnectorStatusItem[]>([]);
@@ -236,6 +246,13 @@ export function ConnectorsPanel() {
   const [osintLastQuery, setOsintLastQuery] = useState<OsintPreviewQueryResponse | null>(null);
 
   const [triageState, setTriageState] = useState<OsintPreviewTriageResponse | null>(null);
+  const [fastApiTriage, setFastApiTriage] = useState<FastApiTriageResponse | null>(null);
+  const [targetDossiers, setTargetDossiers] = useState<FastApiDossierSummary[]>([]);
+  const [selectedTargetDossierId, setSelectedTargetDossierId] = useState('');
+  const [triageActionReason, setTriageActionReason] = useState('');
+  const [triageActionBusyId, setTriageActionBusyId] = useState<string | null>(null);
+  const [triageActionNotice, setTriageActionNotice] = useState<string | null>(null);
+  const [lastPromotedDossierId, setLastPromotedDossierId] = useState<string | null>(null);
   const [triageLoading, setTriageLoading] = useState(false);
   const [triageUnavailable, setTriageUnavailable] = useState<NormalizedConnectorError | null>(null);
   const [triageError, setTriageError] = useState<NormalizedConnectorError | null>(null);
@@ -274,6 +291,11 @@ export function ConnectorsPanel() {
       setOsintQueryError(null);
       setOsintRuntimeNotice(null);
       setTriageState(null);
+      setFastApiTriage(null);
+      setTargetDossiers([]);
+      setSelectedTargetDossierId('');
+      setTriageActionNotice(null);
+      setLastPromotedDossierId(null);
       setTriageUnavailable(null);
       setTriageError(null);
     }
@@ -339,7 +361,8 @@ export function ConnectorsPanel() {
 
       const activeRuntime = await fetchBackendRuntime({ forceRefresh });
       setRuntime(activeRuntime);
-      if (!resolveRouteSupport(activeRuntime).expressPreviewOsint) {
+      const support = resolveRouteSupport(activeRuntime);
+      if (!support.expressPreviewOsint) {
         setOsintStatus(null);
         setTriageState(null);
         setOsintRuntimeNotice(
@@ -348,10 +371,46 @@ export function ConnectorsPanel() {
             : 'RUNTIME_UNKNOWN — Não foi possível confirmar o runtime activo via /api/system/status. Chamadas exclusivas a /api/preview/* retidas (fail-closed).',
         );
         setOsintLoading(false);
+
+        if (support.fastapiOsintAndTriage) {
+          const [faTriageRes, faDossiersRes] = await Promise.allSettled([
+            apiClient.getTriage({ limit: 25, offset: 0 }),
+            apiClient.listDossiers({ limit: 25, offset: 0 }),
+          ]);
+          if (faTriageRes.status === 'fulfilled') {
+            setFastApiTriage(faTriageRes.value);
+          } else {
+            setFastApiTriage(null);
+            const normalized = normalizeConnectorError(faTriageRes.reason);
+            if (
+              canRenderDemoFallback(normalized.httpStatus, normalized.code) &&
+              (normalized.httpStatus === 503 || normalized.code === 'PERSISTENCE_NOT_CONFIGURED')
+            ) {
+              setTriageUnavailable(normalized);
+            } else {
+              setTriageError(normalized);
+            }
+          }
+          if (faDossiersRes.status === 'fulfilled') {
+            setTargetDossiers(faDossiersRes.value.items);
+            setSelectedTargetDossierId((prev) =>
+              prev && faDossiersRes.value.items.some((d) => d.dossier_id === prev)
+                ? prev
+                : (faDossiersRes.value.items[0]?.dossier_id ?? ''),
+            );
+          } else {
+            setTargetDossiers([]);
+          }
+        } else {
+          setFastApiTriage(null);
+          setTargetDossiers([]);
+        }
         setTriageLoading(false);
         return;
       }
 
+      setFastApiTriage(null);
+      setTargetDossiers([]);
       const [statusResult, triageResult] = await Promise.allSettled([
         apiClient.getOsintPreviewStatus(),
         apiClient.getOsintPreviewTriage(),
@@ -382,6 +441,47 @@ export function ConnectorsPanel() {
       setTriageLoading(false);
     },
     [canExecute],
+  );
+
+  const handleTriageDecision = useCallback(
+    async (itemId: string, action: 'promote' | 'discard') => {
+      if (!canWriteMetadata || triageActionBusyId) return;
+      if (action === 'promote' && !selectedTargetDossierId.trim()) {
+        setTriageError({
+          code: 'VALIDATION_ERROR',
+          message: 'Seleccione ou indique um dossier destino antes de promover.',
+        });
+        return;
+      }
+      setTriageActionBusyId(itemId);
+      setTriageActionNotice(null);
+      setTriageError(null);
+      try {
+        const cleanReason = triageActionReason.trim() || undefined;
+        if (action === 'promote') {
+          await apiClient.promoteTriageItem(itemId, {
+            promoted_dossier_id: selectedTargetDossierId.trim(),
+            decision_reason: cleanReason,
+          });
+          setLastPromotedDossierId(selectedTargetDossierId.trim());
+          setTriageActionNotice(
+            `Item ${itemId} promovido para ${selectedTargetDossierId.trim()} (artefacto/nó/evento criados como NÃO VERIFICADO).`,
+          );
+        } else {
+          await apiClient.discardTriageItem(itemId, {
+            decision_reason: cleanReason,
+          });
+          setTriageActionNotice(`Item ${itemId} descartado com política de retenção.`);
+        }
+        setTriageActionReason('');
+        await loadOsintPreview();
+      } catch (err) {
+        setTriageError(normalizeConnectorError(err));
+      } finally {
+        setTriageActionBusyId(null);
+      }
+    },
+    [canWriteMetadata, triageActionBusyId, selectedTargetDossierId, triageActionReason, loadOsintPreview],
   );
 
   useEffect(() => {
@@ -1113,20 +1213,59 @@ export function ConnectorsPanel() {
                 );
               })()}
 
-              {/* Triage / Quarantine Status (disabled persistent actions) */}
+              {/* Triage / Quarantine Status + Real FastAPI Promotion & Pipeline Handoffs */}
               <div className="p-2 border border-[#1c1f24] rounded bg-[#0e0f12] space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 font-mono">
                   <span className="text-zinc-200">
-                    Triagem / Quarentena ({triageState?.total ?? 0})
+                    Triagem / Quarentena ({fastApiTriage?.total ?? triageState?.total ?? 0})
                   </span>
-                  <span className="text-zinc-500">
-                    {triageLoading
-                      ? 'A carregar…'
-                      : triageUnavailable
-                        ? 'unavailable'
-                        : triageState?.storageMode ?? '—'}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-zinc-500">
+                      {triageLoading
+                        ? 'A carregar…'
+                        : triageUnavailable
+                          ? 'unavailable'
+                          : (fastApiTriage?.storage_mode ?? triageState?.storageMode ?? '—')}
+                    </span>
+                    {onOpenWindow && canCrossLink && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenWindow('search', {
+                            initialSearchTab: 'crosslink',
+                            initialEntityRef: osintQueryInput.trim() || undefined,
+                          })
+                        }
+                        className="px-1.5 py-0.5 text-[9px] border border-[#2c3038] text-zinc-300 hover:text-white hover:border-[#c9a24b]/60 rounded cursor-pointer whitespace-nowrap"
+                      >
+                        Correlacionar →
+                      </button>
+                    )}
+                    {onOpenWindow && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenWindow('workspace', {
+                            initialDossierId:
+                              lastPromotedDossierId || selectedTargetDossierId || undefined,
+                          })
+                        }
+                        className="px-1.5 py-0.5 text-[9px] border border-[#c9a24b]/40 text-[#e0bd6d] bg-[#c9a24b]/10 hover:bg-[#c9a24b]/20 rounded cursor-pointer whitespace-nowrap"
+                      >
+                        Abrir Dossiers →
+                      </button>
+                    )}
+                  </div>
                 </div>
+
+                {triageActionNotice && (
+                  <div
+                    role="status"
+                    className="p-1.5 border border-emerald-800/60 bg-emerald-950/30 rounded text-emerald-300 font-mono"
+                  >
+                    {triageActionNotice}
+                  </div>
+                )}
 
                 {triageUnavailable && (
                   <div className="space-y-1.5">
@@ -1167,40 +1306,154 @@ export function ConnectorsPanel() {
                   </div>
                 )}
 
-                {!triageLoading && !triageUnavailable && !triageError && triageState && triageState.items.length === 0 && (
-                  <p className="text-zinc-500">
-                    Fila vazia (sem ingestão externa activa nem itens sintéticos fabricados).
-                  </p>
+                {fastApiTriage && fastApiTriage.items.length > 0 && (
+                  <div className="space-y-1.5">
+                    {fastApiTriage.actionsEnabled && canWriteMetadata && (
+                      <div className="flex flex-wrap items-center gap-1.5 font-mono">
+                        {targetDossiers.length > 0 ? (
+                          <select
+                            aria-label="Dossier destino para promoção"
+                            value={selectedTargetDossierId}
+                            onChange={(e) => setSelectedTargetDossierId(e.target.value)}
+                            className="h-6 px-1.5 text-[10px] bg-[#14161a] border border-[#2c3038] rounded text-zinc-100"
+                          >
+                            {targetDossiers.map((dos) => (
+                              <option key={dos.dossier_id} value={dos.dossier_id}>
+                                {dos.dossier_id} — {dos.title}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input
+                            type="text"
+                            value={selectedTargetDossierId}
+                            onChange={(e) => setSelectedTargetDossierId(e.target.value)}
+                            placeholder="ID dossier destino"
+                            className="h-6 px-1.5 text-[10px] bg-[#14161a] border border-[#2c3038] rounded text-zinc-100 placeholder:text-zinc-600"
+                          />
+                        )}
+                        <input
+                          type="text"
+                          value={triageActionReason}
+                          onChange={(e) => setTriageActionReason(e.target.value)}
+                          placeholder="Motivo decisão (opcional)"
+                          maxLength={280}
+                          className="flex-1 min-w-[140px] h-6 px-1.5 text-[10px] bg-[#14161a] border border-[#2c3038] rounded text-zinc-100 placeholder:text-zinc-600"
+                        />
+                      </div>
+                    )}
+                    <ul className="divide-y divide-[#1c1f24] border border-[#1c1f24] rounded bg-[#101216]">
+                      {fastApiTriage.items.map((raw) => {
+                        const itemId = String(raw.item_id ?? raw.id ?? '');
+                        const providerId = String(raw.provider_id ?? 'osint');
+                        const sourceId = String(raw.source_id ?? '—');
+                        const status = String(raw.triage_status ?? 'QUARANTINED');
+                        const corrId = String(raw.correlation_id ?? '');
+                        const promotedId = raw.promoted_dossier_id ? String(raw.promoted_dossier_id) : null;
+                        const canAct =
+                          Boolean(fastApiTriage.actionsEnabled) &&
+                          canWriteMetadata &&
+                          status === 'QUARANTINED' &&
+                          Boolean(itemId);
+                        const busy = triageActionBusyId === itemId;
+                        return (
+                          <li key={itemId} className="px-2 py-1.5 space-y-1 font-mono">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-zinc-100">{itemId}</span>
+                              <div className="flex items-center gap-1">
+                                <span className="px-1 py-0.5 text-[9px] border border-zinc-700 text-zinc-300 rounded">
+                                  {status}
+                                </span>
+                                {raw.is_synthetic === true && (
+                                  <span className="px-1 py-0.5 text-[9px] border border-[#c9a24b]/40 text-[#e0bd6d] bg-[#c9a24b]/10 rounded">
+                                    SINTÉTICO
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <p className="text-[9px] text-zinc-400">
+                              {providerId} · {sourceId} · corr: {corrId || '—'}
+                              {promotedId ? ` · promovido para ${promotedId}` : ''}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={!canAct || busy}
+                                onClick={() => void handleTriageDecision(itemId, 'promote')}
+                                className="h-6 px-2 text-[9px] border border-emerald-700/60 text-emerald-300 bg-emerald-950/30 hover:bg-emerald-900/40 disabled:opacity-45 disabled:cursor-not-allowed rounded cursor-pointer"
+                              >
+                                {busy ? 'A processar…' : 'Promover'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!canAct || busy}
+                                onClick={() => void handleTriageDecision(itemId, 'discard')}
+                                className="h-6 px-2 text-[9px] border border-[#2c3038] text-zinc-300 hover:bg-zinc-800/60 disabled:opacity-45 disabled:cursor-not-allowed rounded cursor-pointer"
+                              >
+                                Descartar
+                              </button>
+                              {promotedId && onOpenWindow && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onOpenWindow('workspace', { initialDossierId: promotedId })
+                                  }
+                                  className="h-6 px-2 text-[9px] border border-[#c9a24b]/50 text-[#e0bd6d] bg-[#c9a24b]/10 hover:bg-[#c9a24b]/20 rounded cursor-pointer"
+                                >
+                                  Ver Dossier →
+                                </button>
+                              )}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
                 )}
 
-                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                  <button
-                    type="button"
-                    disabled
-                    title={
-                      triageState?.actionsDisabledReason ??
-                      'Acção bloqueada: sem persistência homologada nem validação ABAC.'
-                    }
-                    className="h-6 px-2 text-[10px] font-mono border border-[#2c3038] text-zinc-500 bg-zinc-900/60 rounded cursor-not-allowed opacity-60"
-                  >
-                    Promover
-                  </button>
-                  <button
-                    type="button"
-                    disabled
-                    title={
-                      triageState?.actionsDisabledReason ??
-                      'Acção bloqueada: sem persistência homologada nem validação ABAC.'
-                    }
-                    className="h-6 px-2 text-[10px] font-mono border border-[#2c3038] text-zinc-500 bg-zinc-900/60 rounded cursor-not-allowed opacity-60"
-                  >
-                    Descartar
-                  </button>
-                  <span className="text-[10px] text-zinc-500">
-                    {triageState?.actionsDisabledReason ??
-                      'Promoção e descarte desactivados (não-persistente / não-homologado).'}
-                  </span>
-                </div>
+                {!triageLoading &&
+                  !triageUnavailable &&
+                  !triageError &&
+                  ((fastApiTriage && fastApiTriage.items.length === 0) ||
+                    (!fastApiTriage && triageState && triageState.items.length === 0)) && (
+                    <p className="text-zinc-500">
+                      Fila vazia (sem ingestão externa activa nem itens sintéticos fabricados).
+                    </p>
+                  )}
+
+                {(!fastApiTriage || fastApiTriage.items.length === 0) && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    <button
+                      type="button"
+                      disabled
+                      title={
+                        fastApiTriage?.actionsDisabledReason ??
+                        triageState?.actionsDisabledReason ??
+                        'Acção bloqueada: sem persistência homologada nem validação ABAC.'
+                      }
+                      className="h-6 px-2 text-[10px] font-mono border border-[#2c3038] text-zinc-500 bg-zinc-900/60 rounded cursor-not-allowed opacity-60"
+                    >
+                      Promover
+                    </button>
+                    <button
+                      type="button"
+                      disabled
+                      title={
+                        fastApiTriage?.actionsDisabledReason ??
+                        triageState?.actionsDisabledReason ??
+                        'Acção bloqueada: sem persistência homologada nem validação ABAC.'
+                      }
+                      className="h-6 px-2 text-[10px] font-mono border border-[#2c3038] text-zinc-500 bg-zinc-900/60 rounded cursor-not-allowed opacity-60"
+                    >
+                      Descartar
+                    </button>
+                    <span className="text-[10px] text-zinc-500">
+                      {fastApiTriage?.actionsDisabledReason ??
+                        triageState?.actionsDisabledReason ??
+                        'Promoção e descarte desactivados (não-persistente / não-homologado).'}
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
           )}

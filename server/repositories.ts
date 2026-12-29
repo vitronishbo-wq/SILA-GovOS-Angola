@@ -108,6 +108,12 @@ export interface CrossLinkQuery {
   minScore?: number;
 }
 
+export type CrossLinkResolutionState =
+  | 'EXACT_CORROBORATED'
+  | 'DUPLICATE_SOURCE'
+  | 'AMBIGUOUS'
+  | 'CONTESTED';
+
 export interface CrossLinkMatch {
   sourceId: string;
   targetId: string;
@@ -116,6 +122,40 @@ export interface CrossLinkMatch {
   score: number;
   ruleVersion: string;
   reasons: string[];
+  provenance: string[];
+  sourceRefs: string[];
+  resolutionState: CrossLinkResolutionState;
+  contradictions: string[];
+}
+
+export interface CrossLinkGraphProjectionPartition {
+  is_synthetic: boolean;
+  validationState: 'UNVERIFIED' | 'DISPUTED';
+  nodeCount: number;
+  edgeCount: number;
+  timelineEventCount: number;
+  contestedEdgeCount: number;
+  autoPromotedConfirmedCount: 0;
+  edges: Array<{
+    sourceNodeId: string;
+    targetNodeId: string;
+    relationType: string;
+    validationState: 'UNVERIFIED' | 'DISPUTED';
+    bucket: 'METADATA' | 'UNVERIFIED_CONTENT';
+    provenance: string[];
+    contradictions: string[];
+    score: number;
+  }>;
+}
+
+export interface CrossLinkGraphProjection {
+  persisted: false;
+  autoPromotedConfirmedCount: 0;
+  contestedCount: number;
+  ambiguousCount: number;
+  duplicateSourceCount: number;
+  validationState: 'UNVERIFIED' | 'DISPUTED';
+  partitions: CrossLinkGraphProjectionPartition[];
 }
 
 export interface CrossLinkResult {
@@ -123,6 +163,7 @@ export interface CrossLinkResult {
   evaluatedRecords: number;
   matchCount: number;
   matches: CrossLinkMatch[];
+  graphProjection?: CrossLinkGraphProjection;
 }
 
 export interface CorrelationCriteria {
@@ -344,6 +385,128 @@ function detectAttributeContradictions(a: MetadataRecord, b: MetadataRecord): st
   return contradictions;
 }
 
+function codepointCompare(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+function classifyResolutionState(params: {
+  isDuplicate: boolean;
+  isAmbiguous: boolean;
+  contradictions: string[];
+}): CrossLinkResolutionState {
+  if (params.contradictions.length > 0) return 'CONTESTED';
+  if (params.isAmbiguous) return 'AMBIGUOUS';
+  if (params.isDuplicate) return 'DUPLICATE_SOURCE';
+  return 'EXACT_CORROBORATED';
+}
+
+const CROSSLINK_RESOLUTION_EDGE_MAP: Record<
+  CrossLinkResolutionState,
+  { relationType: string; bucket: 'METADATA' | 'UNVERIFIED_CONTENT'; validationState: 'UNVERIFIED' | 'DISPUTED' }
+> = {
+  CONTESTED: {
+    relationType: 'conflicting_attribute_signal',
+    bucket: 'UNVERIFIED_CONTENT',
+    validationState: 'DISPUTED',
+  },
+  AMBIGUOUS: {
+    relationType: 'shared_key_ambiguous_entity',
+    bucket: 'METADATA',
+    validationState: 'UNVERIFIED',
+  },
+  DUPLICATE_SOURCE: {
+    relationType: 'duplicate_source_echo',
+    bucket: 'METADATA',
+    validationState: 'UNVERIFIED',
+  },
+  EXACT_CORROBORATED: {
+    relationType: 'corroborated_metadata_link',
+    bucket: 'METADATA',
+    validationState: 'UNVERIFIED',
+  },
+};
+
+/** Pure, non-persisted projection of crosslink.v1 matches into isolated graph partitions. */
+export function buildCrossLinkGraphProjection(
+  records: MetadataRecord[],
+  crossLinkResult: CrossLinkResult,
+): CrossLinkGraphProjection {
+  const byId = new Map<string, MetadataRecord>();
+  for (const rec of records) {
+    const id = String(rec.id ?? '').trim();
+    if (id) byId.set(id, rec);
+  }
+
+  const partitionMatches = new Map<boolean, CrossLinkMatch[]>([
+    [false, []],
+    [true, []],
+  ]);
+  let contestedCount = 0;
+  let ambiguousCount = 0;
+  let duplicateSourceCount = 0;
+
+  for (const match of crossLinkResult.matches) {
+    const recA = byId.get(match.sourceId);
+    const recB = byId.get(match.targetId);
+    if (!recA || !recB) continue;
+    const synA = Boolean((recA as unknown as { is_synthetic?: unknown }).is_synthetic);
+    const synB = Boolean((recB as unknown as { is_synthetic?: unknown }).is_synthetic);
+    if (synA !== synB) {
+      throw new DomainValidationError('Isolamento sintético violado ao projectar correlação para grafo.');
+    }
+    if (match.resolutionState === 'CONTESTED') contestedCount += 1;
+    else if (match.resolutionState === 'AMBIGUOUS') ambiguousCount += 1;
+    else if (match.resolutionState === 'DUPLICATE_SOURCE') duplicateSourceCount += 1;
+    partitionMatches.get(synA)!.push(match);
+  }
+
+  const partitions: CrossLinkGraphProjectionPartition[] = [];
+  for (const isSynthetic of [false, true]) {
+    const bucketMatches = partitionMatches.get(isSynthetic) ?? [];
+    if (bucketMatches.length === 0) continue;
+    const nodeIds = new Set<string>();
+    let contestedEdgeCount = 0;
+    const edges = bucketMatches.map((m) => {
+      nodeIds.add(`node-${m.sourceId}`);
+      nodeIds.add(`node-${m.targetId}`);
+      const mapped = CROSSLINK_RESOLUTION_EDGE_MAP[m.resolutionState] ?? CROSSLINK_RESOLUTION_EDGE_MAP.EXACT_CORROBORATED;
+      if (mapped.validationState === 'DISPUTED') contestedEdgeCount += 1;
+      return {
+        sourceNodeId: `node-${m.sourceId}`,
+        targetNodeId: `node-${m.targetId}`,
+        relationType: mapped.relationType,
+        validationState: mapped.validationState,
+        bucket: mapped.bucket,
+        provenance: [...m.provenance],
+        contradictions: [...m.contradictions],
+        score: m.score,
+      };
+    });
+    partitions.push({
+      is_synthetic: isSynthetic,
+      validationState: contestedEdgeCount > 0 ? 'DISPUTED' : 'UNVERIFIED',
+      nodeCount: nodeIds.size,
+      edgeCount: edges.length,
+      timelineEventCount: edges.length,
+      contestedEdgeCount,
+      autoPromotedConfirmedCount: 0,
+      edges,
+    });
+  }
+
+  return {
+    persisted: false,
+    autoPromotedConfirmedCount: 0,
+    contestedCount,
+    ambiguousCount,
+    duplicateSourceCount,
+    validationState: contestedCount > 0 ? 'DISPUTED' : 'UNVERIFIED',
+    partitions,
+  };
+}
+
 function isSameSourceDuplicate(a: MetadataRecord, b: MetadataRecord): boolean {
   const srcA = normalizeToken(a.sourceRef);
   const srcB = normalizeToken(b.sourceRef);
@@ -394,7 +557,7 @@ export function computeCrossLinks(records: MetadataRecord[], query: CrossLinkQue
   if (entityType) {
     prepared = prepared.filter((p) => p.entityTypeNorm === entityType);
   }
-  prepared.sort((x, y) => x.id.localeCompare(y.id));
+  prepared.sort((x, y) => codepointCompare(x.id, y.id));
 
   const matches: CrossLinkMatch[] = [];
   for (let i = 0; i < prepared.length; i += 1) {
@@ -472,8 +635,15 @@ export function computeCrossLinks(records: MetadataRecord[], query: CrossLinkQue
         reasons.push(`contradiction:${contradictions.join(',')}`);
       }
 
+      const resolutionState = classifyResolutionState({
+        isDuplicate,
+        isAmbiguous,
+        contradictions,
+      });
       const finalScore = Math.round(Math.max(0, Math.min(1, score)) * 10000) / 10000;
       if (finalScore >= minScore) {
+        const provenance = Array.from(new Set([pa.provenance, pb.provenance].filter(Boolean))).sort(codepointCompare);
+        const sourceRefs = Array.from(new Set([pa.sourceRef, pb.sourceRef].filter(Boolean))).sort(codepointCompare);
         matches.push({
           sourceId: pa.id,
           targetId: pb.id,
@@ -482,6 +652,10 @@ export function computeCrossLinks(records: MetadataRecord[], query: CrossLinkQue
           score: finalScore,
           ruleVersion,
           reasons,
+          provenance,
+          sourceRefs,
+          resolutionState,
+          contradictions,
         });
       }
     }
@@ -490,10 +664,10 @@ export function computeCrossLinks(records: MetadataRecord[], query: CrossLinkQue
   matches.sort(
     (x, y) =>
       y.score - x.score ||
-      x.sourceKey.localeCompare(y.sourceKey) ||
-      x.targetKey.localeCompare(y.targetKey) ||
-      x.sourceId.localeCompare(y.sourceId) ||
-      x.targetId.localeCompare(y.targetId),
+      codepointCompare(x.sourceKey, y.sourceKey) ||
+      codepointCompare(x.targetKey, y.targetKey) ||
+      codepointCompare(x.sourceId, y.sourceId) ||
+      codepointCompare(x.targetId, y.targetId),
   );
   return {
     ruleVersion,
@@ -524,7 +698,8 @@ function isRecordCorrelatable(record: MetadataRecord): boolean {
   if (record.archived) return false;
   const etype = normalizeToken(record.entityType);
   if (!etype || !ALLOWED_ENTITY_TYPES.has(etype)) return false;
-  if (record.attributes && typeof record.attributes === 'object') {
+  if (record.attributes !== undefined && record.attributes !== null) {
+    if (typeof record.attributes !== 'object' || Array.isArray(record.attributes)) return false;
     for (const rawKey of Object.keys(record.attributes)) {
       if (PII_DENIED_SET.has(rawKey.trim().toLowerCase())) return false;
     }
@@ -623,7 +798,7 @@ export function correlateMetadata(
     prepared = prepared.filter((p) => boundsOverlap(p.windowBounds, queryBounds));
   }
 
-  prepared.sort((a, b) => a.id.localeCompare(b.id));
+  prepared.sort((a, b) => codepointCompare(a.id, b.id));
   const candidates = prepared.slice(0, CORRELATION_MAX_SOURCE_RECORDS);
 
   const matches: CorrelationMatchEntry[] = [];
@@ -706,9 +881,9 @@ export function correlateMetadata(
   matches.sort(
     (x, y) =>
       y.score - x.score ||
-      x.rule_id.localeCompare(y.rule_id) ||
-      x.source_ids[0].localeCompare(y.source_ids[0]) ||
-      x.source_ids[1].localeCompare(y.source_ids[1]),
+      codepointCompare(x.rule_id, y.rule_id) ||
+      codepointCompare(x.source_ids[0], y.source_ids[0]) ||
+      codepointCompare(x.source_ids[1], y.source_ids[1]),
   );
 
   const totalMatches = matches.length;

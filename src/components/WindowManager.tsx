@@ -48,6 +48,7 @@ interface WindowManagerProps {
   onMinimize: (id: string) => void;
   onToggleMaximize: (id: string) => void;
   onUpdateGeometry: (id: string, patch: Partial<Pick<OperationalWindow, 'x' | 'y' | 'width' | 'height'>>) => void;
+  onOpenWindow?: (type: OperationalWindow['type'], payload?: OperationalWindow['payload']) => void;
 }
 
 const MIN_WIDTH = 300;
@@ -1071,6 +1072,7 @@ export function WindowManager({
   onMinimize,
   onToggleMaximize,
   onUpdateGeometry,
+  onOpenWindow,
 }: WindowManagerProps) {
   const dragState = useRef<{
     id: string;
@@ -1218,7 +1220,14 @@ export function WindowManager({
             {/* Body */}
             <div className="flex-1 min-h-0 overflow-hidden">
               {win.type === 'search' && (
-                <SearchWindowBody initialQuery={win.payload?.initialQuery} />
+                <SearchWindowBody
+                  initialQuery={win.payload?.initialQuery}
+                  initialTab={win.payload?.initialSearchTab}
+                  initialCorrelationKeys={win.payload?.initialCorrelationKeys}
+                  initialEntityType={win.payload?.initialEntityType}
+                  initialEntityRef={win.payload?.initialEntityRef}
+                  onOpenWindow={onOpenWindow}
+                />
               )}
               {win.type === 'document' && (
                 <DocumentWindowBody
@@ -1234,12 +1243,17 @@ export function WindowManager({
               {win.type === 'status' && <SystemStatusView scope="operational" />}
               {win.type === 'connectors' && (
                 <div className="h-full flex flex-col overflow-hidden" data-window="ConnectorsTriageWindow">
-                  <ConnectorsPanel />
+                  <ConnectorsPanel onOpenWindow={onOpenWindow} />
                 </div>
               )}
               {win.type === 'workspace' && (
                 <div className="h-full flex flex-col overflow-auto sinse-scroll p-2.5" data-window="GothamWorkspaceWindow">
-                  <DossiersWorkspacePanel defaultExpanded />
+                  <DossiersWorkspacePanel
+                    defaultExpanded
+                    initialDossierId={win.payload?.initialDossierId}
+                    initialCorrelationContext={win.payload?.correlationContext}
+                    onOpenWindow={onOpenWindow}
+                  />
                 </div>
               )}
             </div>

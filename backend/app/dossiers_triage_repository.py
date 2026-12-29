@@ -19,6 +19,7 @@ Architecture guarantees:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from collections.abc import Callable
@@ -1396,6 +1397,14 @@ class SqlAlchemyDossierTriageRepository(DossierRepositoryPort, TriageRepositoryP
         items = tuple(self._to_triage_dto(r) for r in self._db.scalars(stmt))
         return PageResult(items=items, total=total, limit=page.limit, offset=page.offset)
 
+    @staticmethod
+    def _derived_triage_id(prefix: str, item_id: str) -> str:
+        candidate = f"{prefix}:{item_id}"
+        if len(candidate) <= 128:
+            return candidate
+        digest = hashlib.sha256(item_id.encode("utf-8")).hexdigest()[:24]
+        return f"{prefix}:{digest}"
+
     def promote_triage_item(
         self,
         data: TriagePromoteInput,
@@ -1403,7 +1412,14 @@ class SqlAlchemyDossierTriageRepository(DossierRepositoryPort, TriageRepositoryP
         actor: str,
         ip_address: str = "internal",
     ) -> TriageItemDTO:
-        from .models import Dossier, TriageItem
+        from .models import (
+            Dossier,
+            DossierArtifactModel,
+            DossierNode,
+            DossierNodeArtifact,
+            DossierTemporalEvent,
+            TriageItem,
+        )
 
         item_id = validate_safe_id(data.item_id, "item_id")
         dossier_id = validate_safe_id(data.promoted_dossier_id, "promoted_dossier_id")
@@ -1442,6 +1458,85 @@ class SqlAlchemyDossierTriageRepository(DossierRepositoryPort, TriageRepositoryP
         item_row.decision_reason = reason
         item_row.decided_at_utc = now
 
+        # Atomically materialize promoted triage provenance inside the target dossier.
+        # Strict honesty: UNVERIFIED_CONTENT / UNVERIFIED, same is_synthetic, zero raw payload/PII dump.
+        artifact_id = self._derived_triage_id("art:tri", item_id)
+        node_id = self._derived_triage_id("nod:tri", item_id)
+        event_id = self._derived_triage_id("evt:tri", item_id)
+        source_val = str(item_row.source_id)[:128]
+        provider_val = str(item_row.provider_id)[:64]
+        qhash_prefix = str(item_row.query_hash)[:12]
+        item_rank = int(item_row.classification_rank)
+        item_synthetic = bool(item_row.is_synthetic)
+        summary_base = f"Item OSINT promovido da triagem ({provider_val}, qHash:{qhash_prefix})."
+        summary_val = (f"{summary_base} Motivo: {reason}" if reason else summary_base)[:500]
+        label_val = f"{provider_val}:{item_id}"[:200]
+        event_label = f"Promoção de triagem ({provider_val}) · {item_id}"[:240]
+
+        if self._db.get(DossierArtifactModel, artifact_id) is None:
+            self._db.add(
+                DossierArtifactModel(
+                    artifact_id=artifact_id,
+                    dossier_id=dossier_id,
+                    source_triage_item_id=item_id,
+                    source=source_val,
+                    artifact_type=provider_val,
+                    bucket=EvidenceBucket.UNVERIFIED_CONTENT.value,
+                    classification_rank=item_rank,
+                    provenance_date_utc=ingested_at,
+                    validation_state=ValidationState.UNVERIFIED.value,
+                    correlation_id=item_row.correlation_id,
+                    is_synthetic=item_synthetic,
+                    summary=summary_val,
+                    created_at_utc=now,
+                )
+            )
+        if self._db.get(DossierNode, node_id) is None:
+            self._db.add(
+                DossierNode(
+                    node_id=node_id,
+                    dossier_id=dossier_id,
+                    label=label_val,
+                    node_type=provider_val,
+                    source=source_val,
+                    classification_rank=item_rank,
+                    provenance_date_utc=ingested_at,
+                    validation_state=ValidationState.UNVERIFIED.value,
+                    correlation_id=item_row.correlation_id,
+                    is_synthetic=item_synthetic,
+                    created_at_utc=now,
+                )
+            )
+        self._flush_data()
+
+        if self._db.get(DossierNodeArtifact, (node_id, artifact_id)) is None:
+            self._db.add(
+                DossierNodeArtifact(
+                    node_id=node_id,
+                    artifact_id=artifact_id,
+                    dossier_id=dossier_id,
+                    is_synthetic=item_synthetic,
+                )
+            )
+        if self._db.get(DossierTemporalEvent, event_id) is None:
+            self._db.add(
+                DossierTemporalEvent(
+                    event_id=event_id,
+                    dossier_id=dossier_id,
+                    node_id=node_id,
+                    artifact_id=artifact_id,
+                    occurred_at_utc=ingested_at,
+                    label=event_label,
+                    source=source_val,
+                    bucket=EvidenceBucket.UNVERIFIED_CONTENT.value,
+                    classification_rank=item_rank,
+                    validation_state=ValidationState.UNVERIFIED.value,
+                    correlation_id=item_row.correlation_id,
+                    is_synthetic=item_synthetic,
+                    created_at_utc=now,
+                )
+            )
+
         self._flush_data()
         dto = self._to_triage_dto(item_row)
 
@@ -1455,6 +1550,9 @@ class SqlAlchemyDossierTriageRepository(DossierRepositoryPort, TriageRepositoryP
                     {
                         "item_id": item_id,
                         "promoted_dossier_id": dossier_id,
+                        "materialized_artifact_id": artifact_id,
+                        "materialized_node_id": node_id,
+                        "materialized_event_id": event_id,
                         "correlation_id": dto.correlation_id,
                         "is_synthetic": dto.is_synthetic,
                     }

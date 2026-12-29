@@ -24,12 +24,15 @@ import {
 } from '../api/demoFallback';
 import { useAccessControl } from './AccessControl';
 import type {
+  CorrelationHandoffContext,
   DossierEvidenceBucket,
   DossierPreviewListResponse,
   DossierValidationState,
   DossierWorkspaceRecord,
   FastApiDossierListResponse,
   FastApiDossierSummary,
+  OperationalWindow,
+  WindowType,
 } from '../types/sinse';
 
 const BUCKET_ORDER: DossierEvidenceBucket[] = [
@@ -103,9 +106,23 @@ function normalizeError(err: unknown): NormalizedPanelError {
   };
 }
 
-export function DossiersWorkspacePanel({ defaultExpanded = false }: { defaultExpanded?: boolean } = {}) {
+export interface DossiersWorkspacePanelProps {
+  defaultExpanded?: boolean;
+  initialDossierId?: string;
+  initialCorrelationContext?: CorrelationHandoffContext;
+  onOpenWindow?: (type: WindowType, payload?: OperationalWindow['payload']) => void;
+}
+
+export function DossiersWorkspacePanel({
+  defaultExpanded = false,
+  initialDossierId,
+  initialCorrelationContext,
+  onOpenWindow,
+}: DossiersWorkspacePanelProps = {}) {
   const { authenticated, hasPermission } = useAccessControl();
   const canExecute = authenticated && hasPermission('search:execute');
+  const canWriteMetadata = authenticated && hasPermission('metadata:write');
+  const canCrossLink = authenticated && hasPermission('crosslink:execute');
 
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [loading, setLoading] = useState(false);
@@ -117,12 +134,32 @@ export function DossiersWorkspacePanel({ defaultExpanded = false }: { defaultExp
   const [pageOffset, setPageOffset] = useState<number>(0);
   const [unavailable, setUnavailable] = useState<NormalizedPanelError | null>(null);
   const [error, setError] = useState<NormalizedPanelError | null>(null);
-  const [selectedDossierId, setSelectedDossierId] = useState<string | null>(null);
+  const [selectedDossierId, setSelectedDossierId] = useState<string | null>(initialDossierId ?? null);
+  const [correlationContext, setCorrelationContext] = useState<CorrelationHandoffContext | null>(
+    initialCorrelationContext ?? null,
+  );
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newDossierId, setNewDossierId] = useState('');
+  const [newDossierTitle, setNewDossierTitle] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [createNotice, setCreateNotice] = useState<string | null>(null);
 
   // Shared synchronized selection across Dossier, Graph, and Timeline lenses
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialDossierId) {
+      setSelectedDossierId(initialDossierId);
+    }
+  }, [initialDossierId]);
+
+  useEffect(() => {
+    if (initialCorrelationContext) {
+      setCorrelationContext(initialCorrelationContext);
+    }
+  }, [initialCorrelationContext]);
 
   const loadDossierDetail = useCallback(async (dossierId: string) => {
     try {
@@ -224,6 +261,58 @@ export function DossiersWorkspacePanel({ defaultExpanded = false }: { defaultExp
       void loadDossiers();
     }
   }, [expanded, response, fastApiPage, loading, unavailable, error, loadDossiers]);
+
+  const canCreateFastApiDossier =
+    activeRuntimeMode === 'fastapi-postgresql' &&
+    Boolean(fastApiPage?.actionsEnabled) &&
+    canWriteMetadata;
+
+  const handleCreateDossier = useCallback(async () => {
+    if (!canCreateFastApiDossier || creating) return;
+    const cleanId = newDossierId.trim();
+    const cleanTitle = newDossierTitle.trim();
+    if (!cleanId || !cleanTitle) {
+      setError({
+        code: 'VALIDATION_ERROR',
+        message: 'Informe identificador e título do dossier.',
+      });
+      return;
+    }
+    setCreating(true);
+    setError(null);
+    setCreateNotice(null);
+    try {
+      const corrId =
+        correlationContext?.sourceIds?.length
+          ? `corr-${correlationContext.ruleVersion}-${correlationContext.sourceIds.slice(0, 2).join('-')}`.slice(0, 128)
+          : `corr-${Date.now()}`;
+      await apiClient.createDossier({
+        dossier_id: cleanId,
+        title: cleanTitle,
+        classification_rank: 1,
+        validation_state: 'UNVERIFIED',
+        correlation_id: corrId,
+      });
+      setNewDossierId('');
+      setNewDossierTitle('');
+      setCreateOpen(false);
+      setSelectedDossierId(cleanId);
+      setCreateNotice(`Dossier ${cleanId} criado (PUBLICO · NÃO VERIFICADO).`);
+      await loadDossiers(true, pageLimit, 0);
+    } catch (err) {
+      setError(normalizeError(err));
+    } finally {
+      setCreating(false);
+    }
+  }, [
+    canCreateFastApiDossier,
+    creating,
+    newDossierId,
+    newDossierTitle,
+    correlationContext,
+    loadDossiers,
+    pageLimit,
+  ]);
 
   const activeDossier: DossierWorkspaceRecord | null = useMemo(() => {
     if (activeRuntimeMode === 'fastapi-postgresql') {
@@ -385,20 +474,139 @@ export function DossiersWorkspacePanel({ defaultExpanded = false }: { defaultExp
               </span>
             </div>
 
-            <button
-              type="button"
-              disabled
-              title={
-                (activeRuntimeMode === 'fastapi-postgresql'
-                  ? fastApiPage?.actionsDisabledReason
-                  : response?.actionsDisabledReason) ||
-                'Persistência de dossiers bloqueada (DOSSIER_STORAGE_NOT_CONFIGURED).'
-              }
-              className="h-6 px-2 text-[10px] font-mono border border-[#2c3038] text-zinc-500 bg-zinc-900/60 rounded cursor-not-allowed opacity-60"
-            >
-              Guardar Dossier
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {onOpenWindow && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onOpenWindow('connectors')}
+                    className="h-6 px-2 text-[9px] font-mono border border-[#2c3038] text-zinc-300 hover:text-white hover:bg-zinc-800/60 rounded cursor-pointer whitespace-nowrap"
+                  >
+                    ← OSINT &amp; Triagem
+                  </button>
+                  {canCrossLink && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenWindow('search', {
+                          initialSearchTab: 'crosslink',
+                          initialCorrelationKeys: correlationContext?.keys,
+                          initialEntityType: correlationContext?.entityType,
+                          initialEntityRef: correlationContext?.entityRef,
+                        })
+                      }
+                      className="h-6 px-2 text-[9px] font-mono border border-[#2c3038] text-zinc-300 hover:text-white hover:bg-zinc-800/60 rounded cursor-pointer whitespace-nowrap"
+                    >
+                      ← Correlação
+                    </button>
+                  )}
+                </>
+              )}
+              <button
+                type="button"
+                disabled={!canCreateFastApiDossier}
+                onClick={() => setCreateOpen((prev) => !prev)}
+                title={
+                  canCreateFastApiDossier
+                    ? 'Criar novo dossier operacional no backend FastAPI'
+                    : (activeRuntimeMode === 'fastapi-postgresql'
+                        ? fastApiPage?.actionsDisabledReason
+                        : response?.actionsDisabledReason) ||
+                      'Persistência de dossiers bloqueada (DOSSIER_STORAGE_NOT_CONFIGURED).'
+                }
+                className={`h-6 px-2 text-[10px] font-mono border rounded whitespace-nowrap ${
+                  canCreateFastApiDossier
+                    ? 'border-[#c9a24b]/60 text-[#e0bd6d] bg-[#c9a24b]/10 hover:bg-[#c9a24b]/20 cursor-pointer'
+                    : 'border-[#2c3038] text-zinc-500 bg-zinc-900/60 cursor-not-allowed opacity-60'
+                }`}
+              >
+                {canCreateFastApiDossier ? 'Criar Dossier' : 'Guardar Dossier'}
+              </button>
+            </div>
           </div>
+
+          {createNotice && (
+            <div
+              role="status"
+              className="p-1.5 border border-emerald-800/60 bg-emerald-950/30 rounded text-emerald-300 font-mono"
+            >
+              {createNotice}
+            </div>
+          )}
+
+          {createOpen && canCreateFastApiDossier && (
+            <div className="p-2 border border-[#2c3038] bg-[#0e0f12] rounded flex flex-wrap items-center gap-1.5 font-mono">
+              <input
+                type="text"
+                value={newDossierId}
+                onChange={(e) => setNewDossierId(e.target.value)}
+                placeholder="ID (ex: dos-2026-01)"
+                maxLength={128}
+                className="h-6 px-1.5 text-[10px] bg-[#14161a] border border-[#2c3038] rounded text-zinc-100 placeholder:text-zinc-600"
+              />
+              <input
+                type="text"
+                value={newDossierTitle}
+                onChange={(e) => setNewDossierTitle(e.target.value)}
+                placeholder="Título do dossier"
+                maxLength={280}
+                className="flex-1 min-w-[160px] h-6 px-1.5 text-[10px] bg-[#14161a] border border-[#2c3038] rounded text-zinc-100 placeholder:text-zinc-600"
+              />
+              <button
+                type="button"
+                disabled={creating}
+                onClick={() => void handleCreateDossier()}
+                className="h-6 px-2 text-[10px] bg-zinc-100 text-zinc-950 hover:bg-white disabled:opacity-50 rounded cursor-pointer"
+              >
+                {creating ? 'A criar…' : 'Confirmar'}
+              </button>
+            </div>
+          )}
+
+          {/* Active read-only correlation handoff context */}
+          {correlationContext && (
+            <div
+              data-testid="correlation-handoff-context"
+              className="p-2 border border-[#c9a24b]/40 bg-[#17130d] rounded font-mono space-y-1.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[#e0bd6d]">
+                  Contexto de Correlação ({correlationContext.ruleVersion}) · {correlationContext.totalMatches} correspondências
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <span className="px-1.5 py-0.5 text-[9px] border border-[#c9a24b]/40 text-[#e0bd6d] bg-[#c9a24b]/10 rounded">
+                    NÃO PERSISTIDO
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setCorrelationContext(null)}
+                    className="text-[9px] text-zinc-400 hover:text-zinc-100 underline cursor-pointer"
+                  >
+                    Limpar contexto
+                  </button>
+                </div>
+              </div>
+              <p className="text-[9px] text-zinc-400">
+                origens: {correlationContext.sourceIds.join(', ') || '—'} · proveniência:{' '}
+                {correlationContext.provenance.join(', ') || '—'} · sem auto-promoção a facto confirmado.
+              </p>
+              {correlationContext.matches.length > 0 && (
+                <ul className="divide-y divide-[#2a2318] border border-[#2a2318] rounded bg-[#100e0a]">
+                  {correlationContext.matches.slice(0, 6).map((m) => (
+                    <li
+                      key={`${m.rule_id}-${m.source_ids.join('-')}`}
+                      className="px-2 py-1 text-[9px] text-zinc-300 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <span>
+                        <strong className="text-zinc-100">{m.rule_id}</strong> ({m.source_ids.join(' ↔ ')}) — {m.reason}
+                      </span>
+                      <span className="text-[#e0bd6d] tabular-nums">score {m.score}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
 
           {/* Explicit technical notice when clearance provider is unconfigured */}
           <div className="p-1.5 border border-[#c9a24b]/30 bg-[#1a160f] rounded text-[#e0bd6d] font-mono flex items-start gap-1.5">

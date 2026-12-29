@@ -322,6 +322,7 @@ function AppShellInner() {
               onRestore={bringToFront}
               onToggleMaximize={toggleMaximize}
               onUpdateGeometry={updateGeometry}
+              onOpenWindow={openWindow}
             />
           </div>
 

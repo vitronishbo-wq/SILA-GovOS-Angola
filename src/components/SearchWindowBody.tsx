@@ -4,7 +4,13 @@ import { apiClient, ApiError } from '../api/client';
 import { useAccessControl } from './AccessControl';
 import { CorrelationPanel } from './CorrelationPanel';
 import { MetadataRegistryPanel } from './MetadataRegistryPanel';
-import type { DocumentRecord, SearchResponse, SearchResultItem } from '../types/sinse';
+import type {
+  DocumentRecord,
+  OperationalWindow,
+  SearchResponse,
+  SearchResultItem,
+  WindowType,
+} from '../types/sinse';
 
 export type SearchWindowTab = 'search' | 'metadata' | 'crosslink';
 
@@ -85,9 +91,25 @@ export function resolveSearchWindowTab(
   return tab;
 }
 
-export function SearchWindowBody({ initialQuery = '' }: { initialQuery?: string }) {
+export interface SearchWindowBodyProps {
+  initialQuery?: string;
+  initialTab?: SearchWindowTab;
+  initialCorrelationKeys?: string[];
+  initialEntityType?: 'processo' | 'infraestrutura' | 'documento' | 'evento' | '';
+  initialEntityRef?: string;
+  onOpenWindow?: (type: WindowType, payload?: OperationalWindow['payload']) => void;
+}
+
+export function SearchWindowBody({
+  initialQuery = '',
+  initialTab = 'search',
+  initialCorrelationKeys,
+  initialEntityType,
+  initialEntityRef,
+  onOpenWindow,
+}: SearchWindowBodyProps) {
   const { authenticated, hasPermission } = useAccessControl();
-  const [tab, setTab] = useState<SearchWindowTab>('search');
+  const [tab, setTab] = useState<SearchWindowTab>(initialTab);
   const [query, setQuery] = useState(initialQuery);
   const [scope, setScope] = useState<'all' | 'documents' | 'events'>('all');
   const [loading, setLoading] = useState(false);
@@ -261,7 +283,22 @@ export function SearchWindowBody({ initialQuery = '' }: { initialQuery?: string 
       </div>
 
       {activeTab === 'metadata' && <MetadataRegistryPanel />}
-      {activeTab === 'crosslink' && <CorrelationPanel />}
+      {activeTab === 'crosslink' && (
+        <CorrelationPanel
+          initialKeys={initialCorrelationKeys}
+          initialEntityType={initialEntityType}
+          initialEntityRef={initialEntityRef}
+          onOpenDossierWithContext={
+            onOpenWindow
+              ? (correlationContext) =>
+                  onOpenWindow('workspace', { correlationContext })
+              : undefined
+          }
+          onOpenConnectors={
+            onOpenWindow ? () => onOpenWindow('connectors') : undefined
+          }
+        />
+      )}
 
       {activeTab === 'search' && (
         <>
@@ -509,8 +546,26 @@ export function SearchWindowBody({ initialQuery = '' }: { initialQuery?: string 
             )}
           </div>
 
-          <div className="px-3 py-1.5 border-t border-[#23262c] bg-[#111215] text-[10px] font-mono text-zinc-500 shrink-0">
-            Fontes externas e OSINT em Conectores &amp; Triagem · Dossiers, grafo e linha temporal em Dossiers &amp; Grafo.
+          <div className="px-3 py-1.5 border-t border-[#23262c] bg-[#111215] text-[10px] font-mono text-zinc-500 shrink-0 flex flex-wrap items-center justify-between gap-2">
+            <span>Fluxo: OSINT &amp; Triagem → Correlação → Dossiers &amp; Grafo</span>
+            {onOpenWindow && canSearch && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onOpenWindow('connectors')}
+                  className="text-zinc-400 hover:text-zinc-100 underline cursor-pointer whitespace-nowrap"
+                >
+                  Conectores &amp; Triagem
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenWindow('workspace')}
+                  className="text-zinc-400 hover:text-zinc-100 underline cursor-pointer whitespace-nowrap"
+                >
+                  Dossiers &amp; Grafo →
+                </button>
+              </div>
+            )}
           </div>
         </>
       )}

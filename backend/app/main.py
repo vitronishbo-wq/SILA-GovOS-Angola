@@ -68,7 +68,12 @@ from .clearance_provider import (
     parse_clearance_provider_enabled_flag,
     resolve_runtime_clearance_provider,
 )
-from .dossiers import EvidenceBucket, ValidationState
+from .dossiers import (
+    DossierValidationError,
+    EvidenceBucket,
+    ValidationState,
+    build_crosslink_graph_projection,
+)
 from .dossiers_storage_gating import (
     DossiersStorageDisabledError,
     parse_dossiers_storage_enabled_flag,
@@ -1529,6 +1534,13 @@ def execute_cross_link(
         repo.update_job(job["id"], status="running", progress=25, commit=False)
         records = repo.list_metadata(entity_type=payload.entityType, include_archived=False)
         result = compute_cross_links(records, payload.model_dump())
+        graph_projection = build_crosslink_graph_projection(
+            records=records,
+            cross_link_result=result,
+            correlation_id=f"corr-{job['id']}",
+            classification_level=CLEARANCE_PUBLICO,
+        )
+        result = {**result, "graphProjection": graph_projection}
         completed = repo.update_job(
             job["id"],
             status="completed",
@@ -1536,7 +1548,7 @@ def execute_cross_link(
             result=result,
             commit=False,
         )
-    except ValueError as exc:
+    except (ValueError, DossierValidationError) as exc:
         db.rollback()
         failed_job = repo.create_job("crosslink.correlate", user.identifier, commit=False)
         repo.update_job(
@@ -1560,7 +1572,10 @@ def execute_cross_link(
         user.identifier,
         "ALLOWED",
         _client_ip(request),
-        f"Correlação {result['ruleVersion']}: {result['matchCount']} correspondências (job {job['id']}).",
+        (
+            f"Correlação {result['ruleVersion']}: {result['matchCount']} correspondências, "
+            f"{graph_projection['contestedCount']} contestadas, persisted=false (job {job['id']})."
+        ),
     )
     return _envelope(completed)
 

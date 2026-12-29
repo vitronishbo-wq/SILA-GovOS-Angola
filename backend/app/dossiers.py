@@ -775,3 +775,117 @@ def project_correlation_to_dossier_graph(
         timeline_events=tuple(events),
     )
     return validate_dossier_integrity(record)
+
+
+def build_crosslink_graph_projection(
+    *,
+    records: Iterable[Mapping[str, Any]],
+    cross_link_result: Mapping[str, Any],
+    correlation_id: str,
+    classification_level: int | str = CLEARANCE_PUBLICO,
+) -> dict[str, Any]:
+    """Runtime read-only bridge from crosslink.v1 matches into partitioned, validated dossier graphs.
+
+    - Strictly partitions operational (is_synthetic=False) vs synthetic (is_synthetic=True) records.
+    - Rejects any match attempting to cross the synthetic/operational boundary.
+    - Reuses ``project_correlation_to_dossier_graph`` so ``CONTESTED`` maps to ``DISPUTED``
+      and zero items are ever auto-promoted to ``FACT_CONFIRMED`` or ``VERIFIED``.
+    - Marks projection explicitly as ``persisted=False``.
+    """
+    corr_id = normalize_correlation_id(correlation_id)
+    by_id: dict[str, Mapping[str, Any]] = {}
+    for rec in records:
+        rec_id = str(rec.get("id", "")).strip()
+        if rec_id:
+            by_id[rec_id] = rec
+
+    matches = list(cross_link_result.get("matches") or [])
+    partition_matches: dict[bool, list[Mapping[str, Any]]] = {False: [], True: []}
+    contested_count = 0
+    ambiguous_count = 0
+    duplicate_count = 0
+
+    for match in matches:
+        src_id = str(match.get("sourceId", "")).strip()
+        tgt_id = str(match.get("targetId", "")).strip()
+        rec_a = by_id.get(src_id)
+        rec_b = by_id.get(tgt_id)
+        if rec_a is None or rec_b is None:
+            continue
+        syn_a = bool(rec_a.get("is_synthetic", False))
+        syn_b = bool(rec_b.get("is_synthetic", False))
+        if syn_a != syn_b:
+            raise DossierValidationError(
+                "Isolamento sintético violado ao projectar correlação para grafo."
+            )
+        state = str(match.get("resolutionState") or "EXACT_CORROBORATED")
+        if state == "CONTESTED":
+            contested_count += 1
+        elif state == "AMBIGUOUS":
+            ambiguous_count += 1
+        elif state == "DUPLICATE_SOURCE":
+            duplicate_count += 1
+        partition_matches[syn_a].append(match)
+
+    partitions: list[dict[str, Any]] = []
+    for is_synthetic in (False, True):
+        part_matches = partition_matches[is_synthetic]
+        if not part_matches:
+            continue
+        part_ids: set[str] = set()
+        for m in part_matches:
+            part_ids.add(str(m.get("sourceId", "")).strip())
+            part_ids.add(str(m.get("targetId", "")).strip())
+        part_records = [by_id[rid] for rid in sorted(part_ids) if rid in by_id]
+        tag = "syn" if is_synthetic else "ops"
+        dossier_rec = project_correlation_to_dossier_graph(
+            dossier_id=f"proj-{tag}-{corr_id[:48]}",
+            title=f"Projecção crosslink.v1 ({tag})",
+            records=part_records,
+            cross_link_result={"matches": part_matches},
+            correlation_id=corr_id,
+            server_is_synthetic=is_synthetic,
+            classification_level=classification_level,
+        )
+        auto_confirmed = sum(
+            1 for a in dossier_rec.artifacts if a.bucket == EvidenceBucket.FACT_CONFIRMED
+        ) + sum(
+            1 for e in dossier_rec.graph_edges if e.validation_state == ValidationState.VERIFIED
+        )
+        contested_edges = sum(
+            1 for e in dossier_rec.graph_edges if e.validation_state == ValidationState.DISPUTED
+        )
+        partitions.append(
+            {
+                "is_synthetic": is_synthetic,
+                "validationState": dossier_rec.validation_state.value,
+                "nodeCount": len(dossier_rec.graph_nodes),
+                "edgeCount": len(dossier_rec.graph_edges),
+                "timelineEventCount": len(dossier_rec.timeline_events),
+                "contestedEdgeCount": contested_edges,
+                "autoPromotedConfirmedCount": auto_confirmed,
+                "edges": [
+                    {
+                        "sourceNodeId": e.source_node_id,
+                        "targetNodeId": e.target_node_id,
+                        "relationType": e.relation_type,
+                        "validationState": e.validation_state.value,
+                        "source": e.source,
+                        "explicitBasis": e.explicit_basis,
+                    }
+                    for e in dossier_rec.graph_edges
+                ],
+            }
+        )
+
+    return {
+        "persisted": False,
+        "autoPromotedConfirmedCount": sum(p["autoPromotedConfirmedCount"] for p in partitions),
+        "contestedCount": contested_count,
+        "ambiguousCount": ambiguous_count,
+        "duplicateSourceCount": duplicate_count,
+        "validationState": (
+            ValidationState.DISPUTED.value if contested_count > 0 else ValidationState.UNVERIFIED.value
+        ),
+        "partitions": partitions,
+    }

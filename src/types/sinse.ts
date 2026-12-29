@@ -161,6 +161,29 @@ export type WindowType =
   | 'connectors'
   | 'workspace';
 
+export interface CorrelationHandoffMatch {
+  rule_id: string;
+  rule_version: string;
+  source_ids: string[];
+  provenance: string[];
+  reason: string;
+  score: number;
+}
+
+export interface CorrelationHandoffContext {
+  ruleVersion: string;
+  keys: string[];
+  entityType: 'processo' | 'infraestrutura' | 'documento' | 'evento' | '';
+  entityRef: string;
+  evaluatedRecords: number;
+  totalMatches: number;
+  matches: CorrelationHandoffMatch[];
+  sourceIds: string[];
+  provenance: string[];
+  persisted: false;
+  handoffAtUtc: string;
+}
+
 export interface OperationalWindow {
   id: string;
   type: WindowType;
@@ -175,6 +198,12 @@ export interface OperationalWindow {
   payload?: {
     initialQuery?: string;
     initialTab?: 'session' | 'tear-line';
+    initialSearchTab?: 'search' | 'metadata' | 'crosslink';
+    initialCorrelationKeys?: string[];
+    initialEntityType?: 'processo' | 'infraestrutura' | 'documento' | 'evento' | '';
+    initialEntityRef?: string;
+    initialDossierId?: string;
+    correlationContext?: CorrelationHandoffContext;
     documentName?: string;
     documentContent?: string;
     documentMetadata?: Record<string, string>;

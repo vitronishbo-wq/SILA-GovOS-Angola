@@ -35,6 +35,7 @@ import {
   DomainValidationError,
   PersistenceConfigError,
   buildPreviewRepository,
+  buildCrossLinkGraphProjection,
   computeCrossLinks,
   correlateMetadata,
   validateMetadataInput,
@@ -984,7 +985,9 @@ export function createApp(
       try {
         repo!.updateJob(job.id, { status: 'running', progress: 25 });
         const records = repo!.listMetadata(query.entityType, false);
-        const result = computeCrossLinks(records, query);
+        const rawResult = computeCrossLinks(records, query);
+        const graphProjection = buildCrossLinkGraphProjection(records, rawResult);
+        const result = { ...rawResult, graphProjection };
         const completed = repo!.updateJob(job.id, {
           status: 'completed',
           progress: 100,
@@ -995,7 +998,7 @@ export function createApp(
           actor,
           outcome: 'ALLOWED',
           ip,
-          detail: `Correlação ${result.ruleVersion}: ${result.evaluatedRecords} registos, ${result.matchCount} correspondências (job ${job.id}).`,
+          detail: `Correlação ${result.ruleVersion}: ${result.evaluatedRecords} registos, ${result.matchCount} correspondências, ${graphProjection.contestedCount} contestadas, persisted=false (job ${job.id}).`,
         });
         res.status(202).json(envelope(completed));
       } catch (err) {
