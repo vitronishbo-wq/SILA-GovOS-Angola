@@ -138,6 +138,7 @@ class LocalSliceComputed:
     external_blocker: str | None
     is_actionable: bool
     strategic_score: float
+    approved_for_autopilot: bool = False
 
 
 @dataclass(frozen=True)
@@ -165,6 +166,7 @@ class TaskComputed:
     execution_domain: str
     strategic: StrategicBreakdown
     local_slices: tuple[LocalSliceComputed, ...]
+    approved_for_autopilot: bool = False
 
 
 @dataclass(frozen=True)
@@ -601,6 +603,9 @@ def validate_and_build_plan(manifest: dict[str, Any], source_path: str) -> Execu
         operational_required = item.get("operational_required")
         if not isinstance(operational_required, bool):
             raise ManifestError(f"{tid}: 'operational_required' deve ser booleano.")
+        approved_raw = item.get("approved_for_autopilot", False)
+        if not isinstance(approved_raw, bool):
+            raise ManifestError(f"{tid}: 'approved_for_autopilot' deve ser booleano.")
 
         deps_raw = item.get("depends_on", [])
         if not isinstance(deps_raw, list) or not all(isinstance(d, str) and d.strip() for d in deps_raw):
@@ -667,6 +672,7 @@ def validate_and_build_plan(manifest: dict[str, Any], source_path: str) -> Execu
             "strat_effort": strat_effort,
             "strat_defaulted": strat_defaulted,
             "raw_slices": raw_slices,
+            "approved_for_autopilot": approved_raw,
         }
         ordered_ids.append(tid)
 
@@ -801,6 +807,10 @@ def validate_and_build_plan(manifest: dict[str, Any], source_path: str) -> Execu
             if sstatus == "BLOCKED_EXTERNAL" and not s_blk:
                 raise ManifestError(f"local_slice.{sid}: BLOCKED_EXTERNAL exige 'external_blocker'.")
 
+            s_approved_raw = rs.get("approved_for_autopilot", False)
+            if not isinstance(s_approved_raw, bool):
+                raise ManifestError(f"local_slice.{sid}: 'approved_for_autopilot' deve ser booleano.")
+
             raw_slice_map[sid] = {
                 "id": sid,
                 "parent_task_id": tid,
@@ -815,6 +825,7 @@ def validate_and_build_plan(manifest: dict[str, Any], source_path: str) -> Execu
                 "acceptance_criterion": s_acc,
                 "next_step": s_next,
                 "external_blocker": s_blk,
+                "approved_for_autopilot": s_approved_raw,
             }
             slice_deps_map[sid] = tuple(x.strip() for x in sdeps_raw)
             slice_status_map[sid] = sstatus
@@ -875,6 +886,7 @@ def validate_and_build_plan(manifest: dict[str, Any], source_path: str) -> Execu
             external_blocker=sd["external_blocker"],
             is_actionable=is_actionable,
             strategic_score=sb.total_score,
+            approved_for_autopilot=sd["approved_for_autopilot"],
         )
         computed_slices_by_task[sd["parent_task_id"]].append(sc)
         all_computed_slices.append(sc)
@@ -938,6 +950,7 @@ def validate_and_build_plan(manifest: dict[str, Any], source_path: str) -> Execu
             execution_domain=d["execution_domain"],
             strategic=strategic,
             local_slices=tuple(computed_slices_by_task[tid]),
+            approved_for_autopilot=d["approved_for_autopilot"],
         )
 
     tasks_sorted = tuple(
@@ -1033,6 +1046,7 @@ def build_selection_report(plan: ExecutionPlan) -> dict[str, Any]:
                 "effort_roi_pts": t.strategic.effort_roi_pts,
                 "parallel_pts": t.strategic.parallel_pts,
             },
+            "approved_for_autopilot": t.approved_for_autopilot,
             "next_step": t.next_step,
         }
 
@@ -1055,6 +1069,7 @@ def build_selection_report(plan: ExecutionPlan) -> dict[str, Any]:
                 "unlocked_direct": parent.strategic.unlocked_direct,
                 "unlocked_transitive": parent.strategic.unlocked_transitive,
             },
+            "approved_for_autopilot": s.approved_for_autopilot,
             "acceptance_criterion": s.acceptance_criterion,
             "next_step": s.next_step,
         }
@@ -1097,6 +1112,9 @@ def build_selection_report(plan: ExecutionPlan) -> dict[str, Any]:
         for t in (task_by_id[bid] for bid in plan.blocked_ids)
     ]
 
+    autopilot_candidates = [e for e in combined if e["approved_for_autopilot"]]
+    autopilot_next = autopilot_candidates[0] if autopilot_candidates else None
+
     return {
         "schema_version": plan.schema_version,
         "reference_date": plan.reference_date,
@@ -1106,6 +1124,8 @@ def build_selection_report(plan: ExecutionPlan) -> dict[str, Any]:
         "actionable_local_slices_count": len(plan.actionable_slices),
         "state_counts": dict(plan.state_counts),
         "selected": selected_entry,
+        "autopilot_next": autopilot_next,
+        "autopilot_approved_count": len(autopilot_candidates),
         "ranked_eligible": combined,
         "rejected_eligible": rejected_eligible,
         "blocked": blocked_summary,
@@ -1156,6 +1176,13 @@ def render_execution_index(plan: ExecutionPlan) -> str:
     ]
     sel_report = build_selection_report(plan)
     sel = sel_report["selected"]
+    ap_next = sel_report["autopilot_next"]
+    if ap_next is None:
+        lines.append("- **Fila Piloto Automático (`approved_for_autopilot: true`):** nenhum item acionável aprovado.")
+    else:
+        lines.append(
+            f"- **Fila Piloto Automático (`approved_for_autopilot: true`):** `{ap_next['id']}` (`{ap_next['kind']}`, score **`{ap_next['strategic_score']:.2f}`**) — {ap_next['title']}"
+        )
     if sel is None:
         lines.append("- **Próximo item seleccionado:** nenhum (sem tarefas integrais elegíveis nem fatias locais acionáveis).")
     else:

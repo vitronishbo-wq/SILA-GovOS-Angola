@@ -461,6 +461,9 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
   - Regenerar índice: `python3 scripts/build_execution_index.py`
   - Verificar consistência/DAG sem escrita: `python3 scripts/build_execution_index.py --check`
 - **Testes automatizados de governança:** `backend/tests/test_execution_index.py`
+- **Constituição do Piloto Automático v2:** `AGENTS.md` (Modo Velocidade, `[REVISAR_PRE_PROD]`, gatilhos `Avança` e `Auditoria`).
+- **Diário *append-only* de entregas:** `docs/HISTORY.md`.
+- **Fila de aprovação:** campo opcional `"approved_for_autopilot": true|false` (omissão = `false`) em tarefas e `local_work_slices` do manifesto abaixo.
 - **Integração offline:** etapa `[8/10]` de `scripts/verify_offline.sh` *(anteriormente `[8/9]` antes da adição da guarda `[10/10]` de orçamento de bundle JS em `TD-20.L2`; os registos históricos de `2026-12-29` preservam a numeração `/9` original).*
 
 > **Regra:** Os indicadores abaixo são calculados objectivamente a partir dos critérios ponderados (`implementation_criteria` e `validation_criteria`). Nenhuma tarefa com bloqueios humanos, dependências por concluir ou validação real obrigatória pendente pode transitar para `CONCLUIDA` ou `VALIDADA_REAL`.
@@ -593,6 +596,7 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "strategic_profile": { "operational_impact": 5, "risk": 5, "effort": 3 },
       "state": "VALIDADA_CI",
       "operational_required": true,
+      "approved_for_autopilot": false,
       "depends_on": [],
       "human_blockers": [
         "Aplicação controlada em staging e decisão humana sobre migrate-db (fixado em 0008)"

@@ -537,6 +537,55 @@ class ExecutionIndexGovernanceTests(unittest.TestCase):
                 "test.md",
             )
 
+    def test_approved_for_autopilot_validation_and_selection(self) -> None:
+        unapproved = _make_task("A-1", priority="P0", state="PLANEADA")
+        approved = _make_task("A-2", priority="P1", state="PLANEADA")
+        approved["approved_for_autopilot"] = True
+        parent = _make_task(
+            "P-1",
+            priority="P0",
+            state="BLOQUEADA_HUMANO",
+            human_blockers=["Aguarda PG16"],
+            operational_required=True,
+        )
+        parent["local_work_slices"] = [
+            {
+                "id": "P-1.L1",
+                "title": "Fatia aprovada",
+                "status": "OPEN",
+                "approved_for_autopilot": True,
+                "operational_impact": 5,
+                "risk": 5,
+                "effort": 1,
+                "acceptance_criterion": "OK offline",
+                "next_step": "Implementar fatia",
+            }
+        ]
+        plan = bei.validate_and_build_plan(
+            {"schema_version": "1.2.0", "reference_date": "2026-12-31", "tasks": [unapproved, approved, parent]},
+            "test.md",
+        )
+        by_id = {t.id: t for t in plan.tasks}
+        self.assertFalse(by_id["A-1"].approved_for_autopilot)
+        self.assertTrue(by_id["A-2"].approved_for_autopilot)
+        self.assertTrue(by_id["P-1"].local_slices[0].approved_for_autopilot)
+
+        report = bei.build_selection_report(plan)
+        self.assertEqual(report["autopilot_approved_count"], 2)
+        self.assertEqual(report["autopilot_next"]["id"], "P-1.L1")
+
+        rendered = bei.render_execution_index(plan)
+        self.assertIn("Fila Piloto Automático (`approved_for_autopilot: true`):", rendered)
+        self.assertIn("`P-1.L1`", rendered)
+
+        bad_task = _make_task("BAD-1", state="PLANEADA")
+        bad_task["approved_for_autopilot"] = "yes"
+        with self.assertRaisesRegex(bei.ManifestError, "approved_for_autopilot"):
+            bei.validate_and_build_plan(
+                {"schema_version": "1.2.0", "reference_date": "2026-12-31", "tasks": [bad_task]},
+                "test.md",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

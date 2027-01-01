@@ -37,7 +37,128 @@ permissions:
   contents: read
 
 jobs:
+  detect-docs-only:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.docs.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check if commit/PR is documentation-only
+        id: docs
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          ZERO_SHA="0000000000000000000000000000000000000000"
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            BASE_SHA="$PR_BASE"
+            HEAD_SHA="$PR_HEAD"
+          else
+            BASE_SHA="$PUSH_BEFORE"
+            HEAD_SHA="$PUSH_AFTER"
+          fi
+          if [ -z "${BASE_SHA:-}" ] || [ "$BASE_SHA" = "$ZERO_SHA" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          CHANGED="$(git -c core.quotepath=false diff --name-only --no-renames "$BASE_SHA" "$HEAD_SHA" || true)"
+          if [ -z "$CHANGED" ]; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          DOCS_ONLY="true"
+          while IFS= read -r file; do
+            [ -z "$file" ] && continue
+            case "$file" in
+              docs/*|*.md)
+                ;;
+              *)
+                DOCS_ONLY="false"
+                break
+                ;;
+            esac
+          done <<< "$CHANGED"
+          echo "docs_only=$DOCS_ONLY" >> "$GITHUB_OUTPUT"
+
+  governance-guard:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify execution index DAG determinism and repository hygiene
+        run: |
+          set -euo pipefail
+          python3 scripts/build_execution_index.py --check
+          JUNK="$(git ls-files '*.tmp' '*.bak' '*.orig' '*.swp' '.DS_Store' 'Thumbs.db')"
+          if [ -n "$JUNK" ]; then
+            echo "FAIL: Ficheiros temporários/lixo versionados detectados:" >&2
+            echo "$JUNK" >&2
+            exit 1
+          fi
+
+      - name: Check PR updates governance files when code changes (bypass via hotfix/no-governance label)
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_LABELS_JSON: ${{ toJson(github.event.pull_request.labels.*.name) }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+
+          labels = {str(x).lower() for x in json.loads(os.environ.get("PR_LABELS_JSON") or "[]")}
+          if "hotfix" in labels or "no-governance" in labels:
+              print("SKIP: Bypass explícito via label hotfix/no-governance.")
+              sys.exit(0)
+
+          base_sha = os.environ["PR_BASE"]
+          head_sha = os.environ["PR_HEAD"]
+          out = subprocess.check_output(
+              ["git", "-c", "core.quotepath=false", "diff", "--name-only", "--no-renames", base_sha, head_sha],
+              text=True,
+          )
+          changed = [line.strip() for line in out.splitlines() if line.strip()]
+          touches_code = any(
+              f.startswith(("src/", "server/", "backend/", "scripts/"))
+              for f in changed
+          )
+          if not touches_code:
+              print("PASS: PR não altera código/scripts.")
+              sys.exit(0)
+
+          required = ("docs/HISTORY.md", "docs/EXECUTION_INDEX.md")
+          missing = [r for r in required if r not in changed]
+          if missing:
+              sys.stderr.write(
+                  f"FAIL: PR altera código mas não actualiza: {', '.join(missing)} "
+                  "(adicione label 'hotfix' ou 'no-governance' para bypass excepcional).\n"
+              )
+              sys.exit(1)
+          print("PASS: Reitores actualizados junto com o código.")
+          PY
+
   verify-core:
+    needs: [detect-docs-only, governance-guard]
+    if: >-
+      !cancelled() &&
+      (github.event_name == 'workflow_dispatch' ||
+       (needs.governance-guard.result == 'success' && needs.detect-docs-only.outputs.docs_only != 'true'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

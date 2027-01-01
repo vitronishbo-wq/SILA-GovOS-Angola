@@ -39,6 +39,7 @@
 > **Separação fase vs tarefa inteira:** Uma tarefa bloqueada operacionalmente (ex.: à espera de PG16) **continua bloqueada** para `CONCLUIDA`/`VALIDADA_REAL`, mas as suas `local_work_slices` independentes permanecem acionáveis pelo selector.
 > **Fórmula determinística (máx. 100 pts):** `impacto operacional (30)` + `risco (20)` + `desbloqueios DAG transitivos, saturação 6 (25)` + `ROI de esforço (15)` + `paralelismo seguro sem conflito de domínio (10)`.
 
+- **Fila Piloto Automático (`approved_for_autopilot: true`):** nenhum item acionável aprovado.
 - **Próximo item seleccionado:** nenhum (sem tarefas integrais elegíveis nem fatias locais acionáveis).
 
 ---
