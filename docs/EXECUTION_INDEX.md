@@ -14,21 +14,21 @@
 - **Total de tarefas:** 23
 - **Tarefas elegíveis integrais (prontas de ponta a ponta):** 0
 - **Fatias locais acionáveis (`local_work_slices` OPEN sem bloqueio local):** 0 (total declaradas: 12, concluídas: 9)
-- **Tarefas bloqueadas operacionalmente (não podem ir a `CONCLUIDA`/`VALIDADA_REAL`):** 21 *(inclui `BLOQUEADA_HUMANO` + tarefas `IMPLEMENTADA`/`VALIDADA_LOCALMENTE` com dependências/validações externas pendentes)*
+- **Tarefas bloqueadas operacionalmente (não podem ir a `CONCLUIDA`/`VALIDADA_REAL`):** 20 *(inclui `BLOQUEADA_HUMANO` + tarefas `IMPLEMENTADA`/`VALIDADA_LOCALMENTE` com dependências/validações externas pendentes)*
 - **Reabertas por regressão (`REABERTA`):** 0
-- **Concluídas (`CONCLUIDA`):** 2
+- **Concluídas (`CONCLUIDA`):** 3
 - **Validadas em ambiente real (`VALIDADA_REAL`):** 0
 
 | Estado | Contagem |
 | :--- | :---: |
 | `PLANEADA` | 0 |
 | `EM_EXECUCAO` | 0 |
-| `BLOQUEADA_HUMANO` | 11 |
-| `IMPLEMENTADA` | 9 |
-| `VALIDADA_LOCALMENTE` | 1 |
-| `VALIDADA_CI` | 0 |
+| `BLOQUEADA_HUMANO` | 10 |
+| `IMPLEMENTADA` | 8 |
+| `VALIDADA_LOCALMENTE` | 0 |
+| `VALIDADA_CI` | 2 |
 | `VALIDADA_REAL` | 0 |
-| `CONCLUIDA` | 2 |
+| `CONCLUIDA` | 3 |
 | `REABERTA` | 0 |
 
 ---
@@ -83,14 +83,13 @@
 
 | ID | Prioridade | Dono | Estado | Impl. | Val. | Prontidão | Causa do Bloqueio | Próximo Passo |
 | :--- | :---: | :---: | :--- | :---: | :---: | :---: | :--- | :--- |
-| `SINSE-GOV-001` | `P0` | `agente` | `VALIDADA_LOCALMENTE` | `100%` | `67%` | `BLOQUEADA` | Bloqueio humano: Execução de scripts/build_execution_index.py --check em CI remoto (GitHub Actions) | Confirmar execução de scripts/build_execution_index.py --check no próximo push/PR em CI. |
-| `TD-03` | `P0` | `misto` | `BLOQUEADA_HUMANO` | `80%` | `20%` | `BLOQUEADA` | Bloqueio humano: Execução real de verify-postgres-ephemeral (PG16) no CI remoto; Aplicação controlada em staging e decisão humana sobre migrate-db (fixado em 0008) | Executar CI PostgreSQL 16 no GitHub Actions e validar 0009 em staging antes de alterar migrate-db. |
+| `TD-03` | `P0` | `misto` | `VALIDADA_CI` | `80%` | `60%` | `BLOQUEADA` | Bloqueio humano: Aplicação controlada em staging e decisão humana sobre migrate-db (fixado em 0008) | Evidência CI PG16 registada (SINSE CI/CD #146, ca6d103, main, SUCCESS em 2m 02s). Aplicar 0009_watchlists_outbox em staging, executar smoke tests/reinício e só após aprovação humana alinhar migrate-db (fixado em 0008). |
 | `TD-04` | `P0` | `misto` | `BLOQUEADA_HUMANO` | `25%` | `25%` | `BLOQUEADA` | Bloqueio humano: Provisionamento de object storage privado (S3/MinIO/GCS) sem acesso público | Provisionar object storage privado e implementar o adapter correspondente. |
 | `TD-06` | `P0` | `misto` | `BLOQUEADA_HUMANO` | `50%` | `25%` | `BLOQUEADA` | Bloqueio humano: Decisão institucional ADR-0001 e provisionamento real de credenciais/compartimentos | Fechar decisão ADR-0001 e executar verify_adr0001_clearance_pg16.sh em PG16 real. |
 | `TD-01` | `P1` | `misto` | `BLOQUEADA_HUMANO` | `25%` | `25%` | `BLOQUEADA` | Dependências não concluídas: TD-04, TD-11 · Bloqueio humano: Selecção/infra de motor OCR isolado e corpus de avaliação PT-AO | Aguardar decisão de motor OCR isolado e conclusão de TD-04 e TD-11. |
 | `TD-02` | `P1` | `misto` | `BLOQUEADA_HUMANO` | `25%` | `25%` | `BLOQUEADA` | Dependências não concluídas: TD-04, TD-10, TD-11 · Bloqueio humano: Selecção/infra de motor STT isolado (CPU/GPU) e política de retenção | Aguardar escolha de motor STT/hardware e fecho de TD-04, TD-10 e TD-11. |
 | `TD-05` | `P1` | `misto` | `BLOQUEADA_HUMANO` | `50%` | `25%` | `BLOQUEADA` | Bloqueio humano: Autorização institucional, base legal, credenciais/SLAs e homologação de rede/egress OSINT | Aprovar base legal/credenciais/egress e executar verify_connectors_staging.sh em staging. |
-| `TD-10` | `P1` | `misto` | `IMPLEMENTADA` | `100%` | `33%` | `BLOQUEADA` | Dependências não concluídas: TD-03 | Aguardar TD-03 em PG16 para concorrência multi-worker e ligação operacional das métricas de outbox. |
+| `TD-10` | `P1` | `misto` | `VALIDADA_CI` | `100%` | `100%` | `BLOQUEADA` | Dependências não concluídas: TD-03 | Evidência CI PG16 registada (SINSE CI/CD #146, ca6d103, main, SUCCESS em 2m 02s). Aguardar fecho de TD-03 em staging e ligação operacional das métricas de outbox. |
 | `TD-11` | `P1` | `misto` | `BLOQUEADA_HUMANO` | `75%` | `50%` | `BLOQUEADA` | Bloqueio humano: Execução real e benchmark FTS (10k–100k docs) em PostgreSQL 16 com extensão pg_trgm (após TD-03) | Aguardar PostgreSQL 16 com pg_trgm (após TD-03) para promover 0010_search_fts_pg16.sql, ligar adapter SQLAlchemy e executar benchmark 10k–100k docs. |
 | `TD-12` | `P1` | `misto` | `BLOQUEADA_HUMANO` | `67%` | `25%` | `BLOQUEADA` | Dependências não concluídas: TD-03, TD-04, TD-06 · Bloqueio humano: Activação controlada de DOSSIERS_STORAGE_ENABLED=true e homologação jurídica | Aguardar TD-03, TD-04, TD-06 e autorização para activar DOSSIERS_STORAGE_ENABLED em staging. |
 | `TD-20` | `P1` | `misto` | `IMPLEMENTADA` | `50%` | `25%` | `BLOQUEADA` | Dependências não concluídas: TD-03 | Aguardar TD-03/TD-04/staging para instrumentação SLO, carga p95 (k6/locust) e restore RPO/RTO. |
@@ -112,14 +111,14 @@
 | ID | Alias | Título | Prio | Dono | Estado | Impl. | Val. | Prontidão | Dependências |
 | :--- | :--- | :--- | :---: | :---: | :--- | :---: | :---: | :---: | :--- |
 | `SINSE-ENV-001` | — | Restaurar defaults fail-closed em .env.example (desbloqueia verify_offline [4/9]) | `P0` | `agente` | `CONCLUIDA` | `100%` | `100%` | `PRONTA` | — |
-| `SINSE-GOV-001` | — | Sistema automatizado de índice de execução, protocolo, selecção estratégica e validação DAG | `P0` | `agente` | `VALIDADA_LOCALMENTE` | `100%` | `67%` | `BLOQUEADA` | — |
-| `TD-03` | `SINSE-VAL-001` | Persistência PostgreSQL 16 e migração Watchlists 0009 | `P0` | `misto` | `BLOQUEADA_HUMANO` | `80%` | `20%` | `BLOQUEADA` | — |
+| `SINSE-GOV-001` | — | Sistema automatizado de índice de execução, protocolo, selecção estratégica e validação DAG | `P0` | `agente` | `CONCLUIDA` | `100%` | `100%` | `PRONTA` | — |
+| `TD-03` | `SINSE-VAL-001` | Persistência PostgreSQL 16 e migração Watchlists 0009 | `P0` | `misto` | `VALIDADA_CI` | `80%` | `60%` | `BLOQUEADA` | — |
 | `TD-04` | — | Armazenamento durável de documentos e multimédia | `P0` | `misto` | `BLOQUEADA_HUMANO` | `25%` | `25%` | `BLOQUEADA` | — |
 | `TD-06` | — | Provider de clearance e ciclo de vida de operadores | `P0` | `misto` | `BLOQUEADA_HUMANO` | `50%` | `25%` | `BLOQUEADA` | — |
 | `TD-01` | — | OCR: reconhecimento de texto em imagens e PDFs digitalizados | `P1` | `misto` | `BLOQUEADA_HUMANO` | `25%` | `25%` | `BLOQUEADA` | `TD-04`, `TD-11` |
 | `TD-02` | — | STT: transcrição de áudio e vídeo | `P1` | `misto` | `BLOQUEADA_HUMANO` | `25%` | `25%` | `BLOQUEADA` | `TD-04`, `TD-10`, `TD-11` |
 | `TD-05` | — | Conectores e fontes externas reais / OSINT | `P1` | `misto` | `BLOQUEADA_HUMANO` | `50%` | `25%` | `BLOQUEADA` | — |
-| `TD-10` | — | Orquestração e processamento assíncrono (worker PG SKIP LOCKED) | `P1` | `misto` | `IMPLEMENTADA` | `100%` | `33%` | `BLOQUEADA` | `TD-03` |
+| `TD-10` | — | Orquestração e processamento assíncrono (worker PG SKIP LOCKED) | `P1` | `misto` | `VALIDADA_CI` | `100%` | `100%` | `BLOQUEADA` | `TD-03` |
 | `TD-11` | — | Pesquisa documental indexada (FTS PostgreSQL) e exploração | `P1` | `misto` | `BLOQUEADA_HUMANO` | `75%` | `50%` | `BLOQUEADA` | — |
 | `TD-12` | — | Briefings PDF, dossiers e divulgação controlada | `P1` | `misto` | `BLOQUEADA_HUMANO` | `67%` | `25%` | `BLOQUEADA` | `TD-03`, `TD-04`, `TD-06` |
 | `TD-20` | — | Escalabilidade, observabilidade, code-splitting e operação | `P1` | `misto` | `IMPLEMENTADA` | `50%` | `25%` | `BLOQUEADA` | `TD-03` |

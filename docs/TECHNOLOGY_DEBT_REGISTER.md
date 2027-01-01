@@ -41,14 +41,14 @@ Este registo existe para impedir ambiguidades em apresentações institucionais,
 | --- | --- | :---: | --- | :---: | --- | --- |
 | `TD-01` | OCR (imagens e PDFs digitalizados) | `P1` | `NOT_CONFIGURED` | Misto | Escolha/infra de motor OCR e corpus PT-AO | `backend/app/media/infrastructure/adapters/unconfigured_ocr.py`, `gs_pdf_extractor.py` |
 | `TD-02` | STT (transcrição de áudio e vídeo) | `P1` | `NOT_CONFIGURED` | Misto | Escolha/infra de motor STT (ex.: Whisper) e política de retenção | `backend/app/media/infrastructure/adapters/unconfigured_transcriber.py`, `audio_metadata_extractor.py`, `video_metadata_extractor.py` |
-| `TD-03` | Persistência PostgreSQL e migração Watchlists `0009` | `P0` | `IMPLEMENTADO` / `BLOCKED` (PG16/staging) | Misto | Execução real em CI PG16 e staging; `migrate-db` ainda fixado em `0008` | `backend/alembic/versions/0009_watchlists_outbox_persistence.py`, `backend/app/watchlists/infrastructure/adapters/sqlalchemy_repository.py`, `scripts/verify_watchlists_pg16.sh` |
+| `TD-03` | Persistência PostgreSQL e migração Watchlists `0009` | `P0` | `VALIDADA_CI` / `BLOCKED` (staging) | Misto | Aplicação controlada em staging; `migrate-db` ainda fixado em `0008` | `backend/alembic/versions/0009_watchlists_outbox_persistence.py`, `backend/app/watchlists/infrastructure/adapters/sqlalchemy_repository.py`, `scripts/verify_watchlists_pg16.sh` |
 | `TD-04` | Armazenamento durável de documentos e multimédia | `P0` | `NOT_CONFIGURED` (apenas efémero) | Humano + Agente | Provisionamento S3/MinIO/GCS privado + adapter activo | `backend/app/media/infrastructure/adapters/ephemeral_blob_store.py`, `storage_resolver.py` |
 | `TD-05` | Conectores e fontes externas reais / OSINT | `P1` | `NOT_CONFIGURED` / `SIMULADO` | Humano + Agente | Credenciais, contratos/SLAs, base legal e homologação de rede | `backend/app/connectors/osint_providers.py`, `simulated.py`, `http_adapter.py`, `docs/CONNECTORS_HOMOLOGATION.md` |
 | `TD-06` | Provider de clearance e ciclo de vida de operadores | `P0` | `NOT_CONFIGURED` | Humano + Agente | Decisão institucional (ADR-0001), provisioning real e activação controlada | `backend/app/clearance_provider.py`, `docs/ADR_0001_CLEARANCE_PARSE_ROWS.md`, `docs/RUNBOOK_0004_ABAC_CLEARANCE.md` |
 | `TD-07` | GEO, PostGIS e dados oficiais IGCA | `P2` | `NOT_CONFIGURED` / `BLOCKED` | Humano + Agente | Dataset oficial IGCA com checksum SHA-256 + promoção de rascunho SQL | `backend/app/geo/config.py`, `postgis_repository.py`, `schemas/migrations_draft/0009_geo_postgis_foundation.sql` |
 | `TD-08` | Resolução de entidades e correlação inteligente | `P2` | `IMPLEMENTADO` (determinístico v1) | Agente + Humano | Ausência de normalização probabilística/aliases e corpus avaliado | `backend/app/domain.py` (`CORR-KEY-01`, `CORR-ENTITY-01`, `CORR-WINDOW-01`) |
 | `TD-09` | Grafo de entidades e análise de relações | `P2` | `IMPLEMENTADO` (relacional / `503` sem DB) | Agente | Sem base de grafo dedicada nem algoritmos de centralidade/comunidades | `backend/app/dossiers.py`, `backend/app/models.py` (`dossier_nodes`, `dossier_edges`) |
-| `TD-10` | Orquestração e processamento assíncrono | `P1` | `IMPLEMENTADO` (worker PG + `SKIP LOCKED`) | Misto | Prova sob concorrência real PG16; sem broker distribuído (Kafka/fila) | `backend/app/watchlists/worker.py`, `backend/app/main.py` (`_app_lifespan`), `task_jobs` |
+| `TD-10` | Orquestração e processamento assíncrono | `P1` | `VALIDADA_CI` (worker PG + `SKIP LOCKED`) | Misto | Staging/carga real e ligação operacional de métricas; sem broker distribuído (Kafka/fila) | `backend/app/watchlists/worker.py`, `backend/app/main.py` (`_app_lifespan`), `task_jobs` |
 | `TD-11` | Pesquisa documental e exploração de conhecimento | `P1` | `IMPLEMENTADO` (filtro Python básico) | Agente | Sem FTS PostgreSQL (`tsvector`/`pg_trgm`), OpenSearch ou pesquisa semântica | `backend/app/main.py` (`search`), `backend/app/media/domain/policies.py` |
 | `TD-12` | Briefings PDF, dossiers e divulgação controlada | `P1` | `IMPLEMENTADO` / `BLOCKED` (`DOSSIERS_STORAGE_ENABLED=false`) | Misto | Activação de armazenamento `0006`, clearance real e homologação jurídica | `backend/app/disclosure.py`, `backend/app/tear_line.py`, `backend/app/dossiers_storage_gating.py` |
 
@@ -145,7 +145,7 @@ Este registo existe para impedir ambiguidades em apresentações institucionais,
 
 ### `TD-03` — Persistência PostgreSQL e Migração Watchlists `0009`
 
-- **Estado Oficial:** `IMPLEMENTADO` / `BLOCKED` (aguarda execução real em CI PostgreSQL 16 e staging)
+- **Estado Oficial:** `VALIDADA_CI` / `BLOCKED` (aguarda aplicação controlada em staging e decisão humana sobre `migrate-db`)
 - **Prioridade:** `P0` | **Dono:** Misto (Agente: concluído localmente; Humano: executar CI remoto, staging e decisão sobre produção)
 - **Módulos Reais:**
   - `backend/alembic/versions/0009_watchlists_outbox_persistence.py` (`down_revision = "0008_role_permission_bootstrap"`, head linear único)
@@ -167,7 +167,8 @@ Este registo existe para impedir ambiguidades em apresentações institucionais,
 - **Evidência actual:**
   - Local/offline (`2026-12-29`): `test_watchlists_persistence.py`, `test_integrated_journey_e2e.py`, `test_dossiers_triage_phase5_4.py` e `test_clearance_provider_gating.py` aprovados dentro de `bash scripts/verify_offline.sh` (`[1/9]..[9/9]`, **`exit 0`**, `317` testes Python, `0` falhas, `3` ignorados); `bash -n` válido (`11/11`, `exit 0`) e AST dos **4/4** blocos Python (`<<'PY'`) de `scripts/verify_watchlists_pg16.sh` válido.
   - **Allowlists `0009` verificadas (sem wildcard):** `backend/app/dossiers_storage_gating.py` (`0006..0009`) e `backend/app/clearance_provider.py` (`0001`, `0004..0009`) alinham com o head linear `0009_watchlists_outbox` (mantendo `DOSSIERS_STORAGE_ENABLED=false`, `CLEARANCE_PROVIDER_ENABLED=false` e `migrate-db` em `0008_role_permission_bootstrap`).
-  - PostgreSQL 16 / Staging / Produção: `NOT_EXECUTED_IN_SANDBOX` (`NO_REMOTE_ACCESS_IN_SANDBOX`).
+  - **CI remoto (evidência reportada pelo utilizador):** `SINSE CI/CD #146` (commit `ca6d103`, branch `main`, `SUCCESS` em `2m 02s`) — todos os gates automatizados aprovados, incluindo testes offline, PG16 efémero com simulação de lease em watchlists (`scripts/verify_watchlists_pg16.sh`) e integridade das migrações `0001–0009`.
+  - Staging / Produção / `migrate-db`: `NOT_EXECUTED_IN_SANDBOX` (aguarda aplicação controlada em staging e aprovação humana antes de alinhar `migrate-db`).
 - **Dependências:** Base obrigatória para `TD-10` e promoção operacional de Watchlists.
 
 ### `TD-04` — Armazenamento Durável de Documentos e Multimédia
@@ -240,7 +241,7 @@ Este registo existe para impedir ambiguidades em apresentações institucionais,
   - Instância PostgreSQL com extensão PostGIS aprovada em staging/produção.
   - Definição legal de fornecedor e licença de *map tiles* (se não forem *self-hosted*).
 - **Critério objectivo de aceitação:** Rascunho re-encadeado sobre head Alembic actual, validado em `verify-postgis-ephemeral` com extensão PostGIS real, dataset oficial ingerido com checksum conferido e teste de bloqueio contra fronteiras provisórias.
-- **Evidência actual:** `NOT_EXECUTED_IN_SANDBOX` (validados apenas contratos G1/G2/G3 em `test_geo_domain_g1.py`, `test_geo_config_g2.py`, `test_geo_postgis_g3.py`, `test_geo_catalog_endpoint.py`).
+- **Evidência actual:** `NOT_EXECUTED_IN_SANDBOX` (validados apenas contratos G1/G2/G3 em `test_geo_domain_g1.py`, `test_geo_config_g2.py`, `test_geo_postgis_g3.py`, `test_geo_catalog_endpoint.py`). Gate CI PostGIS reportado como aprovado em `SINSE CI/CD #146` (commit `ca6d103`, branch `main`, `SUCCESS`, `2m 02s`); ingestão de dataset oficial IGCA com SHA-256 permanece pendente.
 - **Dependências:** Independente de `TD-03` para código, mas exige re-encadeamento Alembic após `0009_watchlists_outbox`.
 
 ---
@@ -290,7 +291,7 @@ Este registo existe para impedir ambiguidades em apresentações institucionais,
   - Unificação progressiva do processamento pesado (`TD-01` OCR, `TD-02` STT, conectores batch) num modelo consistente de fila/backpressure — sem introduzir Kafka ou broker externo complexo antes de o throughput PostgreSQL demonstrar gargalo real.
   - Métricas operacionais de fila (idade do item mais antigo, taxa de *dead-letter*, tempo de recuperação).
 - **Critério objectivo de aceitação:** `verify_watchlists_pg16.sh` aprovado com múltiplos workers concorrentes e recuperação após reinício forçado (`SIGKILL`/lease expirado) sem duplicação de alertas nem perda de auditoria.
-- **Evidência actual:** `NOT_EXECUTED_IN_SANDBOX` para PG16; lógica de domínio e lifecycle verificados offline.
+- **Evidência actual:** CI PG16 efémero (`scripts/verify_watchlists_pg16.sh` com simulação de lease em watchlists) reportado como aprovado em `SINSE CI/CD #146` (commit `ca6d103`, branch `main`, `SUCCESS`, `2m 02s`); lógica de domínio, lifecycle e métricas puras verificados offline. Staging/carga real pendentes.
 - **Dependências:** `TD-03`.
 
 ### `TD-11` — Pesquisa Documental e Exploração de Conhecimento
@@ -476,10 +477,10 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "owner": "agente",
       "execution_domain": "governance",
       "strategic_profile": { "operational_impact": 3, "risk": 3, "effort": 1 },
-      "state": "VALIDADA_LOCALMENTE",
+      "state": "CONCLUIDA",
       "operational_required": false,
       "depends_on": [],
-      "human_blockers": ["Execução de scripts/build_execution_index.py --check em CI remoto (GitHub Actions)"],
+      "human_blockers": [],
       "implementation_criteria": [
         { "id": "I1", "description": "Manifesto JSON canónico em docs/TECHNOLOGY_DEBT_REGISTER.md", "weight": 2, "done": true },
         { "id": "I2", "description": "Gerador/validador determinístico scripts/build_execution_index.py (DAG, ciclos, pesos, deduplicação e selecção estratégica)", "weight": 3, "done": true },
@@ -489,10 +490,10 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "validation_criteria": [
         { "id": "V1", "description": "Suite unitária backend/tests/test_execution_index.py aprovada", "weight": 1, "done": true },
         { "id": "V2", "description": "Verificação python3 scripts/build_execution_index.py --check sem divergências", "weight": 1, "done": true },
-        { "id": "V3", "description": "Execução da etapa em CI remoto (GitHub Actions)", "weight": 1, "done": false }
+        { "id": "V3", "description": "Execução da etapa em CI remoto (GitHub Actions)", "weight": 1, "done": true }
       ],
       "completion_criterion": "Índice determinístico sincronizado, testes DAG/selecção estratégica aprovados e etapa validada em CI remoto.",
-      "next_step": "Confirmar execução de scripts/build_execution_index.py --check no próximo push/PR em CI."
+      "next_step": "Concluída com evidência CI reportada (SINSE CI/CD #146, commit ca6d103, main, SUCCESS em 2m 02s)."
     },
     {
       "id": "SINSE-ENV-001",
@@ -589,11 +590,10 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "owner": "misto",
       "execution_domain": "postgres-core",
       "strategic_profile": { "operational_impact": 5, "risk": 5, "effort": 3 },
-      "state": "BLOQUEADA_HUMANO",
+      "state": "VALIDADA_CI",
       "operational_required": true,
       "depends_on": [],
       "human_blockers": [
-        "Execução real de verify-postgres-ephemeral (PG16) no CI remoto",
         "Aplicação controlada em staging e decisão humana sobre migrate-db (fixado em 0008)"
       ],
       "implementation_criteria": [
@@ -603,11 +603,11 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       ],
       "validation_criteria": [
         { "id": "V1", "description": "Testes unitários offline, bash -n (11/11) e AST 4/4 em verify_watchlists_pg16.sh", "weight": 1, "done": true },
-        { "id": "V2", "description": "CI verify-postgres-ephemeral verde em PostgreSQL 16 (upgrade/downgrade/concorrência)", "weight": 2, "done": false },
+        { "id": "V2", "description": "CI verify-postgres-ephemeral verde em PostgreSQL 16 (upgrade/downgrade/concorrência)", "weight": 2, "done": true },
         { "id": "V3", "description": "Staging validado com smoke tests e persistência após reinício", "weight": 2, "done": false }
       ],
       "completion_criterion": "verify-postgres-ephemeral verde em PG16 e smoke tests/rollback aprovados em staging.",
-      "next_step": "Executar CI PostgreSQL 16 no GitHub Actions e validar 0009 em staging antes de alterar migrate-db."
+      "next_step": "Evidência CI PG16 registada (SINSE CI/CD #146, ca6d103, main, SUCCESS em 2m 02s). Aplicar 0009_watchlists_outbox em staging, executar smoke tests/reinício e só após aprovação humana alinhar migrate-db (fixado em 0008)."
     },
     {
       "id": "TD-04",
@@ -761,7 +761,7 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "owner": "misto",
       "execution_domain": "async-worker",
       "strategic_profile": { "operational_impact": 4, "risk": 4, "effort": 3 },
-      "state": "IMPLEMENTADA",
+      "state": "VALIDADA_CI",
       "operational_required": true,
       "depends_on": ["TD-03"],
       "human_blockers": [],
@@ -771,10 +771,10 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       ],
       "validation_criteria": [
         { "id": "V1", "description": "Lógica de domínio, lifecycle e métricas puras de fila validados offline", "weight": 1, "done": true },
-        { "id": "V2", "description": "Concorrência multi-worker e recuperação após crash em PG16 real", "weight": 2, "done": false }
+        { "id": "V2", "description": "Concorrência multi-worker e recuperação após crash em PG16 real", "weight": 2, "done": true }
       ],
       "completion_criterion": "verify_watchlists_pg16.sh verde com múltiplos workers concorrentes sem duplicação nem perda de auditoria.",
-      "next_step": "Aguardar TD-03 em PG16 para concorrência multi-worker e ligação operacional das métricas de outbox.",
+      "next_step": "Evidência CI PG16 registada (SINSE CI/CD #146, ca6d103, main, SUCCESS em 2m 02s). Aguardar fecho de TD-03 em staging e ligação operacional das métricas de outbox.",
       "local_work_slices": [
         {
           "id": "TD-10.L1",
