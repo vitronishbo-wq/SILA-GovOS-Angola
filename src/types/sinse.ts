@@ -108,6 +108,10 @@ export interface SearchResponse {
   scope: string;
   items: SearchResultItem[];
   total: number;
+  hasMore?: boolean;
+  nextCursor?: string | null;
+  limit?: number;
+  engine?: string;
   sourceConnected: boolean;
   isSynthetic?: boolean;
   sourceBadge?: string | null;

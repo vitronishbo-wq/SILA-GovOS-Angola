@@ -1,7 +1,7 @@
 # SINSE 2.0 — Índice Operacional de Execução
 
 <!-- GENERATED FILE — DO NOT EDIT MANUALLY -->
-<!-- SOURCE: docs/TECHNOLOGY_DEBT_REGISTER.md | SCHEMA: 1.2.0 | DATE: 2026-12-29 -->
+<!-- SOURCE: docs/TECHNOLOGY_DEBT_REGISTER.md | SCHEMA: 1.2.0 | DATE: 2026-12-31 -->
 
 > **Ficheiro gerado automaticamente** por `python3 scripts/build_execution_index.py` a partir da fonte oficial `docs/TECHNOLOGY_DEBT_REGISTER.md`.
 > **Regra:** Nunca editar este índice manualmente. Actualizar critérios, estados ou dependências no manifesto JSON da fonte oficial e regenerar.
@@ -11,9 +11,9 @@
 
 ## Resumo de Estado
 
-- **Total de tarefas:** 27
-- **Tarefas elegíveis integrais (prontas de ponta a ponta):** 4
-- **Fatias locais acionáveis (`local_work_slices` OPEN sem bloqueio local):** 0 (total declaradas: 12, concluídas: 9)
+- **Total de tarefas:** 28
+- **Tarefas elegíveis integrais (prontas de ponta a ponta):** 5
+- **Fatias locais acionáveis (`local_work_slices` OPEN sem bloqueio local):** 5 (total declaradas: 18, concluídas: 10)
 - **Tarefas bloqueadas operacionalmente (não podem ir a `CONCLUIDA`/`VALIDADA_REAL`):** 15 *(inclui `BLOQUEADA_HUMANO` + tarefas `IMPLEMENTADA`/`VALIDADA_LOCALMENTE` com dependências/validações externas pendentes)*
 - **Reabertas por regressão (`REABERTA`):** 0
 - **Concluídas (`CONCLUIDA`):** 8
@@ -21,7 +21,7 @@
 
 | Estado | Contagem |
 | :--- | :---: |
-| `PLANEADA` | 0 |
+| `PLANEADA` | 1 |
 | `EM_EXECUCAO` | 0 |
 | `BLOQUEADA_HUMANO` | 10 |
 | `IMPLEMENTADA` | 8 |
@@ -39,16 +39,22 @@
 > **Separação fase vs tarefa inteira:** Uma tarefa bloqueada operacionalmente (ex.: à espera de PG16) **continua bloqueada** para `CONCLUIDA`/`VALIDADA_REAL`, mas as suas `local_work_slices` independentes permanecem acionáveis pelo selector.
 > **Fórmula determinística (máx. 100 pts):** `impacto operacional (30)` + `risco (20)` + `desbloqueios DAG transitivos, saturação 6 (25)` + `ROI de esforço (15)` + `paralelismo seguro sem conflito de domínio (10)`.
 
-- **Fila Piloto Automático (`approved_for_autopilot: true`):** nenhum item acionável aprovado.
-- **Próximo item seleccionado:** `TD-10` (`task`, `P1`, score **`63.17`**) — Orquestração e processamento assíncrono (worker PG SKIP LOCKED)
-- **Próximo passo:** Evidência CI PG16 registada (SINSE CI/CD #146, ca6d103, main, SUCCESS em 2m 02s). Aguardar fecho de TD-03 em staging e ligação operacional das métricas de outbox.
+- **Fila Piloto Automático (`approved_for_autopilot: true`):** `TD-09.L1` (`local_slice`, score **`68.00`**) — SINSE-UI-GRAPH-001: Explorador Visual de Grafo de Vínculos (client-side zero-custo) + CTEs recursivas PG16 respeitando RBAC
+- **Próximo item seleccionado:** `TD-09.L1` (`local_slice`, `P2`, score **`68.00`**) — SINSE-UI-GRAPH-001: Explorador Visual de Grafo de Vínculos (client-side zero-custo) + CTEs recursivas PG16 respeitando RBAC
+- **Próximo passo:** Próxima tarefa da fila Piloto Automático v2 (executar ao receber Avança).
 
 | Ordem | ID | Tipo | Tarefa Mãe | Prio | Domínio | Score | Estado |
 | :---: | :--- | :---: | :--- | :---: | :--- | :---: | :--- |
-| 1 | `TD-10` | `task` | `TD-10` | `P1` | `async-worker` | **63.17** | `VALIDADA_CI` |
-| 2 | `TD-20` | `task` | `TD-20` | `P1` | `observability-perf` | **59.00** | `IMPLEMENTADA` |
-| 3 | `TD-14` | `task` | `TD-14` | `P2` | `lineage` | **57.17** | `IMPLEMENTADA` |
-| 4 | `TD-15` | `task` | `TD-15` | `P2` | `workflow` | **46.00** | `IMPLEMENTADA` |
+| 1 | `TD-09.L1` | `local_slice` | `TD-09` | `P2` | `ui-graph-explorer` | **68.00** | `SLICE_OPEN` |
+| 2 | `TD-10` | `task` | `TD-10` | `P1` | `async-worker` | **63.17** | `VALIDADA_CI` |
+| 3 | `TD-07.L1` | `local_slice` | `TD-07` | `P2` | `geo-sql-rebase` | **62.00** | `SLICE_OPEN` |
+| 4 | `TD-20` | `task` | `TD-20` | `P1` | `observability-perf` | **59.00** | `IMPLEMENTADA` |
+| 5 | `TD-14` | `task` | `TD-14` | `P2` | `lineage` | **57.17** | `IMPLEMENTADA` |
+| 6 | `TD-14.L2` | `local_slice` | `TD-14` | `P2` | `ui-lineage` | **56.17** | `SLICE_OPEN` |
+| 7 | `TD-01.L1` | `local_slice` | `TD-01` | `P1` | `media-ocr-local` | **55.00** | `SLICE_OPEN` |
+| 8 | `SINSE-NER-001` | `task` | `SINSE-NER-001` | `P2` | `analytics-ner-local` | **51.00** | `PLANEADA` |
+| 9 | `TD-17.L1` | `local_slice` | `TD-17` | `P2` | `ui-timemap` | **51.00** | `SLICE_OPEN` |
+| 10 | `TD-15` | `task` | `TD-15` | `P2` | `workflow` | **46.00** | `IMPLEMENTADA` |
 
 ---
 
@@ -56,6 +62,12 @@
 
 | Slice ID | Tarefa | Domínio | Estado | Acionável? | Score | Critério de Aceitação / Bloqueio |
 | :--- | :--- | :--- | :--- | :---: | :---: | :--- |
+| `TD-09.L1` | `TD-09` | `ui-graph-explorer` | `OPEN` | SIM | `68.00` | Explorador visual interactivo client-side (sem Neo4j) com filtros por tipo/classificação, caminho mínimo e inspecção lateral respeitando RBAC/tear-line + consultas CTE recursivas preparadas e testadas offline. |
+| `TD-07.L1` | `TD-07` | `geo-sql-rebase` | `OPEN` | SIM | `62.00` | Rascunho SQL Geo re-encadeado sem colisão com 0009_watchlists_outbox, preservando flags GEO_* fail-closed e testes offline verdes. |
+| `TD-14.L2` | `TD-14` | `ui-lineage` | `OPEN` | SIM | `56.17` | Gaveta/painel de proveniência expondo cadeia conclusão→artefactos→fontes/versões/obsolescência na UI com testes offline. |
+| `TD-01.L1` | `TD-01` | `media-ocr-local` | `OPEN` | SIM | `55.00` | Adapter Tesseract implementando porta OcrEngine com resposta fail-honest NOT_CONFIGURED quando binário ausente e testes offline. |
+| `TD-17.L1` | `TD-17` | `ui-timemap` | `OPEN` | SIM | `51.00` | Barra temporal sincronizando eventos temporais e painel geográfico sem alterar selo PROVISIONAL_DERIVED nem activar fontes externas. |
+| `TD-11.L3` | `TD-11` | `search-fts-adapter` | `DONE` | NÃO | `70.50` | SqlAlchemySearchAdapter parametrizado/fail-honest em backend/app/search/infrastructure/adapters/sqlalchemy_adapter.py, flag SEARCH_FTS_PG_ENABLED=false em .env.example, /api/search com limit/cursor e scripts/verify_search_fts_pg16.sh validados offline (test_search_fts_adapter.py). |
 | `TD-11.E1` | `TD-11` | `search-fts-pg16` | `BLOCKED_EXTERNAL` | NÃO | `67.50` | Exige PostgreSQL 16 com pg_trgm e execução de TD-03. |
 | `TD-11.L1` | `TD-11` | `search-fts` | `DONE` | NÃO | `67.50` | Domínio puro e draft SQL validados por test_search_fts_domain.py. |
 | `TD-11.L2` | `TD-11` | `search-fts` | `DONE` | NÃO | `60.50` | Porta pura sem imports de infra e adapter excluindo SYNTHETIC/FAILED/DEMO testados offline. |
@@ -97,6 +109,14 @@
 - **Critério de conclusão:** Cada conclusão expõe cadeia de proveniência consultável, versões e limitações verificadas em PG16.
 - **Próximo passo:** Integrar backend/app/lineage/domain.py e validar role append-only em PG16 após TD-03.
 
+### SINSE-NER-001 — Extracção NER determinística PT-AO local sem LLM paga (regras/lexicon com proveniência)
+- **Prioridade:** `P2` | **Score Estratégico:** `51.00` | **Domínio:** `analytics-ner-local` | **Responsável:** `agente` | **Estado:** `PLANEADA`
+- **Indicadores:** Implementação `0%` · Validação `0%` · Prontidão `PARCIAL`
+- **Desbloqueios DAG:** 0 directos / 0 transitivos
+- **Dependências:** nenhuma
+- **Critério de conclusão:** Extractor NER local determinístico PT-AO com proveniência e testes offline verdes.
+- **Próximo passo:** Executar em conjunto com TD-01.L1 (aprovada para Piloto Automático v2).
+
 ### TD-15 — Motor geral de workflows e acções controladas
 - **Prioridade:** `P2` | **Score Estratégico:** `46.00` | **Domínio:** `workflow` | **Responsável:** `agente` | **Estado:** `IMPLEMENTADA`
 - **Indicadores:** Implementação `25%` · Validação `33%` · Prontidão `PARCIAL`
@@ -114,6 +134,7 @@ Estas tarefas elegíveis não possuem dependências entre si nem partilham `exec
 - `TD-10` (`P1`, domínio `async-worker`, score `63.17`) — Orquestração e processamento assíncrono (worker PG SKIP LOCKED)
 - `TD-20` (`P1`, domínio `observability-perf`, score `59.00`) — Escalabilidade, observabilidade, code-splitting e operação
 - `TD-14` (`P2`, domínio `lineage`, score `57.17`) — Linhagem e qualidade de dados ponta a ponta
+- `SINSE-NER-001` (`P2`, domínio `analytics-ner-local`, score `51.00`) — Extracção NER determinística PT-AO local sem LLM paga (regras/lexicon com proveniência)
 - `TD-15` (`P2`, domínio `workflow`, score `46.00`) — Motor geral de workflows e acções controladas
 
 ---
@@ -167,6 +188,7 @@ Estas tarefas elegíveis não possuem dependências entre si nem partilham `exec
 | `SINSE-CLEAN-002` | — | Substituir assert ... is not None por erros de domínio em adaptadores/repositórios de runtime | `P2` | `agente` | `CONCLUIDA` | `100%` | `100%` | `PRONTA` | — |
 | `SINSE-DOC-001` | — | Corrigir referência obsoleta a versions_candidate em README.md | `P2` | `agente` | `CONCLUIDA` | `100%` | `100%` | `PRONTA` | — |
 | `SINSE-DOC-002` | — | Alinhar métricas históricas na prosa de docs/TECHNOLOGY_DEBT_REGISTER.md com verify_offline.sh | `P2` | `agente` | `CONCLUIDA` | `100%` | `100%` | `PRONTA` | — |
+| `SINSE-NER-001` | — | Extracção NER determinística PT-AO local sem LLM paga (regras/lexicon com proveniência) | `P2` | `agente` | `PLANEADA` | `0%` | `0%` | `PARCIAL` | — |
 | `TD-07` | — | GEO, PostGIS e dados oficiais IGCA | `P2` | `misto` | `BLOQUEADA_HUMANO` | `50%` | `25%` | `BLOQUEADA` | `TD-03` |
 | `TD-08` | — | Resolução de entidades e correlação inteligente | `P2` | `misto` | `IMPLEMENTADA` | `100%` | `25%` | `BLOQUEADA` | — |
 | `TD-09` | — | Grafo de entidades e análise de relações | `P2` | `agente` | `IMPLEMENTADA` | `50%` | `33%` | `BLOQUEADA` | `TD-03`, `TD-06` |
@@ -193,5 +215,5 @@ Estas tarefas elegíveis não possuem dependências entre si nem partilham `exec
 ## Ordem Topológica (DAG Acíclico Verificado)
 
 ```text
-SINSE-CLEAN-001 -> SINSE-CLEAN-002 -> SINSE-DOC-001 -> SINSE-DOC-002 -> SINSE-ENV-001 -> SINSE-ENV-002 -> SINSE-GOV-001 -> TD-03 -> TD-04 -> TD-05 -> TD-06 -> TD-07 -> TD-08 -> TD-09 -> TD-10 -> TD-11 -> TD-01 -> TD-02 -> TD-12 -> TD-13 -> TD-14 -> TD-15 -> TD-16 -> TD-17 -> TD-18 -> TD-19 -> TD-20
+SINSE-CLEAN-001 -> SINSE-CLEAN-002 -> SINSE-DOC-001 -> SINSE-DOC-002 -> SINSE-ENV-001 -> SINSE-ENV-002 -> SINSE-GOV-001 -> SINSE-NER-001 -> TD-03 -> TD-04 -> TD-05 -> TD-06 -> TD-07 -> TD-08 -> TD-09 -> TD-10 -> TD-11 -> TD-01 -> TD-02 -> TD-12 -> TD-13 -> TD-14 -> TD-15 -> TD-16 -> TD-17 -> TD-18 -> TD-19 -> TD-20
 ```

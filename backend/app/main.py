@@ -179,6 +179,18 @@ from .watchlists.domain import (
 from .watchlists.infrastructure.adapters.sqlalchemy_repository import (
     SqlAlchemyWatchlistRepository,
 )
+from .search.domain import (
+    DEFAULT_SEARCH_LIMIT,
+    InvalidSearchCursorError,
+    MAX_SEARCH_LIMIT,
+    SearchPageRequest,
+    decode_cursor,
+)
+from .search.infrastructure.adapters.sqlalchemy_adapter import (
+    SearchIndexUnavailableError,
+    SqlAlchemySearchAdapter,
+)
+from .search.reference_adapter import ReferenceSearchAdapter
 from .watchlists.worker import (
     PersistedFeedDeliverySink,
     WatchlistOutboxWorker,
@@ -244,6 +256,12 @@ def _parse_watchlist_worker_poll_seconds(raw_value: str | None = None, *, defaul
     if not math.isfinite(parsed) or parsed <= 0:
         return default
     return parsed
+
+
+def _parse_search_fts_pg_enabled(raw_flag: str | None = None) -> bool:
+    """Fail-closed flag for PostgreSQL 16 FTS + pg_trgm adapter (TD-11.L3)."""
+    raw = os.environ.get("SEARCH_FTS_PG_ENABLED", "false") if raw_flag is None else raw_flag
+    return raw.strip().lower() in {"true", "1", "yes", "on"}
 
 
 def _write_clearance_audit_fail_closed(
@@ -1005,15 +1023,95 @@ def search(
     request: Request,
     q: str = Query(default="", max_length=120),
     scope: str = Query(default="all", max_length=40),
+    limit: int = Query(default=DEFAULT_SEARCH_LIMIT, ge=1, le=MAX_SEARCH_LIMIT),
+    cursor: str | None = Query(default=None, max_length=1024),
     ctx=Depends(_require_permission("search:execute")),
     db: Session = Depends(get_db),
 ):
     _sess, user, _perms = ctx
+    query_clean = q.strip()
+    scope_clean = scope.strip() or "all"
+    cursor_clean = cursor.strip() if isinstance(cursor, str) and cursor.strip() else None
+
+    try:
+        if cursor_clean is not None:
+            decode_cursor(cursor_clean)
+        page_request = SearchPageRequest(
+            query=query_clean,
+            scope=scope_clean,
+            limit=limit,
+            cursor=cursor_clean,
+            allow_synthetic_source=False,
+        )
+    except (InvalidSearchCursorError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if _parse_search_fts_pg_enabled():
+        adapter = SqlAlchemySearchAdapter(db)
+        try:
+            page = adapter.search_page(page_request)
+        except SearchIndexUnavailableError as exc:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": str(exc),
+                    "code": exc.code,
+                    "sourceConnected": False,
+                    "isSynthetic": False,
+                    "origin": "unavailable",
+                    "objectStorageStatus": OBJECT_STORAGE_STATUS,
+                    "engine": adapter.engine_name,
+                },
+            )
+        items = page["items"]
+        _audit_protected_fail_closed(
+            db,
+            "SEARCH_EXECUTED",
+            user.identifier,
+            "ALLOWED",
+            _client_ip(request),
+            f"Pesquisa FTS executada (motor: {page['engine']}, âmbito: {scope_clean}, resultados: {len(items)}, origem: metadata-persisted, sintético: False).",
+        )
+        return {
+            "query": query_clean,
+            "scope": scope_clean,
+            "items": items,
+            "total": len(items),
+            "hasMore": page["hasMore"],
+            "nextCursor": page["nextCursor"],
+            "limit": page["limit"],
+            "engine": page["engine"],
+            "sourceConnected": True,
+            "isSynthetic": False,
+            "sourceBadge": None,
+            "origin": "metadata-persisted",
+            "objectStorageStatus": OBJECT_STORAGE_STATUS,
+            "message": (
+                "Consulta FTS concluída sem resultados na fonte documental activa."
+                if len(items) == 0
+                else "Resultados obtidos via índice PostgreSQL 16 FTS (portuguese) + pg_trgm."
+            ),
+            "executedAt": datetime.now(timezone.utc).isoformat(),
+        }
+
     source = _resolve_document_store_or_503(db)
     if isinstance(source, JSONResponse):
         return source
 
-    query_clean = q.strip()
+    allow_synthetic = bool(source["isSynthetic"])
+    ref_request = SearchPageRequest(
+        query=query_clean,
+        scope=scope_clean,
+        limit=limit,
+        cursor=cursor_clean,
+        allow_synthetic_source=allow_synthetic,
+    )
+    eligible_docs = [
+        doc
+        for doc in source["docs"]
+        if is_eligible_for_operational_search(doc, allow_synthetic_source=allow_synthetic)
+    ]
+    page = ReferenceSearchAdapter(eligible_docs).search_page(ref_request)
     items = [
         {
             "id": doc["id"],
@@ -1021,14 +1119,12 @@ def search(
             "scope": doc["scope"],
             "updatedAt": doc["updatedAt"],
             "excerpt": doc["excerpt"],
-            "entityType": doc["entityType"],
-            "sourceRef": doc["sourceRef"],
-            "isSynthetic": doc["isSynthetic"],
-            "sourceBadge": doc["sourceBadge"],
+            "entityType": doc.get("entityType"),
+            "sourceRef": doc.get("sourceRef"),
+            "isSynthetic": doc.get("isSynthetic", False),
+            "sourceBadge": doc.get("sourceBadge"),
         }
-        for doc in source["docs"]
-        if is_eligible_for_operational_search(doc, allow_synthetic_source=bool(source["isSynthetic"]))
-        and matches_document_query(doc, query_clean, scope)
+        for doc in page["items"]
     ]
     _audit_protected_fail_closed(
         db,
@@ -1036,13 +1132,17 @@ def search(
         user.identifier,
         "ALLOWED",
         _client_ip(request),
-        f"Pesquisa executada (âmbito: {scope}, resultados: {len(items)}, origem: {source['origin']}, sintético: {source['isSynthetic']}).",
+        f"Pesquisa executada (motor: {page['engine']}, âmbito: {scope_clean}, resultados: {len(items)}, origem: {source['origin']}, sintético: {source['isSynthetic']}).",
     )
     return {
         "query": query_clean,
-        "scope": scope,
+        "scope": scope_clean,
         "items": items,
         "total": len(items),
+        "hasMore": page["hasMore"],
+        "nextCursor": page["nextCursor"],
+        "limit": page["limit"],
+        "engine": page["engine"],
         "sourceConnected": source["sourceConnected"],
         "isSynthetic": source["isSynthetic"],
         "sourceBadge": source["sourceBadge"],

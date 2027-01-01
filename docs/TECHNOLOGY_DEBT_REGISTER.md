@@ -469,7 +469,7 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
 ```json
 {
   "schema_version": "1.2.0",
-  "reference_date": "2026-12-29",
+  "reference_date": "2026-12-31",
   "tasks": [
     {
       "id": "SINSE-GOV-001",
@@ -477,21 +477,60 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "priority": "P0",
       "owner": "agente",
       "execution_domain": "governance",
-      "strategic_profile": { "operational_impact": 3, "risk": 3, "effort": 1 },
+      "strategic_profile": {
+        "operational_impact": 3,
+        "risk": 3,
+        "effort": 1
+      },
       "state": "CONCLUIDA",
       "operational_required": false,
       "depends_on": [],
       "human_blockers": [],
       "implementation_criteria": [
-        { "id": "I1", "description": "Manifesto JSON canónico em docs/TECHNOLOGY_DEBT_REGISTER.md", "weight": 2, "done": true },
-        { "id": "I2", "description": "Gerador/validador determinístico scripts/build_execution_index.py (DAG, ciclos, pesos, deduplicação e selecção estratégica)", "weight": 3, "done": true },
-        { "id": "I3", "description": "Protocolo docs/AGENT_EXECUTION_PROTOCOL.md e índice derivado docs/EXECUTION_INDEX.md", "weight": 2, "done": true },
-        { "id": "I4", "description": "Hook [8/9] integrado em scripts/verify_offline.sh", "weight": 1, "done": true }
+        {
+          "id": "I1",
+          "description": "Manifesto JSON canónico em docs/TECHNOLOGY_DEBT_REGISTER.md",
+          "weight": 2,
+          "done": true
+        },
+        {
+          "id": "I2",
+          "description": "Gerador/validador determinístico scripts/build_execution_index.py (DAG, ciclos, pesos, deduplicação e selecção estratégica)",
+          "weight": 3,
+          "done": true
+        },
+        {
+          "id": "I3",
+          "description": "Protocolo docs/AGENT_EXECUTION_PROTOCOL.md e índice derivado docs/EXECUTION_INDEX.md",
+          "weight": 2,
+          "done": true
+        },
+        {
+          "id": "I4",
+          "description": "Hook [8/9] integrado em scripts/verify_offline.sh",
+          "weight": 1,
+          "done": true
+        }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "Suite unitária backend/tests/test_execution_index.py aprovada", "weight": 1, "done": true },
-        { "id": "V2", "description": "Verificação python3 scripts/build_execution_index.py --check sem divergências", "weight": 1, "done": true },
-        { "id": "V3", "description": "Execução da etapa em CI remoto (GitHub Actions)", "weight": 1, "done": true }
+        {
+          "id": "V1",
+          "description": "Suite unitária backend/tests/test_execution_index.py aprovada",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "V2",
+          "description": "Verificação python3 scripts/build_execution_index.py --check sem divergências",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "V3",
+          "description": "Execução da etapa em CI remoto (GitHub Actions)",
+          "weight": 1,
+          "done": true
+        }
       ],
       "completion_criterion": "Índice determinístico sincronizado, testes DAG/selecção estratégica aprovados e etapa validada em CI remoto.",
       "next_step": "Concluída com evidência CI reportada (SINSE CI/CD #146, commit ca6d103, main, SUCCESS em 2m 02s)."
@@ -502,17 +541,36 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "priority": "P0",
       "owner": "agente",
       "execution_domain": "env",
-      "strategic_profile": { "operational_impact": 4, "risk": 5, "effort": 1 },
+      "strategic_profile": {
+        "operational_impact": 4,
+        "risk": 5,
+        "effort": 1
+      },
       "state": "CONCLUIDA",
       "operational_required": false,
       "depends_on": [],
       "human_blockers": [],
       "implementation_criteria": [
-        { "id": "I1", "description": "Restaurar valores false/PROVISIONAL_DERIVED/0 em .env.example sem adicionar segredos", "weight": 1, "done": true }
+        {
+          "id": "I1",
+          "description": "Restaurar valores false/PROVISIONAL_DERIVED/0 em .env.example sem adicionar segredos",
+          "weight": 1,
+          "done": true
+        }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "Aprovar test_dossiers_triage_hardening.py e test_geo_config_g2.py", "weight": 1, "done": true },
-        { "id": "V2", "description": "Fechar bash scripts/verify_offline.sh com exit 0", "weight": 1, "done": true }
+        {
+          "id": "V1",
+          "description": "Aprovar test_dossiers_triage_hardening.py e test_geo_config_g2.py",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "V2",
+          "description": "Fechar bash scripts/verify_offline.sh com exit 0",
+          "weight": 1,
+          "done": true
+        }
       ],
       "completion_criterion": "Os 2 testes de defaults fail-closed passam e bash scripts/verify_offline.sh fecha com exit 0.",
       "next_step": "Concluída localmente com verify_offline.sh [1/9]..[9/9] exit 0."
@@ -523,16 +581,30 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "priority": "P2",
       "owner": "agente",
       "execution_domain": "docs",
-      "strategic_profile": { "operational_impact": 2, "risk": 2, "effort": 1 },
+      "strategic_profile": {
+        "operational_impact": 2,
+        "risk": 2,
+        "effort": 1
+      },
       "state": "CONCLUIDA",
       "operational_required": false,
       "depends_on": [],
       "human_blockers": [],
       "implementation_criteria": [
-        { "id": "I1", "description": "Alinhar secção de migrações de README.md à cadeia linear 0001..0009", "weight": 1, "done": true }
+        {
+          "id": "I1",
+          "description": "Alinhar secção de migrações de README.md à cadeia linear 0001..0009",
+          "weight": 1,
+          "done": true
+        }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "Rever consistência com backend/alembic/versions e docs/TECHNOLOGY_DEBT_REGISTER.md", "weight": 1, "done": true }
+        {
+          "id": "V1",
+          "description": "Rever consistência com backend/alembic/versions e docs/TECHNOLOGY_DEBT_REGISTER.md",
+          "weight": 1,
+          "done": true
+        }
       ],
       "completion_criterion": "README.md reflecte fielmente a cadeia Alembic activa 0001..0009 sem caminhos inexistentes.",
       "next_step": "Concluída localmente e alinhada com backend/alembic/versions."
@@ -543,19 +615,43 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "priority": "P1",
       "owner": "agente",
       "execution_domain": "env",
-      "strategic_profile": { "operational_impact": 4, "risk": 4, "effort": 1 },
+      "strategic_profile": {
+        "operational_impact": 4,
+        "risk": 4,
+        "effort": 1
+      },
       "state": "CONCLUIDA",
       "operational_required": false,
       "approved_for_autopilot": true,
       "depends_on": [],
       "human_blockers": [],
       "implementation_criteria": [
-        { "id": "I1", "description": "WATCHLIST_WORKER_ENABLED passa a default fail-closed ('false') com validação finita/positiva de WATCHLIST_WORKER_POLL_SECONDS em backend/app/main.py", "weight": 2, "done": true },
-        { "id": "I2", "description": "Documentar WATCHLIST_WORKER_ENABLED, WATCHLIST_WORKER_POLL_SECONDS e STAGING_WATCHLISTS_DATABASE_URL em .env.example sem segredos", "weight": 1, "done": true }
+        {
+          "id": "I1",
+          "description": "WATCHLIST_WORKER_ENABLED passa a default fail-closed ('false') com validação finita/positiva de WATCHLIST_WORKER_POLL_SECONDS em backend/app/main.py",
+          "weight": 2,
+          "done": true
+        },
+        {
+          "id": "I2",
+          "description": "Documentar WATCHLIST_WORKER_ENABLED, WATCHLIST_WORKER_POLL_SECONDS e STAGING_WATCHLISTS_DATABASE_URL em .env.example sem segredos",
+          "weight": 1,
+          "done": true
+        }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "Teste unitário offline test_watchlist_worker_env_defaults_fail_closed_and_env_example aprovado", "weight": 1, "done": true },
-        { "id": "V2", "description": "bash scripts/verify_offline.sh fecha com exit 0", "weight": 1, "done": true }
+        {
+          "id": "V1",
+          "description": "Teste unitário offline test_watchlist_worker_env_defaults_fail_closed_and_env_example aprovado",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "V2",
+          "description": "bash scripts/verify_offline.sh fecha com exit 0",
+          "weight": 1,
+          "done": true
+        }
       ],
       "completion_criterion": "Worker de Watchlists permanece desligado por omissão e as 3 variáveis constam em .env.example com defaults fail-closed.",
       "next_step": "Concluída e validada em CI remoto (SINSE CI/CD #150, commit 67e1b17, main, SUCCESS em 2m 36s; #149, 3abadbc, 2m 33s)."
@@ -566,17 +662,31 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "priority": "P2",
       "owner": "agente",
       "execution_domain": "migrations-cleanup",
-      "strategic_profile": { "operational_impact": 2, "risk": 3, "effort": 1 },
+      "strategic_profile": {
+        "operational_impact": 2,
+        "risk": 3,
+        "effort": 1
+      },
       "state": "CONCLUIDA",
       "operational_required": false,
       "approved_for_autopilot": true,
       "depends_on": [],
       "human_blockers": [],
       "implementation_criteria": [
-        { "id": "I1", "description": "Referências auditadas: ficheiro preservado intencionalmente por ser lido por test_clearance_provider.py:590, test_alembic_chain_candidate.py:12, scripts/verify_migrations_0004_dryrun.sh:108, ADR-0001 e README.md", "weight": 1, "done": true }
+        {
+          "id": "I1",
+          "description": "Referências auditadas: ficheiro preservado intencionalmente por ser lido por test_clearance_provider.py:590, test_alembic_chain_candidate.py:12, scripts/verify_migrations_0004_dryrun.sh:108, ADR-0001 e README.md",
+          "weight": 1,
+          "done": true
+        }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "bash scripts/verify_offline.sh fecha com exit 0 preservando migrações 0001..0009 e contratos de referência", "weight": 1, "done": true }
+        {
+          "id": "V1",
+          "description": "bash scripts/verify_offline.sh fecha com exit 0 preservando migrações 0001..0009 e contratos de referência",
+          "weight": 1,
+          "done": true
+        }
       ],
       "completion_criterion": "Decisão auditada e registada sem quebrar testes, scripts dry-run ou migrações 0001..0009.",
       "next_step": "Concluída e validada em CI remoto (SINSE CI/CD #150, commit 67e1b17, main, SUCCESS em 2m 36s; preservado como fonte SQL de referência sob ADR-0001)."
@@ -587,17 +697,31 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "priority": "P2",
       "owner": "agente",
       "execution_domain": "persistence-hardening",
-      "strategic_profile": { "operational_impact": 3, "risk": 4, "effort": 2 },
+      "strategic_profile": {
+        "operational_impact": 3,
+        "risk": 4,
+        "effort": 2
+      },
       "state": "CONCLUIDA",
       "operational_required": false,
       "approved_for_autopilot": true,
       "depends_on": [],
       "human_blockers": [],
       "implementation_criteria": [
-        { "id": "I1", "description": "Substituir asserts em postgis_repository.py:499, dossiers_triage_repository.py:676,1451,1591, dossiers_triage_ports.py:351, domain.py:174 e media/vertical_slice.py:746 por excepções/retornos explícitos", "weight": 2, "done": true }
+        {
+          "id": "I1",
+          "description": "Substituir asserts em postgis_repository.py:499, dossiers_triage_repository.py:676,1451,1591, dossiers_triage_ports.py:351, domain.py:174 e media/vertical_slice.py:746 por excepções/retornos explícitos",
+          "weight": 2,
+          "done": true
+        }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "Testes unitários cobrindo zero asserts em backend/app e bash scripts/verify_offline.sh exit 0", "weight": 1, "done": true }
+        {
+          "id": "V1",
+          "description": "Testes unitários cobrindo zero asserts em backend/app e bash scripts/verify_offline.sh exit 0",
+          "weight": 1,
+          "done": true
+        }
       ],
       "completion_criterion": "Zero asserts de validação de runtime em backend/app e testes offline verdes.",
       "next_step": "Concluída e validada em CI remoto (SINSE CI/CD #150, commit 67e1b17, main, SUCCESS em 2m 36s; #149, 3abadbc, 2m 33s)."
@@ -608,17 +732,31 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "priority": "P2",
       "owner": "agente",
       "execution_domain": "docs",
-      "strategic_profile": { "operational_impact": 2, "risk": 2, "effort": 1 },
+      "strategic_profile": {
+        "operational_impact": 2,
+        "risk": 2,
+        "effort": 1
+      },
       "state": "CONCLUIDA",
       "operational_required": false,
       "approved_for_autopilot": true,
       "depends_on": [],
       "human_blockers": [],
       "implementation_criteria": [
-        { "id": "I1", "description": "Actualizar contagens antigas ([1/9]..[9/9], 138/138, 317, 1,143.26 kB, 11/11) para o estado actual de verify_offline.sh [1/10]..[10/10]", "weight": 1, "done": true }
+        {
+          "id": "I1",
+          "description": "Actualizar contagens antigas ([1/9]..[9/9], 138/138, 317, 1,143.26 kB, 11/11) para o estado actual de verify_offline.sh [1/10]..[10/10]",
+          "weight": 1,
+          "done": true
+        }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "python3 scripts/build_execution_index.py --check e verify_offline.sh exit 0", "weight": 1, "done": true }
+        {
+          "id": "V1",
+          "description": "python3 scripts/build_execution_index.py --check e verify_offline.sh exit 0",
+          "weight": 1,
+          "done": true
+        }
       ],
       "completion_criterion": "Prosa de docs/TECHNOLOGY_DEBT_REGISTER.md consistente com os números reais do pipeline offline.",
       "next_step": "Concluída e validada em CI remoto (SINSE CI/CD #150, commit 67e1b17, main, SUCCESS em 2m 36s)."
@@ -629,22 +767,70 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "priority": "P1",
       "owner": "misto",
       "execution_domain": "media-ocr",
-      "strategic_profile": { "operational_impact": 4, "risk": 3, "effort": 4 },
+      "strategic_profile": {
+        "operational_impact": 4,
+        "risk": 3,
+        "effort": 4
+      },
       "state": "BLOQUEADA_HUMANO",
       "operational_required": true,
-      "depends_on": ["TD-04", "TD-11"],
-      "human_blockers": ["Selecção/infra de motor OCR isolado e corpus de avaliação PT-AO"],
+      "depends_on": [
+        "TD-04",
+        "TD-11"
+      ],
+      "human_blockers": [
+        "Selecção/infra de motor OCR isolado e corpus de avaliação PT-AO"
+      ],
       "implementation_criteria": [
-        { "id": "I1", "description": "Extracção nativa PDF e adapter fail-honest UnconfiguredOcrEngine", "weight": 1, "done": true },
-        { "id": "I2", "description": "Adapter OCR real ligado ao port OcrEngine", "weight": 2, "done": false },
-        { "id": "I3", "description": "Integração de texto OCR na pesquisa indexada com separação nativo vs OCR", "weight": 1, "done": false }
+        {
+          "id": "I1",
+          "description": "Extracção nativa PDF e adapter fail-honest UnconfiguredOcrEngine",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "I2",
+          "description": "Adapter OCR real ligado ao port OcrEngine",
+          "weight": 2,
+          "done": false
+        },
+        {
+          "id": "I3",
+          "description": "Integração de texto OCR na pesquisa indexada com separação nativo vs OCR",
+          "weight": 1,
+          "done": false
+        }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "Testes unitários offline do slice PDF nativo e contrato NOT_CONFIGURED", "weight": 1, "done": true },
-        { "id": "V2", "description": "Métrica de precisão OCR medida em corpus PT-AO e persistência PG16", "weight": 3, "done": false }
+        {
+          "id": "V1",
+          "description": "Testes unitários offline do slice PDF nativo e contrato NOT_CONFIGURED",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "V2",
+          "description": "Métrica de precisão OCR medida em corpus PT-AO e persistência PG16",
+          "weight": 3,
+          "done": false
+        }
       ],
       "completion_criterion": "PDF digitalizado e imagem PT-AO devolvem texto com confiança, SHA-256 intacto e ocr_status=COMPLETED em PG16.",
-      "next_step": "Aguardar decisão de motor OCR isolado e conclusão de TD-04 e TD-11."
+      "next_step": "Aguardar decisão de motor OCR isolado e conclusão de TD-04 e TD-11.",
+      "local_work_slices": [
+        {
+          "id": "TD-01.L1",
+          "title": "Adapter OCR Tesseract local fail-honest (on-premise, sem API paga)",
+          "execution_domain": "media-ocr-local",
+          "status": "OPEN",
+          "operational_impact": 4,
+          "risk": 3,
+          "effort": 3,
+          "approved_for_autopilot": true,
+          "acceptance_criterion": "Adapter Tesseract implementando porta OcrEngine com resposta fail-honest NOT_CONFIGURED quando binário ausente e testes offline.",
+          "next_step": "Executar após TD-17.L1 (aprovada para Piloto Automático v2)."
+        }
+      ]
     },
     {
       "id": "TD-02",
@@ -652,19 +838,54 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "priority": "P1",
       "owner": "misto",
       "execution_domain": "media-stt",
-      "strategic_profile": { "operational_impact": 4, "risk": 3, "effort": 5 },
+      "strategic_profile": {
+        "operational_impact": 4,
+        "risk": 3,
+        "effort": 5
+      },
       "state": "BLOQUEADA_HUMANO",
       "operational_required": true,
-      "depends_on": ["TD-04", "TD-10", "TD-11"],
-      "human_blockers": ["Selecção/infra de motor STT isolado (CPU/GPU) e política de retenção"],
+      "depends_on": [
+        "TD-04",
+        "TD-10",
+        "TD-11"
+      ],
+      "human_blockers": [
+        "Selecção/infra de motor STT isolado (CPU/GPU) e política de retenção"
+      ],
       "implementation_criteria": [
-        { "id": "I1", "description": "Parsers limitados de metadados e adapter fail-honest UnconfiguredTranscriber", "weight": 1, "done": true },
-        { "id": "I2", "description": "Adapter STT real ligado à fila assíncrona", "weight": 2, "done": false },
-        { "id": "I3", "description": "Propagação de classificação e segmentação temporal com timestamps", "weight": 1, "done": false }
+        {
+          "id": "I1",
+          "description": "Parsers limitados de metadados e adapter fail-honest UnconfiguredTranscriber",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "I2",
+          "description": "Adapter STT real ligado à fila assíncrona",
+          "weight": 2,
+          "done": false
+        },
+        {
+          "id": "I3",
+          "description": "Propagação de classificação e segmentação temporal com timestamps",
+          "weight": 1,
+          "done": false
+        }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "Testes unitários offline de áudio/vídeo e contrato NOT_CONFIGURED", "weight": 1, "done": true },
-        { "id": "V2", "description": "Transcrição real em português com WER medido e auditoria persistida", "weight": 3, "done": false }
+        {
+          "id": "V1",
+          "description": "Testes unitários offline de áudio/vídeo e contrato NOT_CONFIGURED",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "V2",
+          "description": "Transcrição real em português com WER medido e auditoria persistida",
+          "weight": 3,
+          "done": false
+        }
       ],
       "completion_criterion": "Áudio e vídeo em português processados de forma assíncrona com timestamps fiéis, WER registado e auditoria.",
       "next_step": "Aguardar escolha de motor STT/hardware e fecho de TD-04, TD-10 e TD-11."
@@ -676,21 +897,55 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "priority": "P0",
       "owner": "misto",
       "execution_domain": "postgres-core",
-      "strategic_profile": { "operational_impact": 5, "risk": 5, "effort": 3 },
+      "strategic_profile": {
+        "operational_impact": 5,
+        "risk": 5,
+        "effort": 3
+      },
       "state": "CONCLUIDA",
       "operational_required": true,
       "approved_for_autopilot": false,
       "depends_on": [],
       "human_blockers": [],
       "implementation_criteria": [
-        { "id": "I1", "description": "Migração 0009_watchlists_outbox com paridade 1:1 em models.py", "weight": 2, "done": true },
-        { "id": "I2", "description": "Adapter SQLAlchemy, worker SKIP LOCKED, 8 rotas PEP e allowlists 0006..0009", "weight": 2, "done": true },
-        { "id": "I3", "description": "Alinhamento final de migrate-db para 0009 após staging aprovado", "weight": 1, "done": true }
+        {
+          "id": "I1",
+          "description": "Migração 0009_watchlists_outbox com paridade 1:1 em models.py",
+          "weight": 2,
+          "done": true
+        },
+        {
+          "id": "I2",
+          "description": "Adapter SQLAlchemy, worker SKIP LOCKED, 8 rotas PEP e allowlists 0006..0009",
+          "weight": 2,
+          "done": true
+        },
+        {
+          "id": "I3",
+          "description": "Alinhamento final de migrate-db para 0009 após staging aprovado",
+          "weight": 1,
+          "done": true
+        }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "Testes unitários offline, bash -n (12/12) e AST 4/4 em verify_watchlists_pg16.sh", "weight": 1, "done": true },
-        { "id": "V2", "description": "CI verify-postgres-ephemeral verde em PostgreSQL 16 (upgrade/downgrade/concorrência)", "weight": 2, "done": true },
-        { "id": "V3", "description": "Staging validado com smoke tests e persistência após reinício", "weight": 2, "done": true }
+        {
+          "id": "V1",
+          "description": "Testes unitários offline, bash -n (12/12) e AST 4/4 em verify_watchlists_pg16.sh",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "V2",
+          "description": "CI verify-postgres-ephemeral verde em PostgreSQL 16 (upgrade/downgrade/concorrência)",
+          "weight": 2,
+          "done": true
+        },
+        {
+          "id": "V3",
+          "description": "Staging validado com smoke tests e persistência após reinício",
+          "weight": 2,
+          "done": true
+        }
       ],
       "completion_criterion": "verify-postgres-ephemeral verde em PG16 e smoke tests/rollback aprovados em staging.",
       "next_step": "VALIDADA_REAL / CONCLUIDA (CI #150 commit 67e1b17 SUCCESS em 2m 36s + staging manual #151 staging-watchlists-0009-acceptance SUCCESS em 56s). migrate-db alinhado para TARGET_REV=0009_watchlists_outbox (run_migrations=false por omissão)."
@@ -701,18 +956,44 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "priority": "P0",
       "owner": "misto",
       "execution_domain": "object-storage",
-      "strategic_profile": { "operational_impact": 5, "risk": 5, "effort": 4 },
+      "strategic_profile": {
+        "operational_impact": 5,
+        "risk": 5,
+        "effort": 4
+      },
       "state": "BLOQUEADA_HUMANO",
       "operational_required": true,
       "depends_on": [],
-      "human_blockers": ["Provisionamento de object storage privado (S3/MinIO/GCS) sem acesso público"],
+      "human_blockers": [
+        "Provisionamento de object storage privado (S3/MinIO/GCS) sem acesso público"
+      ],
       "implementation_criteria": [
-        { "id": "I1", "description": "Contrato MediaBlobStore, read-back SHA-256 e bloqueio de URLs públicas", "weight": 1, "done": true },
-        { "id": "I2", "description": "Adapter durável S3/MinIO/GCS e reconciliação de órfãos", "weight": 3, "done": false }
+        {
+          "id": "I1",
+          "description": "Contrato MediaBlobStore, read-back SHA-256 e bloqueio de URLs públicas",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "I2",
+          "description": "Adapter durável S3/MinIO/GCS e reconciliação de órfãos",
+          "weight": 3,
+          "done": false
+        }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "Testes offline do modo ephemeral fail-closed", "weight": 1, "done": true },
-        { "id": "V2", "description": "Persistência após redeploy e backup/restore conjunto com PG16", "weight": 3, "done": false }
+        {
+          "id": "V1",
+          "description": "Testes offline do modo ephemeral fail-closed",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "V2",
+          "description": "Persistência após redeploy e backup/restore conjunto com PG16",
+          "weight": 3,
+          "done": false
+        }
       ],
       "completion_criterion": "Upload multimédia sobrevive a reinício/redeploy, valida checksum e é recuperável no restore com PostgreSQL.",
       "next_step": "Provisionar object storage privado e implementar o adapter correspondente."
@@ -723,18 +1004,44 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "priority": "P1",
       "owner": "misto",
       "execution_domain": "connectors-osint",
-      "strategic_profile": { "operational_impact": 4, "risk": 4, "effort": 4 },
+      "strategic_profile": {
+        "operational_impact": 4,
+        "risk": 4,
+        "effort": 4
+      },
       "state": "BLOQUEADA_HUMANO",
       "operational_required": true,
       "depends_on": [],
-      "human_blockers": ["Autorização institucional, base legal, credenciais/SLAs e homologação de rede/egress OSINT"],
+      "human_blockers": [
+        "Autorização institucional, base legal, credenciais/SLAs e homologação de rede/egress OSINT"
+      ],
       "implementation_criteria": [
-        { "id": "I1", "description": "Adapters OSINT/simulados, rate limiter, cache LRU e circuit breaker com OSINT_LIVE_ENABLED=false", "weight": 2, "done": true },
-        { "id": "I2", "description": "Adapters reais para fontes institucionais angolanas homologadas", "weight": 2, "done": false }
+        {
+          "id": "I1",
+          "description": "Adapters OSINT/simulados, rate limiter, cache LRU e circuit breaker com OSINT_LIVE_ENABLED=false",
+          "weight": 2,
+          "done": true
+        },
+        {
+          "id": "I2",
+          "description": "Adapters reais para fontes institucionais angolanas homologadas",
+          "weight": 2,
+          "done": false
+        }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "Testes offline/mocks de contratos, resiliência e bloqueio fail-closed", "weight": 1, "done": true },
-        { "id": "V2", "description": "Execução de scripts/verify_connectors_staging.sh e homologação assinada", "weight": 3, "done": false }
+        {
+          "id": "V1",
+          "description": "Testes offline/mocks de contratos, resiliência e bloqueio fail-closed",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "V2",
+          "description": "Execução de scripts/verify_connectors_staging.sh e homologação assinada",
+          "weight": 3,
+          "done": false
+        }
       ],
       "completion_criterion": "Pelo menos 1 conector real homologado em staging sem fallback silencioso para dados fictícios.",
       "next_step": "Aprovar base legal/credenciais/egress e executar verify_connectors_staging.sh em staging."
@@ -745,18 +1052,44 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "priority": "P0",
       "owner": "misto",
       "execution_domain": "clearance-abac",
-      "strategic_profile": { "operational_impact": 5, "risk": 5, "effort": 3 },
+      "strategic_profile": {
+        "operational_impact": 5,
+        "risk": 5,
+        "effort": 3
+      },
       "state": "BLOQUEADA_HUMANO",
       "operational_required": true,
       "depends_on": [],
-      "human_blockers": ["Decisão institucional ADR-0001 e provisionamento real de credenciais/compartimentos"],
+      "human_blockers": [
+        "Decisão institucional ADR-0001 e provisionamento real de credenciais/compartimentos"
+      ],
       "implementation_criteria": [
-        { "id": "I1", "description": "PEP (50 rotas protegidas / 59 totais), ABAC fail-closed e migrações 0004/0008", "weight": 2, "done": true },
-        { "id": "I2", "description": "Fluxo real de emissão, renovação, suspensão e revogação de clearance", "weight": 2, "done": false }
+        {
+          "id": "I1",
+          "description": "PEP (50 rotas protegidas / 59 totais), ABAC fail-closed e migrações 0004/0008",
+          "weight": 2,
+          "done": true
+        },
+        {
+          "id": "I2",
+          "description": "Fluxo real de emissão, renovação, suspensão e revogação de clearance",
+          "weight": 2,
+          "done": false
+        }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "Testes unitários ABAC/ADR-0001/gating offline", "weight": 1, "done": true },
-        { "id": "V2", "description": "verify_adr0001_clearance_pg16.sh verde e bloqueio imediato após revogação", "weight": 3, "done": false }
+        {
+          "id": "V1",
+          "description": "Testes unitários ABAC/ADR-0001/gating offline",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "V2",
+          "description": "verify_adr0001_clearance_pg16.sh verde e bloqueio imediato após revogação",
+          "weight": 3,
+          "done": false
+        }
       ],
       "completion_criterion": "CLEARANCE_PROVIDER_ENABLED=true apenas após ADR-0001 aprovado, PG16 verde e revogação auditada.",
       "next_step": "Fechar decisão ADR-0001 e executar verify_adr0001_clearance_pg16.sh em PG16 real."
@@ -767,21 +1100,63 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "priority": "P2",
       "owner": "misto",
       "execution_domain": "geo-postgis",
-      "strategic_profile": { "operational_impact": 3, "risk": 3, "effort": 4 },
+      "strategic_profile": {
+        "operational_impact": 3,
+        "risk": 3,
+        "effort": 4
+      },
       "state": "BLOQUEADA_HUMANO",
       "operational_required": true,
-      "depends_on": ["TD-03"],
-      "human_blockers": ["Dataset oficial IGCA com SHA-256 validado, extensão PostGIS aprovada e licença de tiles"],
+      "depends_on": [
+        "TD-03"
+      ],
+      "human_blockers": [
+        "Dataset oficial IGCA com SHA-256 validado, extensão PostGIS aprovada e licença de tiles"
+      ],
       "implementation_criteria": [
-        { "id": "I1", "description": "Contratos G1/G2/G3, isolamento geo_ref/geo_ops e trava PROVISIONAL_DERIVED", "weight": 2, "done": true },
-        { "id": "I2", "description": "Re-encadeamento do rascunho 0009_geo_postgis_foundation.sql após head Alembic vigente", "weight": 2, "done": false }
+        {
+          "id": "I1",
+          "description": "Contratos G1/G2/G3, isolamento geo_ref/geo_ops e trava PROVISIONAL_DERIVED",
+          "weight": 2,
+          "done": true
+        },
+        {
+          "id": "I2",
+          "description": "Re-encadeamento do rascunho 0009_geo_postgis_foundation.sql após head Alembic vigente",
+          "weight": 2,
+          "done": false
+        }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "Testes offline G1/G2/G3 e bloqueio de fronteiras provisórias", "weight": 1, "done": true },
-        { "id": "V2", "description": "CI verify-postgis-ephemeral verde e ingestão IGCA com checksum validado", "weight": 3, "done": false }
+        {
+          "id": "V1",
+          "description": "Testes offline G1/G2/G3 e bloqueio de fronteiras provisórias",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "V2",
+          "description": "CI verify-postgis-ephemeral verde e ingestão IGCA com checksum validado",
+          "weight": 3,
+          "done": false
+        }
       ],
       "completion_criterion": "Migração re-encadeada validada em PostGIS real com dataset oficial IGCA e checksum verificado.",
-      "next_step": "Obter dataset oficial IGCA/licença e re-encadear rascunho SQL sobre o head Alembic vigente."
+      "next_step": "Obter dataset oficial IGCA/licença e re-encadear rascunho SQL sobre o head Alembic vigente.",
+      "local_work_slices": [
+        {
+          "id": "TD-07.L1",
+          "title": "Rebase seguro do rascunho SQL Geo/PostGIS sobre 0009_watchlists_outbox sem activar GEO_JURISDICTION_ENABLED",
+          "execution_domain": "geo-sql-rebase",
+          "status": "OPEN",
+          "operational_impact": 4,
+          "risk": 4,
+          "effort": 2,
+          "approved_for_autopilot": true,
+          "acceptance_criterion": "Rascunho SQL Geo re-encadeado sem colisão com 0009_watchlists_outbox, preservando flags GEO_* fail-closed e testes offline verdes.",
+          "next_step": "Executar após TD-09.L1 (aprovada para Piloto Automático v2)."
+        }
+      ]
     },
     {
       "id": "TD-08",
@@ -789,18 +1164,44 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "priority": "P2",
       "owner": "misto",
       "execution_domain": "analytics-entity",
-      "strategic_profile": { "operational_impact": 4, "risk": 3, "effort": 3 },
+      "strategic_profile": {
+        "operational_impact": 4,
+        "risk": 3,
+        "effort": 3
+      },
       "state": "IMPLEMENTADA",
       "operational_required": true,
       "depends_on": [],
-      "human_blockers": ["Fornecimento de golden dataset não-sensível para medir precisão/revocação"],
+      "human_blockers": [
+        "Fornecimento de golden dataset não-sensível para medir precisão/revocação"
+      ],
       "implementation_criteria": [
-        { "id": "I1", "description": "Motor determinístico v1 (CORR-KEY-01, CORR-ENTITY-01, CORR-WINDOW-01) com penalizações", "weight": 2, "done": true },
-        { "id": "I2", "description": "Normalização determinística de aliases angolanos, fuzzy matching (JW+trigram) e fusão reversível (backend/app/entity_resolution/domain.py, server/entityResolution.ts)", "weight": 2, "done": true }
+        {
+          "id": "I1",
+          "description": "Motor determinístico v1 (CORR-KEY-01, CORR-ENTITY-01, CORR-WINDOW-01) com penalizações",
+          "weight": 2,
+          "done": true
+        },
+        {
+          "id": "I2",
+          "description": "Normalização determinística de aliases angolanos, fuzzy matching (JW+trigram) e fusão reversível (backend/app/entity_resolution/domain.py, server/entityResolution.ts)",
+          "weight": 2,
+          "done": true
+        }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "Paridade analítica offline validada (Python e TS, incluindo test_entity_resolution.py e entity-resolution.test.ts)", "weight": 1, "done": true },
-        { "id": "V2", "description": "Precisão/revocação/F1 medidas em golden dataset realista", "weight": 3, "done": false }
+        {
+          "id": "V1",
+          "description": "Paridade analítica offline validada (Python e TS, incluindo test_entity_resolution.py e entity-resolution.test.ts)",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "V2",
+          "description": "Precisão/revocação/F1 medidas em golden dataset realista",
+          "weight": 3,
+          "done": false
+        }
       ],
       "completion_criterion": "Taxas de falsos positivos/negativos medidas em benchmark reproduzível com reversão auditada.",
       "next_step": "Aguardar golden dataset não-sensível humano para medir precisão/revocação/F1.",
@@ -824,21 +1225,62 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "priority": "P2",
       "owner": "agente",
       "execution_domain": "dossier-graph",
-      "strategic_profile": { "operational_impact": 3, "risk": 3, "effort": 3 },
+      "strategic_profile": {
+        "operational_impact": 3,
+        "risk": 3,
+        "effort": 3
+      },
       "state": "IMPLEMENTADA",
       "operational_required": true,
-      "depends_on": ["TD-03", "TD-06"],
+      "depends_on": [
+        "TD-03",
+        "TD-06"
+      ],
       "human_blockers": [],
       "implementation_criteria": [
-        { "id": "I1", "description": "Persistência relacional de nós, arestas, artefactos e cronologia (0006)", "weight": 2, "done": true },
-        { "id": "I2", "description": "Consultas multi-hop (CTEs recursivas), caminhos mínimos e centralidade básica", "weight": 2, "done": false }
+        {
+          "id": "I1",
+          "description": "Persistência relacional de nós, arestas, artefactos e cronologia (0006)",
+          "weight": 2,
+          "done": true
+        },
+        {
+          "id": "I2",
+          "description": "Consultas multi-hop (CTEs recursivas), caminhos mínimos e centralidade básica",
+          "weight": 2,
+          "done": false
+        }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "Testes offline de dossiers e integridade de nós/arestas", "weight": 1, "done": true },
-        { "id": "V2", "description": "Testes de carga multi-hop em PG16 respeitando clearance por nó/aresta", "weight": 2, "done": false }
+        {
+          "id": "V1",
+          "description": "Testes offline de dossiers e integridade de nós/arestas",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "V2",
+          "description": "Testes de carga multi-hop em PG16 respeitando clearance por nó/aresta",
+          "weight": 2,
+          "done": false
+        }
       ],
       "completion_criterion": "Consultas multi-hop em PG16 com p95 aceitável e filtragem estrita de clearance sem fuga de topologia.",
-      "next_step": "Após TD-03 e TD-06, implementar CTEs recursivas e medir latência em PG16."
+      "next_step": "Após TD-03 e TD-06, implementar CTEs recursivas e medir latência em PG16.",
+      "local_work_slices": [
+        {
+          "id": "TD-09.L1",
+          "title": "SINSE-UI-GRAPH-001: Explorador Visual de Grafo de Vínculos (client-side zero-custo) + CTEs recursivas PG16 respeitando RBAC",
+          "execution_domain": "ui-graph-explorer",
+          "status": "OPEN",
+          "operational_impact": 5,
+          "risk": 4,
+          "effort": 2,
+          "approved_for_autopilot": true,
+          "acceptance_criterion": "Explorador visual interactivo client-side (sem Neo4j) com filtros por tipo/classificação, caminho mínimo e inspecção lateral respeitando RBAC/tear-line + consultas CTE recursivas preparadas e testadas offline.",
+          "next_step": "Próxima tarefa da fila Piloto Automático v2 (executar ao receber Avança)."
+        }
+      ]
     },
     {
       "id": "TD-10",
@@ -846,18 +1288,44 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "priority": "P1",
       "owner": "misto",
       "execution_domain": "async-worker",
-      "strategic_profile": { "operational_impact": 4, "risk": 4, "effort": 3 },
+      "strategic_profile": {
+        "operational_impact": 4,
+        "risk": 4,
+        "effort": 3
+      },
       "state": "VALIDADA_CI",
       "operational_required": true,
-      "depends_on": ["TD-03"],
+      "depends_on": [
+        "TD-03"
+      ],
       "human_blockers": [],
       "implementation_criteria": [
-        { "id": "I1", "description": "Outbox transaccional SKIP LOCKED, leases, backoff e dead-letter ledger", "weight": 2, "done": true },
-        { "id": "I2", "description": "Contratos puros de métricas de fila (idade, taxa dead-letter, recuperação) em backend/app/watchlists/metrics.py (sem exporter externo)", "weight": 1, "done": true }
+        {
+          "id": "I1",
+          "description": "Outbox transaccional SKIP LOCKED, leases, backoff e dead-letter ledger",
+          "weight": 2,
+          "done": true
+        },
+        {
+          "id": "I2",
+          "description": "Contratos puros de métricas de fila (idade, taxa dead-letter, recuperação) em backend/app/watchlists/metrics.py (sem exporter externo)",
+          "weight": 1,
+          "done": true
+        }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "Lógica de domínio, lifecycle e métricas puras de fila validados offline", "weight": 1, "done": true },
-        { "id": "V2", "description": "Concorrência multi-worker e recuperação após crash em PG16 real", "weight": 2, "done": true }
+        {
+          "id": "V1",
+          "description": "Lógica de domínio, lifecycle e métricas puras de fila validados offline",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "V2",
+          "description": "Concorrência multi-worker e recuperação após crash em PG16 real",
+          "weight": 2,
+          "done": true
+        }
       ],
       "completion_criterion": "verify_watchlists_pg16.sh verde com múltiplos workers concorrentes sem duplicação nem perda de auditoria.",
       "next_step": "Evidência CI PG16 registada (SINSE CI/CD #146, ca6d103, main, SUCCESS em 2m 02s). Aguardar fecho de TD-03 em staging e ligação operacional das métricas de outbox.",
@@ -881,20 +1349,56 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "priority": "P1",
       "owner": "misto",
       "execution_domain": "search-fts",
-      "strategic_profile": { "operational_impact": 5, "risk": 4, "effort": 3 },
+      "strategic_profile": {
+        "operational_impact": 5,
+        "risk": 4,
+        "effort": 3
+      },
       "state": "BLOQUEADA_HUMANO",
       "operational_required": true,
       "depends_on": [],
-      "human_blockers": ["Execução real e benchmark FTS (10k–100k docs) em PostgreSQL 16 com extensão pg_trgm (após TD-03)"],
+      "human_blockers": [
+        "Execução real e benchmark FTS (10k–100k docs) em PostgreSQL 16 com extensão pg_trgm (após TD-03)"
+      ],
       "implementation_criteria": [
-        { "id": "I1", "description": "Endpoint /api/search com RBAC, auditoria fail-closed e proveniência", "weight": 1, "done": true },
-        { "id": "I2", "description": "Domínio puro FTS PT/cursor/excerto seguro (backend/app/search/domain.py), porta/adapter de referência (backend/app/search/ports.py, reference_adapter.py) e rascunho SQL (schemas/migrations_draft/0010_search_fts_pg16.sql)", "weight": 2, "done": true },
-        { "id": "I3", "description": "Adapter SQLAlchemy ligado a /api/search e promoção controlada do rascunho SQL sobre o head Alembic vigente", "weight": 1, "done": false }
+        {
+          "id": "I1",
+          "description": "Endpoint /api/search com RBAC, auditoria fail-closed e proveniência",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "I2",
+          "description": "Domínio puro FTS PT/cursor/excerto seguro (backend/app/search/domain.py), porta/adapter de referência (backend/app/search/ports.py, reference_adapter.py) e rascunho SQL (schemas/migrations_draft/0010_search_fts_pg16.sql)",
+          "weight": 2,
+          "done": true
+        },
+        {
+          "id": "I3",
+          "description": "Adapter SQLAlchemy ligado a /api/search e promoção controlada do rascunho SQL sobre o head Alembic vigente",
+          "weight": 1,
+          "done": false
+        }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "Testes offline de desacoplamento e proveniência documental", "weight": 1, "done": true },
-        { "id": "V2", "description": "Testes unitários offline do domínio FTS, cursor keyset, porta e rascunho SQL (test_search_fts_domain.py)", "weight": 1, "done": true },
-        { "id": "V3", "description": "Benchmark de latência em volume 10k–100k docs em PG16 respeitando tear-line", "weight": 2, "done": false }
+        {
+          "id": "V1",
+          "description": "Testes offline de desacoplamento e proveniência documental",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "V2",
+          "description": "Testes unitários offline do domínio FTS, cursor keyset, porta e rascunho SQL (test_search_fts_domain.py)",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "V3",
+          "description": "Benchmark de latência em volume 10k–100k docs em PG16 respeitando tear-line",
+          "weight": 2,
+          "done": false
+        }
       ],
       "completion_criterion": "Pesquisa FTS em PG16 com latência controlada em 10k–100k docs mantendo classificação e auditoria.",
       "next_step": "Aguardar PostgreSQL 16 com pg_trgm (após TD-03) para promover 0010_search_fts_pg16.sql, ligar adapter SQLAlchemy e executar benchmark 10k–100k docs.",
@@ -915,7 +1419,9 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
           "title": "Porta SearchIndexPort e ReferenceSearchAdapter fail-closed offline",
           "execution_domain": "search-fts",
           "status": "DONE",
-          "depends_on_local": ["TD-11.L1"],
+          "depends_on_local": [
+            "TD-11.L1"
+          ],
           "operational_impact": 4,
           "risk": 3,
           "effort": 2,
@@ -927,10 +1433,27 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
           "title": "Adapter SQLAlchemy e benchmark FTS 10k–100k docs em PG16 real",
           "execution_domain": "search-fts-pg16",
           "status": "BLOCKED_EXTERNAL",
-          "depends_on_local": ["TD-11.L2"],
+          "depends_on_local": [
+            "TD-11.L2"
+          ],
           "external_blocker": "Exige PostgreSQL 16 com pg_trgm e execução de TD-03.",
           "acceptance_criterion": "Latência p95 controlada em 10k–100k docs respeitando tear-line.",
           "next_step": "Executar após TD-03 em PG16."
+        },
+        {
+          "id": "TD-11.L3",
+          "title": "Adapter SQLAlchemy FTS PG16 + pg_trgm, /api/search paginado por cursor e verify_search_fts_pg16.sh",
+          "execution_domain": "search-fts-adapter",
+          "status": "DONE",
+          "depends_on_local": [
+            "TD-11.L2"
+          ],
+          "operational_impact": 5,
+          "risk": 4,
+          "effort": 2,
+          "approved_for_autopilot": true,
+          "acceptance_criterion": "SqlAlchemySearchAdapter parametrizado/fail-honest em backend/app/search/infrastructure/adapters/sqlalchemy_adapter.py, flag SEARCH_FTS_PG_ENABLED=false em .env.example, /api/search com limit/cursor e scripts/verify_search_fts_pg16.sh validados offline (test_search_fts_adapter.py).",
+          "next_step": "Concluída localmente; aguardar execução de scripts/verify_search_fts_pg16.sh e benchmark 10k–100k docs em PG16 real (TD-11.E1)."
         }
       ]
     },
@@ -940,18 +1463,48 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "priority": "P1",
       "owner": "misto",
       "execution_domain": "dossiers-disclosure",
-      "strategic_profile": { "operational_impact": 4, "risk": 5, "effort": 3 },
+      "strategic_profile": {
+        "operational_impact": 4,
+        "risk": 5,
+        "effort": 3
+      },
       "state": "BLOQUEADA_HUMANO",
       "operational_required": true,
-      "depends_on": ["TD-03", "TD-04", "TD-06"],
-      "human_blockers": ["Activação controlada de DOSSIERS_STORAGE_ENABLED=true e homologação jurídica"],
+      "depends_on": [
+        "TD-03",
+        "TD-04",
+        "TD-06"
+      ],
+      "human_blockers": [
+        "Activação controlada de DOSSIERS_STORAGE_ENABLED=true e homologação jurídica"
+      ],
       "implementation_criteria": [
-        { "id": "I1", "description": "Projecção tear-line recursiva, high-water mark e exportação PDF fail-closed", "weight": 2, "done": true },
-        { "id": "I2", "description": "Marcação visual multi-página completa validada contra storage e anexos reais", "weight": 1, "done": false }
+        {
+          "id": "I1",
+          "description": "Projecção tear-line recursiva, high-water mark e exportação PDF fail-closed",
+          "weight": 2,
+          "done": true
+        },
+        {
+          "id": "I2",
+          "description": "Marcação visual multi-página completa validada contra storage e anexos reais",
+          "weight": 1,
+          "done": false
+        }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "Testes offline de tear-line, PDF e bloqueio de override do cliente", "weight": 1, "done": true },
-        { "id": "V2", "description": "Exportação PDF em staging com clearance real e auditoria persistida", "weight": 3, "done": false }
+        {
+          "id": "V1",
+          "description": "Testes offline de tear-line, PDF e bloqueio de override do cliente",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "V2",
+          "description": "Exportação PDF em staging com clearance real e auditoria persistida",
+          "weight": 3,
+          "done": false
+        }
       ],
       "completion_criterion": "GET /api/dossiers/{id}/briefing.pdf em staging gera PDF íntegro sem vazamento acima do clearance.",
       "next_step": "Aguardar TD-03, TD-04, TD-06 e autorização para activar DOSSIERS_STORAGE_ENABLED em staging."
@@ -962,20 +1515,56 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "priority": "P2",
       "owner": "misto",
       "execution_domain": "ontology-schema",
-      "strategic_profile": { "operational_impact": 4, "risk": 3, "effort": 2 },
+      "strategic_profile": {
+        "operational_impact": 4,
+        "risk": 3,
+        "effort": 2
+      },
       "state": "BLOQUEADA_HUMANO",
       "operational_required": true,
       "depends_on": [],
-      "human_blockers": ["Validação transversal multi-módulo em staging/PG16 (pesquisa, dossiers, grafo, GEO e alertas; depende de TD-03/TD-06/TD-07)"],
+      "human_blockers": [
+        "Validação transversal multi-módulo em staging/PG16 (pesquisa, dossiers, grafo, GEO e alertas; depende de TD-03/TD-06/TD-07)"
+      ],
       "implementation_criteria": [
-        { "id": "I1", "description": "Contratos parciais core.v1.json (4 entityType) e geo.v1.json", "weight": 1, "done": true },
-        { "id": "I2", "description": "Esquema schemas/contracts/ontology.v1.json, validador puro backend/app/ontology/domain.py e projecção MetadataRecord", "weight": 2, "done": true },
-        { "id": "I3", "description": "Integração em runtime entre pesquisa, dossiers, grafo, GEO e alertas", "weight": 1, "done": false }
+        {
+          "id": "I1",
+          "description": "Contratos parciais core.v1.json (4 entityType) e geo.v1.json",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "I2",
+          "description": "Esquema schemas/contracts/ontology.v1.json, validador puro backend/app/ontology/domain.py e projecção MetadataRecord",
+          "weight": 2,
+          "done": true
+        },
+        {
+          "id": "I3",
+          "description": "Integração em runtime entre pesquisa, dossiers, grafo, GEO e alertas",
+          "weight": 1,
+          "done": false
+        }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "Paridade de contratos core.v1 offline", "weight": 1, "done": true },
-        { "id": "V2", "description": "Testes offline ontology.v1/high-water-mark/divulgação em Python e TS (test_ontology_contract.py, ontology-contract.test.ts)", "weight": 1, "done": true },
-        { "id": "V3", "description": "Consulta consistente em pesquisa, dossiers, grafo, GEO e alertas em staging/PG16", "weight": 2, "done": false }
+        {
+          "id": "V1",
+          "description": "Paridade de contratos core.v1 offline",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "V2",
+          "description": "Testes offline ontology.v1/high-water-mark/divulgação em Python e TS (test_ontology_contract.py, ontology-contract.test.ts)",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "V3",
+          "description": "Consulta consistente em pesquisa, dossiers, grafo, GEO e alertas em staging/PG16",
+          "weight": 2,
+          "done": false
+        }
       ],
       "completion_criterion": "Entidade definida uma vez consultável em todos os módulos preservando origem e classificação.",
       "next_step": "Integrar project_metadata_record_to_ontology nos adapters operacionais após PG16/clearance/GEO reais (TD-03, TD-06, TD-07).",
@@ -996,7 +1585,9 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
           "title": "Paridade cross-runtime TypeScript/Node (tests/ontology-contract.test.ts)",
           "execution_domain": "ontology-schema",
           "status": "DONE",
-          "depends_on_local": ["TD-13.L1"],
+          "depends_on_local": [
+            "TD-13.L1"
+          ],
           "operational_impact": 3,
           "risk": 3,
           "effort": 1,
@@ -1008,7 +1599,9 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
           "title": "Integração transversal em runtime multi-módulo em staging/PG16",
           "execution_domain": "ontology-runtime",
           "status": "BLOCKED_EXTERNAL",
-          "depends_on_local": ["TD-13.L2"],
+          "depends_on_local": [
+            "TD-13.L2"
+          ],
           "external_blocker": "Exige PG16, clearance e GEO reais (TD-03, TD-06, TD-07).",
           "acceptance_criterion": "Entidade consultável com proveniência/classificação preservadas nos 5 módulos.",
           "next_step": "Executar após TD-03, TD-06 e TD-07."
@@ -1021,18 +1614,44 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "priority": "P2",
       "owner": "misto",
       "execution_domain": "lineage",
-      "strategic_profile": { "operational_impact": 3, "risk": 4, "effort": 3 },
+      "strategic_profile": {
+        "operational_impact": 3,
+        "risk": 4,
+        "effort": 3
+      },
       "state": "IMPLEMENTADA",
       "operational_required": true,
-      "depends_on": ["TD-03"],
+      "depends_on": [
+        "TD-03"
+      ],
       "human_blockers": [],
       "implementation_criteria": [
-        { "id": "I1", "description": "Versionamento append-only (0003/0005/0007/0009), SHA-256 e flags de conflito", "weight": 2, "done": true },
-        { "id": "I2", "description": "Contrato puro da cadeia de linhagem e propagação de obsolescência (backend/app/lineage/domain.py); falta integração persistida em runtime", "weight": 2, "done": false }
+        {
+          "id": "I1",
+          "description": "Versionamento append-only (0003/0005/0007/0009), SHA-256 e flags de conflito",
+          "weight": 2,
+          "done": true
+        },
+        {
+          "id": "I2",
+          "description": "Contrato puro da cadeia de linhagem e propagação de obsolescência (backend/app/lineage/domain.py); falta integração persistida em runtime",
+          "weight": 2,
+          "done": false
+        }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "Testes offline de auditoria, proveniência e propagação de obsolescência (test_lineage_domain.py)", "weight": 1, "done": true },
-        { "id": "V2", "description": "verify_append_only_role_pg16.sh verde em PG16 real", "weight": 2, "done": false }
+        {
+          "id": "V1",
+          "description": "Testes offline de auditoria, proveniência e propagação de obsolescência (test_lineage_domain.py)",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "V2",
+          "description": "verify_append_only_role_pg16.sh verde em PG16 real",
+          "weight": 2,
+          "done": false
+        }
       ],
       "completion_criterion": "Cada conclusão expõe cadeia de proveniência consultável, versões e limitações verificadas em PG16.",
       "next_step": "Integrar backend/app/lineage/domain.py e validar role append-only em PG16 após TD-03.",
@@ -1047,6 +1666,18 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
           "effort": 2,
           "acceptance_criterion": "Modelo puro testado offline detectando fontes revogadas/obsoletas em cadeias de evidência (test_lineage_domain.py).",
           "next_step": "Concluída localmente."
+        },
+        {
+          "id": "TD-14.L2",
+          "title": "Painel de Linhagem de Dados / Proveniência na UI sobre backend/app/lineage/domain.py",
+          "execution_domain": "ui-lineage",
+          "status": "OPEN",
+          "operational_impact": 3,
+          "risk": 3,
+          "effort": 2,
+          "approved_for_autopilot": true,
+          "acceptance_criterion": "Gaveta/painel de proveniência expondo cadeia conclusão→artefactos→fontes/versões/obsolescência na UI com testes offline.",
+          "next_step": "Executar após TD-01.L1 / SINSE-NER-001 (aprovada para Piloto Automático v2)."
         }
       ]
     },
@@ -1056,18 +1687,44 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "priority": "P2",
       "owner": "agente",
       "execution_domain": "workflow",
-      "strategic_profile": { "operational_impact": 3, "risk": 3, "effort": 4 },
+      "strategic_profile": {
+        "operational_impact": 3,
+        "risk": 3,
+        "effort": 4
+      },
       "state": "IMPLEMENTADA",
       "operational_required": true,
-      "depends_on": ["TD-03"],
+      "depends_on": [
+        "TD-03"
+      ],
       "human_blockers": [],
       "implementation_criteria": [
-        { "id": "I1", "description": "Fluxos específicos de triagem (0006) e transições de alertas (0009)", "weight": 1, "done": true },
-        { "id": "I2", "description": "Orquestração geral com regras, tarefas e aprovações humanas configuráveis", "weight": 3, "done": false }
+        {
+          "id": "I1",
+          "description": "Fluxos específicos de triagem (0006) e transições de alertas (0009)",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "I2",
+          "description": "Orquestração geral com regras, tarefas e aprovações humanas configuráveis",
+          "weight": 3,
+          "done": false
+        }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "Testes offline de triagem e transições de alerta", "weight": 1, "done": true },
-        { "id": "V2", "description": "Retoma após falha e auditoria por transição em PG16 real", "weight": 2, "done": false }
+        {
+          "id": "V1",
+          "description": "Testes offline de triagem e transições de alerta",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "V2",
+          "description": "Retoma após falha e auditoria por transição em PG16 real",
+          "weight": 2,
+          "done": false
+        }
       ],
       "completion_criterion": "Fluxo configurável percorre etapas, retoma após falha e exige aprovação auditada em acções críticas.",
       "next_step": "Consolidar contratos de transição após prova de TD-03 em PG16."
@@ -1078,16 +1735,35 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "priority": "P2",
       "owner": "misto",
       "execution_domain": "ml-governance",
-      "strategic_profile": { "operational_impact": 3, "risk": 4, "effort": 5 },
+      "strategic_profile": {
+        "operational_impact": 3,
+        "risk": 4,
+        "effort": 5
+      },
       "state": "BLOQUEADA_HUMANO",
       "operational_required": true,
-      "depends_on": ["TD-08", "TD-14"],
-      "human_blockers": ["Aprovação institucional de governança de modelos ML/IA e hardware"],
+      "depends_on": [
+        "TD-08",
+        "TD-14"
+      ],
+      "human_blockers": [
+        "Aprovação institucional de governança de modelos ML/IA e hardware"
+      ],
       "implementation_criteria": [
-        { "id": "I1", "description": "Stack ML/IA, model registry e monitorização de drift (ausentes)", "weight": 1, "done": false }
+        {
+          "id": "I1",
+          "description": "Stack ML/IA, model registry e monitorização de drift (ausentes)",
+          "weight": 1,
+          "done": false
+        }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "Avaliação reproduzível de modelos sem promover hipótese a facto", "weight": 1, "done": false }
+        {
+          "id": "V1",
+          "description": "Avaliação reproduzível de modelos sem promover hipótese a facto",
+          "weight": 1,
+          "done": false
+        }
       ],
       "completion_criterion": "Modelos versionados com métricas reproduzíveis, rastreabilidade entrada→saída e rollback controlado.",
       "next_step": "Aguardar benchmark TD-08, linhagem TD-14 e aprovação institucional."
@@ -1098,21 +1774,62 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "priority": "P2",
       "owner": "agente",
       "execution_domain": "ui-workspace",
-      "strategic_profile": { "operational_impact": 4, "risk": 2, "effort": 3 },
+      "strategic_profile": {
+        "operational_impact": 4,
+        "risk": 2,
+        "effort": 3
+      },
       "state": "IMPLEMENTADA",
       "operational_required": true,
-      "depends_on": ["TD-11", "TD-13"],
+      "depends_on": [
+        "TD-11",
+        "TD-13"
+      ],
       "human_blockers": [],
       "implementation_criteria": [
-        { "id": "I1", "description": "Shell de 4 zonas e MobileShell com painéis operacionais independentes", "weight": 2, "done": true },
-        { "id": "I2", "description": "Cruzamento unificado pesquisa→fontes→relações→cronologia sem perda de contexto", "weight": 2, "done": false }
+        {
+          "id": "I1",
+          "description": "Shell de 4 zonas e MobileShell com painéis operacionais independentes",
+          "weight": 2,
+          "done": true
+        },
+        {
+          "id": "I2",
+          "description": "Cruzamento unificado pesquisa→fontes→relações→cronologia sem perda de contexto",
+          "weight": 2,
+          "done": false
+        }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "Percurso integrado offline (test_integrated_journey_e2e.py)", "weight": 1, "done": true },
-        { "id": "V2", "description": "Filtros combinados e agregações validados em staging com operadores", "weight": 2, "done": false }
+        {
+          "id": "V1",
+          "description": "Percurso integrado offline (test_integrated_journey_e2e.py)",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "V2",
+          "description": "Filtros combinados e agregações validados em staging com operadores",
+          "weight": 2,
+          "done": false
+        }
       ],
       "completion_criterion": "Caso percorre pesquisa, fontes, relações e cronologia com contexto preservado e RBAC aplicado.",
-      "next_step": "Concluir evolução TD-11 e modelo comum TD-13 antes de unificar painéis."
+      "next_step": "Concluir evolução TD-11 e modelo comum TD-13 antes de unificar painéis.",
+      "local_work_slices": [
+        {
+          "id": "TD-17.L1",
+          "title": "SINSE-UI-TIMEMAP-001: Timeline Sincronizada com o Mapa (mantendo selo PROVISIONAL_DERIVED)",
+          "execution_domain": "ui-timemap",
+          "status": "OPEN",
+          "operational_impact": 4,
+          "risk": 2,
+          "effort": 3,
+          "approved_for_autopilot": true,
+          "acceptance_criterion": "Barra temporal sincronizando eventos temporais e painel geográfico sem alterar selo PROVISIONAL_DERIVED nem activar fontes externas.",
+          "next_step": "Executar após TD-07.L1 (aprovada para Piloto Automático v2)."
+        }
+      ]
     },
     {
       "id": "TD-18",
@@ -1120,18 +1837,45 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "priority": "P2",
       "owner": "misto",
       "execution_domain": "streaming-latency",
-      "strategic_profile": { "operational_impact": 3, "risk": 3, "effort": 3 },
+      "strategic_profile": {
+        "operational_impact": 3,
+        "risk": 3,
+        "effort": 3
+      },
       "state": "IMPLEMENTADA",
       "operational_required": true,
-      "depends_on": ["TD-03", "TD-05"],
+      "depends_on": [
+        "TD-03",
+        "TD-05"
+      ],
       "human_blockers": [],
       "implementation_criteria": [
-        { "id": "I1", "description": "Polling incremental com cursor, outbox e cache LRU em memória", "weight": 2, "done": true },
-        { "id": "I2", "description": "Reconciliação de eventos fora de ordem/repetidos e medição de atraso", "weight": 2, "done": false }
+        {
+          "id": "I1",
+          "description": "Polling incremental com cursor, outbox e cache LRU em memória",
+          "weight": 2,
+          "done": true
+        },
+        {
+          "id": "I2",
+          "description": "Reconciliação de eventos fora de ordem/repetidos e medição de atraso",
+          "weight": 2,
+          "done": false
+        }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "Testes offline de Watchlists e OSINT", "weight": 1, "done": true },
-        { "id": "V2", "description": "Latência alteração→disponibilidade medida em staging com fonte real", "weight": 2, "done": false }
+        {
+          "id": "V1",
+          "description": "Testes offline de Watchlists e OSINT",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "V2",
+          "description": "Latência alteração→disponibilidade medida em staging com fonte real",
+          "weight": 2,
+          "done": false
+        }
       ],
       "completion_criterion": "Atraso de ingestão medido e recuperação comprovada após interrupções de rede/worker.",
       "next_step": "Aguardar TD-03 e primeira fonte homologada em TD-05."
@@ -1142,18 +1886,44 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "priority": "P2",
       "owner": "misto",
       "execution_domain": "collaboration",
-      "strategic_profile": { "operational_impact": 3, "risk": 3, "effort": 3 },
+      "strategic_profile": {
+        "operational_impact": 3,
+        "risk": 3,
+        "effort": 3
+      },
       "state": "IMPLEMENTADA",
       "operational_required": true,
-      "depends_on": ["TD-06"],
+      "depends_on": [
+        "TD-06"
+      ],
       "human_blockers": [],
       "implementation_criteria": [
-        { "id": "I1", "description": "Compartimentos RBAC/ABAC e notas em alertas/atestações", "weight": 1, "done": true },
-        { "id": "I2", "description": "Handoff governado de contexto e histórico colaborativo entre perfis", "weight": 2, "done": false }
+        {
+          "id": "I1",
+          "description": "Compartimentos RBAC/ABAC e notas em alertas/atestações",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "I2",
+          "description": "Handoff governado de contexto e histórico colaborativo entre perfis",
+          "weight": 2,
+          "done": false
+        }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "Testes offline de compartimentos e consola administrativa", "weight": 1, "done": true },
-        { "id": "V2", "description": "Validação multi-perfil real com clearance activo (TD-06)", "weight": 2, "done": false }
+        {
+          "id": "V1",
+          "description": "Testes offline de compartimentos e consola administrativa",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "V2",
+          "description": "Validação multi-perfil real com clearance activo (TD-06)",
+          "weight": 2,
+          "done": false
+        }
       ],
       "completion_criterion": "Perfis distintos continuam o mesmo fluxo autorizado sem reconstruir contexto nem exceder nível.",
       "next_step": "Activar clearance real em TD-06 e testar handoff multi-perfil em staging."
@@ -1164,19 +1934,50 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       "priority": "P1",
       "owner": "misto",
       "execution_domain": "observability-perf",
-      "strategic_profile": { "operational_impact": 4, "risk": 4, "effort": 3 },
+      "strategic_profile": {
+        "operational_impact": 4,
+        "risk": 4,
+        "effort": 3
+      },
       "state": "IMPLEMENTADA",
       "operational_required": true,
-      "depends_on": ["TD-03"],
+      "depends_on": [
+        "TD-03"
+      ],
       "human_blockers": [],
       "implementation_criteria": [
-        { "id": "I1", "description": "Health endpoint, scripts de homologação e baseline local de build/probes", "weight": 1, "done": true },
-        { "id": "I2", "description": "Code-splitting Vite (manualChunks): entry caiu de 1,143.26 kB para 155.68 kB, zero chunks >500 kB", "weight": 1, "done": true },
-        { "id": "I3", "description": "Instrumentação de métricas/SLO (Prometheus/OpenTelemetry ou equivalente)", "weight": 2, "done": false }
+        {
+          "id": "I1",
+          "description": "Health endpoint, scripts de homologação e baseline local de build/probes",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "I2",
+          "description": "Code-splitting Vite (manualChunks): entry caiu de 1,143.26 kB para 155.68 kB, zero chunks >500 kB",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "I3",
+          "description": "Instrumentação de métricas/SLO (Prometheus/OpenTelemetry ou equivalente)",
+          "weight": 2,
+          "done": false
+        }
       ],
       "validation_criteria": [
-        { "id": "V1", "description": "Testes offline de segurança e prontidão CI", "weight": 1, "done": true },
-        { "id": "V2", "description": "Ensaio de carga p95 (k6/locust) e backup/restore RPO/RTO em ambiente real", "weight": 3, "done": false }
+        {
+          "id": "V1",
+          "description": "Testes offline de segurança e prontidão CI",
+          "weight": 1,
+          "done": true
+        },
+        {
+          "id": "V2",
+          "description": "Ensaio de carga p95 (k6/locust) e backup/restore RPO/RTO em ambiente real",
+          "weight": 3,
+          "done": false
+        }
       ],
       "completion_criterion": "Latência p95 medida sob carga realista, bundle optimizado e backup/restore reproduzível validado.",
       "next_step": "Aguardar TD-03/TD-04/staging para instrumentação SLO, carga p95 (k6/locust) e restore RPO/RTO.",
@@ -1197,7 +1998,9 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
           "title": "Guarda automática de orçamento de bundle JS (<500 kB por chunk) em scripts/verify_offline.sh",
           "execution_domain": "frontend-build",
           "status": "DONE",
-          "depends_on_local": ["TD-20.L1"],
+          "depends_on_local": [
+            "TD-20.L1"
+          ],
           "operational_impact": 3,
           "risk": 3,
           "effort": 1,
@@ -1214,6 +2017,47 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
           "next_step": "Executar após TD-03 e TD-04."
         }
       ]
+    },
+    {
+      "id": "SINSE-NER-001",
+      "title": "Extracção NER determinística PT-AO local sem LLM paga (regras/lexicon com proveniência)",
+      "priority": "P2",
+      "owner": "agente",
+      "execution_domain": "analytics-ner-local",
+      "strategic_profile": {
+        "operational_impact": 4,
+        "risk": 2,
+        "effort": 3
+      },
+      "state": "PLANEADA",
+      "operational_required": false,
+      "approved_for_autopilot": true,
+      "depends_on": [],
+      "human_blockers": [],
+      "implementation_criteria": [
+        {
+          "id": "I1",
+          "description": "Módulo puro de extracção determinística PT-AO (pessoas, organizações, locais, datas e identificadores) com proveniência e high-water-mark",
+          "weight": 2,
+          "done": false
+        },
+        {
+          "id": "I2",
+          "description": "Testes unitários offline validando extracção, reversibilidade e ausência de LLM/PII externa",
+          "weight": 1,
+          "done": false
+        }
+      ],
+      "validation_criteria": [
+        {
+          "id": "V1",
+          "description": "Suite offline verde sem dependências externas pagas",
+          "weight": 1,
+          "done": false
+        }
+      ],
+      "completion_criterion": "Extractor NER local determinístico PT-AO com proveniência e testes offline verdes.",
+      "next_step": "Executar em conjunto com TD-01.L1 (aprovada para Piloto Automático v2)."
     }
   ],
   "candidate_gaps": [
