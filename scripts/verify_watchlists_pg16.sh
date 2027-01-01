@@ -475,7 +475,10 @@ claimed = repo.claim_outbox_batch(worker_id="pg16-crashed-worker", limit=1, leas
 assert len(claimed) == 1
 with SessionLocal() as s:
     s.execute(
-        text("UPDATE watchlist_outbox SET lease_expires_at_utc = now() - interval '5 seconds' WHERE alert_id = :aid"),
+        text(
+            "UPDATE watchlist_outbox SET locked_at_utc = now() - interval '10 seconds', "
+            "lease_expires_at_utc = now() - interval '5 seconds' WHERE alert_id = :aid"
+        ),
         {"aid": crash_alert["id"]},
     )
     s.commit()
@@ -501,7 +504,10 @@ claimed_rc = repo.claim_outbox_batch(worker_id="pg16-crashed-retry", limit=1, le
 assert len(claimed_rc) == 1
 with SessionLocal() as s:
     s.execute(
-        text("UPDATE watchlist_outbox SET lease_expires_at_utc = now() - interval '5 seconds' WHERE alert_id = :aid"),
+        text(
+            "UPDATE watchlist_outbox SET locked_at_utc = now() - interval '10 seconds', "
+            "lease_expires_at_utc = now() - interval '5 seconds' WHERE alert_id = :aid"
+        ),
         {"aid": retry_alert["id"]},
     )
     s.commit()
