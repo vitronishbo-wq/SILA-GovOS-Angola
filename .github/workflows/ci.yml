@@ -22,6 +22,16 @@ on:
         type: boolean
         required: false
         default: false
+      run_staging_watchlists_0009:
+        description: "Executar ensaio manual isolado de staging Watchlists 0009 (upgrade, smoke/reinício e rollback opcional; sem produção)"
+        type: boolean
+        required: false
+        default: false
+      verify_watchlists_0009_rollback:
+        description: "Validar downgrade 0009->0008 + diff + re-upgrade no staging Watchlists 0009 (apenas se iniciado em 0008)"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -1888,6 +1898,41 @@ jobs:
           fi
           echo "PASS: Contentor efémero PG18 parado e confirmado (Running=false)."
 
+
+  staging-watchlists-0009-acceptance:
+    needs: [verify-core, verify-postgres-ephemeral]
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.run_staging_watchlists_0009 == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies and PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+          pip install -r backend/requirements.txt
+
+      - name: Run isolated staging Watchlists 0009 acceptance (upgrade, smoke/restart, optional rollback)
+        env:
+          APP_ENV: staging
+          CONFIRM_STAGING_WATCHLISTS_0009: "true"
+          CONFIRM_NONLOCAL_STAGING_HOST: "true"
+          VERIFY_ROLLBACK: ${{ github.event.inputs.verify_watchlists_0009_rollback == 'true' && 'true' || 'false' }}
+          CONFIRM_STAGING_ROLLBACK_DROPS_0009_DATA: ${{ github.event.inputs.verify_watchlists_0009_rollback == 'true' && 'true' || 'false' }}
+          REUPGRADE_AFTER_ROLLBACK: "true"
+          STAGING_WATCHLISTS_DATABASE_URL: ${{ secrets.STAGING_WATCHLISTS_DATABASE_URL }}
+        run: |
+          set +x
+          set -euo pipefail
+          if [ -z "${STAGING_WATCHLISTS_DATABASE_URL:-}" ]; then
+            echo "FAIL: Secret STAGING_WATCHLISTS_DATABASE_URL em falta — ensaio staging 0009 abortado." >&2
+            exit 1
+          fi
+          bash scripts/verify_watchlists_0009_staging.sh
 
   migrate-db:
     needs: [verify-core, verify-postgres-ephemeral]

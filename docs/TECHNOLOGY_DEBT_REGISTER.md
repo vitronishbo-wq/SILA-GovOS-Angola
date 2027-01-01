@@ -167,8 +167,9 @@ Este registo existe para impedir ambiguidades em apresentações institucionais,
 - **Evidência actual:**
   - Local/offline (`2026-12-29`): `test_watchlists_persistence.py`, `test_integrated_journey_e2e.py`, `test_dossiers_triage_phase5_4.py` e `test_clearance_provider_gating.py` aprovados dentro de `bash scripts/verify_offline.sh` (`[1/9]..[9/9]`, **`exit 0`**, `317` testes Python, `0` falhas, `3` ignorados); `bash -n` válido (`11/11`, `exit 0`) e AST dos **4/4** blocos Python (`<<'PY'`) de `scripts/verify_watchlists_pg16.sh` válido.
   - **Allowlists `0009` verificadas (sem wildcard):** `backend/app/dossiers_storage_gating.py` (`0006..0009`) e `backend/app/clearance_provider.py` (`0001`, `0004..0009`) alinham com o head linear `0009_watchlists_outbox` (mantendo `DOSSIERS_STORAGE_ENABLED=false`, `CLEARANCE_PROVIDER_ENABLED=false` e `migrate-db` em `0008_role_permission_bootstrap`).
-  - **CI remoto (evidência reportada pelo utilizador):** `SINSE CI/CD #146` (commit `ca6d103`, branch `main`, `SUCCESS` em `2m 02s`) — todos os gates automatizados aprovados, incluindo testes offline, PG16 efémero com simulação de lease em watchlists (`scripts/verify_watchlists_pg16.sh`) e integridade das migrações `0001–0009`.
-  - Staging / Produção / `migrate-db`: `NOT_EXECUTED_IN_SANDBOX` (aguarda aplicação controlada em staging e aprovação humana antes de alinhar `migrate-db`).
+  - **CI remoto (evidências reportadas pelo utilizador):** `SINSE CI/CD #146` (commit `ca6d103`, branch `main`, `SUCCESS` em `2m 02s`) e `SINSE CI/CD #147` (commit `2cf017c`, `SUCCESS`) — gates automatizados aprovados, incluindo testes offline, PG16 efémero com simulação de lease em watchlists (`scripts/verify_watchlists_pg16.sh`) e integridade das migrações `0001–0009`.
+  - **Ensaio manual isolado de staging preparado:** `scripts/verify_watchlists_0009_staging.sh` (validado offline por `test_watchlists_0009_staging_script.py`) e job manual `staging-watchlists-0009-acceptance` em `.github/workflows/ci.yml` (`run_staging_watchlists_0009=false` por omissão; `migrate-db` permanece travado em `0008_role_permission_bootstrap`).
+  - Staging / Produção / `migrate-db`: `NOT_EXECUTED_IN_SANDBOX` (aguarda execução humana de `staging-watchlists-0009-acceptance` e aprovação antes de alinhar `migrate-db`).
 - **Dependências:** Base obrigatória para `TD-10` e promoção operacional de Watchlists.
 
 ### `TD-04` — Armazenamento Durável de Documentos e Multimédia
@@ -607,7 +608,7 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
         { "id": "V3", "description": "Staging validado com smoke tests e persistência após reinício", "weight": 2, "done": false }
       ],
       "completion_criterion": "verify-postgres-ephemeral verde em PG16 e smoke tests/rollback aprovados em staging.",
-      "next_step": "Evidência CI PG16 registada (SINSE CI/CD #146, ca6d103, main, SUCCESS em 2m 02s). Aplicar 0009_watchlists_outbox em staging, executar smoke tests/reinício e só após aprovação humana alinhar migrate-db (fixado em 0008)."
+      "next_step": "CI #146 (ca6d103) e #147 (2cf017c) registados. Executar job manual staging-watchlists-0009-acceptance (scripts/verify_watchlists_0009_staging.sh) contra staging, validar smoke/reinício/rollback e só após aprovação humana alinhar migrate-db (travado em 0008)."
     },
     {
       "id": "TD-04",
