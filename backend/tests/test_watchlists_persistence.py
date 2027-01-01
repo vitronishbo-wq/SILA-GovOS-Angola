@@ -744,6 +744,332 @@ class WatchlistsMigrationAndWorkerTests(unittest.TestCase):
             self.assertTrue(runner.startup_recovery_completed)
             self.assertIsNone(runner.last_error)
 
+    def test_enqueue_alert_with_outbox_conflict_and_savepoint_rollback(self) -> None:
+        import importlib.util
+        import types
+        from unittest.mock import patch
+
+        repo_src = SQL_REPO_PY.read_text(encoding="utf-8")
+        tree = ast.parse(repo_src, filename=str(SQL_REPO_PY))
+        enqueue_fn = next(
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "enqueue_alert_with_outbox"
+        )
+        enqueue_src = ast.get_source_segment(repo_src, enqueue_fn) or ""
+        self.assertEqual([n for n in ast.walk(enqueue_fn) if isinstance(n, ast.Assert)], [])
+        self.assertNotIn("rowcount", enqueue_src)
+        for token in (
+            "begin_nested(",
+            "on_conflict_do_nothing(",
+            ".returning(WatchlistAlertModel.id)",
+            "populate_existing=True",
+            "_AlertConflictSavepoint",
+            "_CreateConflictRetry",
+            "except IntegrityError",
+            'code="WATCHLIST_ALERT_CONFLICT"',
+        ):
+            self.assertIn(token, enqueue_src)
+
+        class _FakeCol:
+            def __init__(self, name: str) -> None:
+                self.name = name
+
+            def __eq__(self, other: object) -> tuple[str, str, object]:  # type: ignore[override]
+                return ("eq", self.name, other)
+
+            def is_not(self, other: object) -> tuple[str, str, object]:
+                return ("is_not", self.name, other)
+
+        class _FakeQuery:
+            def __init__(self, model: object) -> None:
+                self.model = model
+
+            def where(self, *args: object) -> "_FakeQuery":
+                return self
+
+            def with_for_update(self) -> "_FakeQuery":
+                return self
+
+            def execution_options(self, **kwargs: object) -> "_FakeQuery":
+                return self
+
+        class _FakeInsert(_FakeQuery):
+            def values(self, **kwargs: object) -> "_FakeInsert":
+                return self
+
+            def on_conflict_do_nothing(self, **kwargs: object) -> "_FakeInsert":
+                return self
+
+            def returning(self, *args: object) -> "_FakeInsert":
+                return self
+
+        class _FakeIntegrityError(Exception):
+            pass
+
+        class _FakeModelBase:
+            id = _FakeCol("id")
+            dedupe_key = _FakeCol("dedupe_key")
+            created_by_actor = _FakeCol("created_by_actor")
+            client_request_id = _FakeCol("client_request_id")
+
+            def __init__(self, **kwargs: Any) -> None:
+                for k, v in kwargs.items():
+                    setattr(self, k, v)
+
+        fake_sa = types.ModuleType("sqlalchemy")
+        fake_sa.and_ = lambda *a: a  # type: ignore[attr-defined]
+        fake_sa.func = types.SimpleNamespace()  # type: ignore[attr-defined]
+        fake_sa.or_ = lambda *a: a  # type: ignore[attr-defined]
+        fake_sa.select = lambda model: _FakeQuery(model)  # type: ignore[attr-defined]
+        fake_dialects = types.ModuleType("sqlalchemy.dialects")
+        fake_pg = types.ModuleType("sqlalchemy.dialects.postgresql")
+        fake_pg.insert = lambda model: _FakeInsert(model)  # type: ignore[attr-defined]
+        fake_exc = types.ModuleType("sqlalchemy.exc")
+        fake_exc.IntegrityError = _FakeIntegrityError  # type: ignore[attr-defined]
+        fake_orm = types.ModuleType("sqlalchemy.orm")
+        fake_orm.Session = object  # type: ignore[attr-defined]
+
+        fake_models = types.ModuleType("app.models")
+        for name in (
+            "AuditEvent",
+            "WatchlistAlertModel",
+            "WatchlistAlertTransitionModel",
+            "WatchlistDeadLetterModel",
+            "WatchlistModel",
+            "WatchlistOutboxModel",
+            "WatchlistVersionModel",
+        ):
+            setattr(fake_models, name, type(name, (_FakeModelBase,), {}))
+
+        now = datetime(2026, 12, 31, 12, 0, 0, tzinfo=timezone.utc)
+        wl_row = types.SimpleNamespace(
+            id="wl-1",
+            version=1,
+            name="Monitor Teste",
+            severity="HIGH",
+            classification_rank=1,
+            is_synthetic=True,
+            last_evaluated_at_utc=None,
+            updated_at_utc=now,
+        )
+        dedupe = compute_alert_dedupe_key(
+            watchlist_id="wl-1",
+            watchlist_version=1,
+            source_record_id="rec-1",
+            source_record_version=1,
+        )
+        existing_alert = types.SimpleNamespace(
+            id="al-existing",
+            seq=7,
+            dedupe_key=dedupe,
+            watchlist_id="wl-1",
+            watchlist_version=1,
+            watchlist_name="Monitor Teste",
+            severity="HIGH",
+            status="PROCESSAMENTO",
+            status_reason="ok",
+            source_record_id="rec-1",
+            source_record_key="PROC-1",
+            source_record_version=1,
+            matched_terms_json=["luanda"],
+            summary="Match",
+            classification_rank=1,
+            is_synthetic=True,
+            delivery_count=0,
+            delivered_at_utc=None,
+            delivery_audit_event_id=None,
+            acknowledged_at_utc=None,
+            acknowledged_by_actor=None,
+            acknowledgement_note=None,
+            ack_audit_event_id=None,
+            created_audit_event_id=uuid.uuid4(),
+            created_at_utc=now,
+        )
+
+        class _TxCtx:
+            def __init__(self, on_exit: Any) -> None:
+                self._on_exit = on_exit
+
+            def __enter__(self) -> "_TxCtx":
+                return self
+
+            def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+                self._on_exit(exc_type is not None)
+                return False
+
+        class _FakeSession:
+            def __init__(self, mode: str, state: dict[str, Any]) -> None:
+                self.mode = mode
+                self.state = state
+                self.nested_buf: list[Any] | None = None
+
+            def __enter__(self) -> "_FakeSession":
+                return self
+
+            def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+                return False
+
+            def begin(self) -> _TxCtx:
+                return _TxCtx(lambda failed: self.state["outer_exits"].append(failed))
+
+            def begin_nested(self) -> _TxCtx:
+                self.nested_buf = []
+
+                def _exit(failed: bool) -> None:
+                    self.state["nested_rollbacks"].append(failed)
+                    if not failed and self.nested_buf is not None:
+                        self.state["committed_adds"].extend(self.nested_buf)
+                    self.nested_buf = None
+
+                return _TxCtx(_exit)
+
+            def scalar(self, stmt: Any) -> Any:
+                if getattr(stmt, "model", None) is fake_models.WatchlistModel:
+                    return wl_row
+                self.state["alert_reads"] += 1
+                if self.mode == "conflict_found" and self.state["alert_reads"] >= 2:
+                    return existing_alert
+                if self.mode == "integrity_found" and self.state["is_lookup"]:
+                    return existing_alert
+                return None
+
+            def add(self, obj: Any) -> None:
+                if self.nested_buf is not None:
+                    self.nested_buf.append(obj)
+                else:
+                    self.state["committed_adds"].append(obj)
+
+            def flush(self) -> None:
+                if self.mode == "integrity_found" and not self.state["is_lookup"]:
+                    raise _FakeIntegrityError("duplicate key")
+
+            def execute(self, stmt: Any) -> Any:
+                return types.SimpleNamespace(scalar_one_or_none=lambda: None)
+
+            def get(self, model: Any, ident: Any, **kwargs: Any) -> Any:
+                return None
+
+            def rollback(self) -> None:
+                self.state["rollbacks"] += 1
+
+        mod_name = "app.watchlists.infrastructure.adapters._sqlalchemy_repository_test"
+        fake_mods = {
+            "sqlalchemy": fake_sa,
+            "sqlalchemy.dialects": fake_dialects,
+            "sqlalchemy.dialects.postgresql": fake_pg,
+            "sqlalchemy.exc": fake_exc,
+            "sqlalchemy.orm": fake_orm,
+            "app.models": fake_models,
+        }
+        with patch.dict(sys.modules, fake_mods):
+            spec = importlib.util.spec_from_file_location(mod_name, SQL_REPO_PY)
+            assert spec is not None and spec.loader is not None
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+
+            for mode, expect_conflict_error in (
+                ("conflict_found", False),
+                ("conflict_missing", True),
+                ("integrity_found", False),
+            ):
+                state: dict[str, Any] = {
+                    "alert_reads": 0,
+                    "nested_rollbacks": [],
+                    "outer_exits": [],
+                    "committed_adds": [],
+                    "rollbacks": 0,
+                    "is_lookup": False,
+                }
+                calls = 0
+
+                def _factory(m: str = mode, s: dict[str, Any] = state) -> _FakeSession:
+                    nonlocal calls
+                    calls += 1
+                    if m == "integrity_found" and calls >= 2:
+                        s["is_lookup"] = True
+                    return _FakeSession(m, s)
+
+                repo = mod.SqlAlchemyWatchlistRepository(_factory)
+                kwargs = {
+                    "watchlist_id": "wl-1",
+                    "source_record_id": "rec-1",
+                    "source_record_key": "PROC-1",
+                    "source_record_version": 1,
+                    "matched_terms": ["luanda"],
+                    "summary": "Match",
+                    "actor": "evaluator",
+                }
+                if expect_conflict_error:
+                    with self.assertRaises(WatchlistDomainError) as ctx:
+                        repo.enqueue_alert_with_outbox(**kwargs)
+                    self.assertEqual(ctx.exception.code, "WATCHLIST_ALERT_CONFLICT")
+                    self.assertEqual(state["nested_rollbacks"], [True, True])
+                    self.assertEqual(state["rollbacks"], 2)
+                    self.assertEqual(state["committed_adds"], [])
+                elif mode == "conflict_found":
+                    res, was_dup = repo.enqueue_alert_with_outbox(**kwargs)
+                    self.assertTrue(was_dup)
+                    self.assertIsNotNone(res)
+                    self.assertEqual(res["id"], "al-existing")  # type: ignore[index]
+                    self.assertEqual(state["nested_rollbacks"], [True])
+                    self.assertEqual(state["committed_adds"], [])
+                else:
+                    res, was_dup = repo.enqueue_alert_with_outbox(**kwargs)
+                    self.assertTrue(was_dup)
+                    self.assertIsNotNone(res)
+                    self.assertEqual(res["id"], "al-existing")  # type: ignore[index]
+                    self.assertEqual(state["rollbacks"], 1)
+                    self.assertEqual(state["committed_adds"], [])
+
+    def test_watchlist_worker_env_defaults_fail_closed_and_env_example(self) -> None:
+        import math
+        import os
+
+        main_path = ROOT / "backend" / "app" / "main.py"
+        main_src = main_path.read_text(encoding="utf-8")
+        tree = ast.parse(main_src, filename=str(main_path))
+        wanted = {"_parse_watchlist_worker_enabled", "_parse_watchlist_worker_poll_seconds"}
+        ns: dict[str, Any] = {"os": os, "math": math}
+        found: set[str] = set()
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name in wanted:
+                mod_node = ast.Module(body=[node], type_ignores=[])
+                exec(compile(mod_node, str(main_path), "exec"), ns)
+                found.add(node.name)
+        self.assertEqual(found, wanted)
+
+        parse_enabled = ns["_parse_watchlist_worker_enabled"]
+        parse_poll = ns["_parse_watchlist_worker_poll_seconds"]
+
+        orig_enabled = os.environ.pop("WATCHLIST_WORKER_ENABLED", None)
+        try:
+            self.assertFalse(parse_enabled())
+        finally:
+            if orig_enabled is not None:
+                os.environ["WATCHLIST_WORKER_ENABLED"] = orig_enabled
+
+        for val in ("", "false", "0", "no", "off", "maybe", "TRUE "):
+            expected = val.strip().lower() == "true"
+            self.assertEqual(parse_enabled(val), expected, f"Unexpected result for {val!r}")
+        for truthy in ("true", "1", "yes", "on"):
+            self.assertTrue(parse_enabled(truthy))
+
+        self.assertEqual(parse_poll(None), 5.0)
+        self.assertEqual(parse_poll(""), 5.0)
+        self.assertEqual(parse_poll("invalid"), 5.0)
+        self.assertEqual(parse_poll("0"), 5.0)
+        self.assertEqual(parse_poll("-2"), 5.0)
+        self.assertEqual(parse_poll("nan"), 5.0)
+        self.assertEqual(parse_poll("inf"), 5.0)
+        self.assertEqual(parse_poll("12.5"), 12.5)
+
+        self.assertIn("if SessionLocal is not None and _parse_watchlist_worker_enabled():", main_src)
+        env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
+        self.assertIn("WATCHLIST_WORKER_ENABLED=false", env_example)
+        self.assertIn("WATCHLIST_WORKER_POLL_SECONDS=5.0", env_example)
+        self.assertIn("STAGING_WATCHLISTS_DATABASE_URL=", env_example)
+
 
 if __name__ == "__main__":
     unittest.main()

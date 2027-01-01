@@ -673,7 +673,8 @@ class SqlAlchemyDossierTriageRepository(DossierRepositoryPort, TriageRepositoryP
 
         now = self._now_utc()
         created_at = _ensure_utc(row.created_at_utc)
-        assert created_at is not None
+        if created_at is None:
+            raise DossierTriageValidationError("created_at_utc do dossier ausente ou inválido.")
         if now < created_at:
             raise DossierTriageValidationError("updated_at_utc não pode anteceder created_at_utc.")
 
@@ -1448,7 +1449,8 @@ class SqlAlchemyDossierTriageRepository(DossierRepositoryPort, TriageRepositoryP
 
         now = self._now_utc()
         ingested_at = _ensure_utc(item_row.ingested_at_utc)
-        assert ingested_at is not None
+        if ingested_at is None:
+            raise DossierTriageValidationError("ingested_at_utc do item de triagem ausente ou inválido.")
         if now < ingested_at:
             raise DossierTriageValidationError("decided_at_utc não pode anteceder ingested_at_utc.")
 
@@ -1588,7 +1590,8 @@ class SqlAlchemyDossierTriageRepository(DossierRepositoryPort, TriageRepositoryP
 
         now = self._now_utc()
         ingested_at = _ensure_utc(item_row.ingested_at_utc)
-        assert ingested_at is not None
+        if ingested_at is None:
+            raise DossierTriageValidationError("ingested_at_utc do item de triagem ausente ou inválido.")
         if now < ingested_at:
             raise DossierTriageValidationError("decided_at_utc não pode anteceder ingested_at_utc.")
 

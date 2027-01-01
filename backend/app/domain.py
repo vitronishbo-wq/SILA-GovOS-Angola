@@ -171,7 +171,8 @@ def _valid_window_bounds(
         return None
     lo = start_dt if start_dt is not None else end_dt
     hi = end_dt if end_dt is not None else start_dt
-    assert lo is not None and hi is not None
+    if lo is None or hi is None:
+        return None
     # Reject inverted windows fail-closed instead of producing false overlaps.
     if lo > hi:
         return None

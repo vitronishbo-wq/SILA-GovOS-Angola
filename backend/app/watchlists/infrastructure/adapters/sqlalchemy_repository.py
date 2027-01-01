@@ -59,6 +59,10 @@ class _CreateConflictRetry(Exception):
     """Internal control-flow signal to roll back and retry after a concurrent conflict."""
 
 
+class _AlertConflictSavepoint(Exception):
+    """Internal control-flow signal to roll back the insert savepoint on dedupe conflict."""
+
+
 def _watchlist_to_dict(row: WatchlistModel, *, match_count: int = 0) -> dict[str, Any]:
     return {
         "id": row.id,
@@ -472,118 +476,169 @@ class SqlAlchemyWatchlistRepository(WatchlistRepository):
         clean_actor = actor.strip()[:120]
         safe_max_attempts = max(1, min(50, int(max_attempts)))
         now = _utc_now()
+        max_retries = 2
 
-        with self._session_factory() as session:
-            with session.begin():
-                wl = session.scalar(
-                    select(WatchlistModel).where(WatchlistModel.id == clean_wl_id).with_for_update()
-                )
-                if wl is None:
-                    return None, False
+        for attempt in range(max_retries):
+            dedupe_key: str | None = None
+            with self._session_factory() as session:
+                try:
+                    with session.begin():
+                        wl = session.scalar(
+                            select(WatchlistModel).where(WatchlistModel.id == clean_wl_id).with_for_update()
+                        )
+                        if wl is None:
+                            return None, False
 
-                dedupe_key = compute_alert_dedupe_key(
-                    watchlist_id=wl.id,
-                    watchlist_version=int(wl.version),
-                    source_record_id=source_record_id,
-                    source_record_version=source_record_version,
-                )
-                existing_alert = session.scalar(
-                    select(WatchlistAlertModel).where(WatchlistAlertModel.dedupe_key == dedupe_key)
-                )
-                if existing_alert is not None:
-                    return _alert_to_dict(existing_alert), True
+                        dedupe_key = compute_alert_dedupe_key(
+                            watchlist_id=wl.id,
+                            watchlist_version=int(wl.version),
+                            source_record_id=source_record_id,
+                            source_record_version=source_record_version,
+                        )
+                        existing_alert = session.scalar(
+                            select(WatchlistAlertModel)
+                            .where(WatchlistAlertModel.dedupe_key == dedupe_key)
+                            .execution_options(populate_existing=True)
+                        )
+                        if existing_alert is not None:
+                            return _alert_to_dict(existing_alert), True
 
-                audit = _new_audit(
-                    event="WATCHLIST_ALERT_ENQUEUED",
-                    actor=clean_actor,
-                    outcome="ALLOWED",
-                    detail=f"Alerta enfileirado em PROCESSAMENTO (wl={wl.id}, ref={source_record_key}).",
-                    now=now,
-                )
-                session.add(audit)
-                session.flush()
+                        audit: AuditEvent | None = None
+                        inserted_id: str | None = None
+                        try:
+                            # created_audit_event_id is NOT NULL FK -> audit_events(id), so keep
+                            # audit insert + alert insert inside a savepoint and roll back both on conflict.
+                            with session.begin_nested():
+                                audit = _new_audit(
+                                    event="WATCHLIST_ALERT_ENQUEUED",
+                                    actor=clean_actor,
+                                    outcome="ALLOWED",
+                                    detail=f"Alerta enfileirado em PROCESSAMENTO (wl={wl.id}, ref={source_record_key}).",
+                                    now=now,
+                                )
+                                session.add(audit)
+                                session.flush()
 
-                alert_id = f"al-{uuid.uuid4().hex[:20]}"
-                insert_alert = (
-                    pg_insert(WatchlistAlertModel)
-                    .values(
-                        id=alert_id,
-                        dedupe_key=dedupe_key,
-                        watchlist_id=wl.id,
-                        watchlist_version=int(wl.version),
-                        watchlist_name=wl.name,
-                        severity=wl.severity,
-                        status="PROCESSAMENTO",
-                        status_reason="Aguardando despacho do outbox transaccional.",
-                        source_record_id=source_record_id.strip()[:120],
-                        source_record_key=source_record_key.strip()[:120],
-                        source_record_version=int(source_record_version),
-                        matched_terms_json=[str(t).strip()[:80] for t in matched_terms[:32] if str(t).strip()],
-                        summary=summary.strip()[:500],
-                        classification_rank=int(wl.classification_rank),
-                        is_synthetic=bool(wl.is_synthetic),
-                        delivery_count=0,
-                        created_audit_event_id=audit.id,
-                        created_at_utc=now,
+                                alert_id = f"al-{uuid.uuid4().hex[:20]}"
+                                insert_alert = (
+                                    pg_insert(WatchlistAlertModel)
+                                    .values(
+                                        id=alert_id,
+                                        dedupe_key=dedupe_key,
+                                        watchlist_id=wl.id,
+                                        watchlist_version=int(wl.version),
+                                        watchlist_name=wl.name,
+                                        severity=wl.severity,
+                                        status="PROCESSAMENTO",
+                                        status_reason="Aguardando despacho do outbox transaccional.",
+                                        source_record_id=source_record_id.strip()[:120],
+                                        source_record_key=source_record_key.strip()[:120],
+                                        source_record_version=int(source_record_version),
+                                        matched_terms_json=[
+                                            str(t).strip()[:80] for t in matched_terms[:32] if str(t).strip()
+                                        ],
+                                        summary=summary.strip()[:500],
+                                        classification_rank=int(wl.classification_rank),
+                                        is_synthetic=bool(wl.is_synthetic),
+                                        delivery_count=0,
+                                        created_audit_event_id=audit.id,
+                                        created_at_utc=now,
+                                    )
+                                    .on_conflict_do_nothing(index_elements=[WatchlistAlertModel.dedupe_key])
+                                    .returning(WatchlistAlertModel.id)
+                                )
+                                inserted_id = session.execute(insert_alert).scalar_one_or_none()
+                                if inserted_id is None:
+                                    raise _AlertConflictSavepoint()
+                        except _AlertConflictSavepoint:
+                            existing_alert = session.scalar(
+                                select(WatchlistAlertModel)
+                                .where(WatchlistAlertModel.dedupe_key == dedupe_key)
+                                .execution_options(populate_existing=True)
+                            )
+                            if existing_alert is not None:
+                                return _alert_to_dict(existing_alert), True
+                            raise _CreateConflictRetry()
+
+                        alert = session.get(WatchlistAlertModel, inserted_id, populate_existing=True)
+                        if alert is None or audit is None:
+                            raise _CreateConflictRetry()
+
+                        validate_alert_transition(None, "PROCESSAMENTO", audit_event_id=str(audit.id))
+                        session.add(
+                            WatchlistAlertTransitionModel(
+                                id=uuid.uuid4(),
+                                alert_id=alert.id,
+                                from_status=None,
+                                to_status="PROCESSAMENTO",
+                                worker_id=None,
+                                actor=clean_actor,
+                                reason="Alerta criado junto com item outbox PENDING.",
+                                audit_event_id=audit.id,
+                                transitioned_at_utc=now,
+                            )
+                        )
+
+                        idempotency_key = f"alert-deliver:{dedupe_key}"
+                        outbox_payload = {
+                            "alertId": alert.id,
+                            "seq": int(alert.seq),
+                            "watchlistId": wl.id,
+                            "watchlistVersion": int(wl.version),
+                            "severity": wl.severity,
+                            "sourceRecordKey": alert.source_record_key,
+                            "classificationRank": int(wl.classification_rank),
+                            "isSynthetic": bool(wl.is_synthetic),
+                        }
+                        session.add(
+                            WatchlistOutboxModel(
+                                id=uuid.uuid4(),
+                                alert_id=alert.id,
+                                watchlist_id=wl.id,
+                                event_type="WATCHLIST_ALERT_DELIVER",
+                                idempotency_key=idempotency_key,
+                                payload_json=outbox_payload,
+                                status="PENDING",
+                                attempt_count=0,
+                                max_attempts=safe_max_attempts,
+                                next_attempt_at_utc=now,
+                                created_at_utc=now,
+                                updated_at_utc=now,
+                            )
+                        )
+                        wl.last_evaluated_at_utc = now
+                        wl.updated_at_utc = now
+                        return _alert_to_dict(alert), False
+                except _CreateConflictRetry:
+                    session.rollback()
+                    if attempt + 1 < max_retries:
+                        continue
+                    raise WatchlistDomainError(
+                        "Conflito de concorrência ao enfileirar alerta.",
+                        code="WATCHLIST_ALERT_CONFLICT",
                     )
-                    .on_conflict_do_nothing(index_elements=[WatchlistAlertModel.dedupe_key])
-                )
-                res = session.execute(insert_alert)
-                if res.rowcount == 0:
-                    existing_alert = session.scalar(
-                        select(WatchlistAlertModel).where(WatchlistAlertModel.dedupe_key == dedupe_key)
-                    )
-                    if existing_alert is not None:
-                        return _alert_to_dict(existing_alert), True
+                except IntegrityError as exc:
+                    session.rollback()
+                    if dedupe_key is not None:
+                        with self._session_factory() as lookup_session:
+                            existing_alert = lookup_session.scalar(
+                                select(WatchlistAlertModel)
+                                .where(WatchlistAlertModel.dedupe_key == dedupe_key)
+                                .execution_options(populate_existing=True)
+                            )
+                            if existing_alert is not None:
+                                return _alert_to_dict(existing_alert), True
+                    if attempt + 1 < max_retries:
+                        continue
+                    raise WatchlistDomainError(
+                        "Conflito de integridade ao enfileirar alerta.",
+                        code="WATCHLIST_ALERT_CONFLICT",
+                    ) from exc
 
-                alert = session.get(WatchlistAlertModel, alert_id)
-                assert alert is not None
-
-                validate_alert_transition(None, "PROCESSAMENTO", audit_event_id=str(audit.id))
-                session.add(
-                    WatchlistAlertTransitionModel(
-                        id=uuid.uuid4(),
-                        alert_id=alert.id,
-                        from_status=None,
-                        to_status="PROCESSAMENTO",
-                        worker_id=None,
-                        actor=clean_actor,
-                        reason="Alerta criado junto com item outbox PENDING.",
-                        audit_event_id=audit.id,
-                        transitioned_at_utc=now,
-                    )
-                )
-
-                idempotency_key = f"alert-deliver:{dedupe_key}"
-                outbox_payload = {
-                    "alertId": alert.id,
-                    "seq": int(alert.seq),
-                    "watchlistId": wl.id,
-                    "watchlistVersion": int(wl.version),
-                    "severity": wl.severity,
-                    "sourceRecordKey": alert.source_record_key,
-                    "classificationRank": int(wl.classification_rank),
-                    "isSynthetic": bool(wl.is_synthetic),
-                }
-                session.add(
-                    WatchlistOutboxModel(
-                        id=uuid.uuid4(),
-                        alert_id=alert.id,
-                        watchlist_id=wl.id,
-                        event_type="WATCHLIST_ALERT_DELIVER",
-                        idempotency_key=idempotency_key,
-                        payload_json=outbox_payload,
-                        status="PENDING",
-                        attempt_count=0,
-                        max_attempts=safe_max_attempts,
-                        next_attempt_at_utc=now,
-                        created_at_utc=now,
-                        updated_at_utc=now,
-                    )
-                )
-                wl.last_evaluated_at_utc = now
-                wl.updated_at_utc = now
-                return _alert_to_dict(alert), False
+        raise WatchlistDomainError(
+            "Conflito de concorrência ao enfileirar alerta.",
+            code="WATCHLIST_ALERT_CONFLICT",
+        )
 
     def _dead_letter_row_locked(
         self,

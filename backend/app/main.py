@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import secrets
@@ -225,6 +226,26 @@ def _parse_allow_synthetic_http_writes(
     )
 
 
+def _parse_watchlist_worker_enabled(raw_flag: str | None = None) -> bool:
+    """Fail-closed flag for Watchlists outbox worker (disabled unless explicitly enabled)."""
+    raw = os.environ.get("WATCHLIST_WORKER_ENABLED", "false") if raw_flag is None else raw_flag
+    return raw.strip().lower() in {"true", "1", "yes", "on"}
+
+
+def _parse_watchlist_worker_poll_seconds(raw_value: str | None = None, *, default: float = 5.0) -> float:
+    """Parse positive finite polling interval for Watchlists outbox worker."""
+    raw = os.environ.get("WATCHLIST_WORKER_POLL_SECONDS") if raw_value is None else raw_value
+    if raw is None or not raw.strip():
+        return default
+    try:
+        parsed = float(raw)
+    except ValueError:
+        return default
+    if not math.isfinite(parsed) or parsed <= 0:
+        return default
+    return parsed
+
+
 def _write_clearance_audit_fail_closed(
     event: str, actor: str, outcome: str, ip: str, detail: str
 ) -> None:
@@ -364,14 +385,10 @@ async def _app_lifespan(_app: FastAPI):
 
     ALLOW_SYNTHETIC_HTTP_WRITES = _parse_allow_synthetic_http_writes()
 
-    # Auto-start transactional watchlist outbox worker on FastAPI startup
+    # Auto-start transactional watchlist outbox worker ONLY when explicitly enabled (fail-closed)
     global WATCHLIST_WORKER_RUNNER
-    worker_enabled_raw = os.environ.get("WATCHLIST_WORKER_ENABLED", "true").strip().lower()
-    if SessionLocal is not None and worker_enabled_raw not in {"false", "0", "no", "off"}:
-        try:
-            poll_sec = float(os.environ.get("WATCHLIST_WORKER_POLL_SECONDS", "5.0"))
-        except ValueError:
-            poll_sec = 5.0
+    if SessionLocal is not None and _parse_watchlist_worker_enabled():
+        poll_sec = _parse_watchlist_worker_poll_seconds()
         wl_repo = SqlAlchemyWatchlistRepository(SessionLocal)
         wl_worker = WatchlistOutboxWorker(
             worker_id=f"fastapi-wl-{os.getpid()}",

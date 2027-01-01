@@ -496,7 +496,11 @@ class PostGisJurisdictionalResolver:
                 }
             )
 
-        assert primary_provenance is not None
+        if primary_provenance is None:
+            raise GeoJurisdictionUnavailableError(
+                "Registo devolvido por geo_ref sem proveniência OFFICIAL_IGCA.",
+                code="GEO_PROVENANCE_NOT_OFFICIAL",
+            )
         return tuple(matches), primary_provenance
 
 

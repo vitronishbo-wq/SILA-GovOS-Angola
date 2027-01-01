@@ -3,8 +3,8 @@
 - **Sistema:** SINSE 2.0 (*Serviço de Informações e Segurança do Estado*, República de Angola — Decreto Presidencial n.º 114/19)
 - **Data de referência:** 2026-12-29 (execução reproduzida neste ambiente Linux com `node v22.24.0`, `npm 10.9.9`, `Python 3.11.2`)
 - **Âmbito:** Inventário técnico e executivo do estado real do repositório (`backend/`, `server/`, `src/`, `schemas/`, `scripts/`, `.github/workflows/ci.yml`).
-- **Baseline local verificada (sem daemon PostgreSQL nem acesso remoto no sandbox):**
-  - `bash scripts/verify_offline.sh` **`exit 0`** (`[1/9]..[9/9]` aprovados integralmente após restauro dos defaults *fail-closed* em `.env.example` — `SINSE-ENV-001` — e actualização de `README.md` — `SINSE-DOC-001`): `npx tsc --noEmit` (`exit 0`), `npm test` (`exit 0` — **138/138, 0 falhas, 0 ignorados**), `python3 -m compileall -q backend scripts` (`exit 0`), `python3 -m unittest discover -s backend/tests -v` (`exit 0` — **317 testes em 15.813 s, 314 aprovados, 0 falhas, 3 ignorados**), `load_demo_seed.py --mode dry-run` (`exit 0`), `bash -n scripts/*.sh` (`11/11`, `exit 0`), integridade de caminhos (`117 paths, 39 Python tests, 2 TS tests`), `scripts/build_execution_index.py --check` (`exit 0`, `0` ciclos) e `npm run build` (`exit 0`; aviso Vite >500 kB para `dist/assets/index-BTTuX6ty.js` `1,143.26 kB` / gzip `247.06 kB`).
+- **Baseline local verificada (sem daemon PostgreSQL nem acesso remoto no sandbox, `2026-12-31`):**
+  - `bash scripts/verify_offline.sh` **`exit 0`** (`[1/10]..[10/10]` aprovados integralmente): `npx tsc --noEmit` (`exit 0`), `npm test` (`exit 0` — **142/142, 0 falhas, 0 ignorados**), `python3 -m compileall -q backend scripts` (`exit 0`), `python3 -m unittest discover -s backend/tests -v` (`exit 0` — **361 testes, 358 aprovados, 0 falhas, 3 ignorados**), `load_demo_seed.py --mode dry-run` (`exit 0`), `bash -n scripts/*.sh` (`12/12`, `exit 0`), integridade de caminhos (`118 paths, 40 Python tests, 2 TS tests`), `scripts/build_execution_index.py --check` (`exit 0`, `0` ciclos), `npm run build` (`exit 0`; entry `155.68 kB` após *code-splitting* de `1,143.26 kB` em `TD-20.L1`) e guarda de bundle JS (`8` chunks `< 500 kB`, maior `430.20 kB`).
 - **Acesso remoto / infra no sandbox:** `NO_REMOTE_ACCESS_IN_SANDBOX` (binários presentes: `git 2.34.1` **sem** directório `.git`, `gs 9.55.0`, `ffprobe 4.4.2`, `ffmpeg 4.4.2`; ausentes: `gh`, `psql`, `pg_isready`, `alembic`, `docker`, `actionlint`, `yamllint`, `ruby`, `pytest`, `tesseract`, `k6`, `locust`; pacotes Python ausentes: `yaml`, `pydantic`, `pydantic_settings`, `fastapi`, `sqlalchemy`, `psycopg`, `geoalchemy2`, `httpx`, `uvicorn`, `sklearn`, `torch`, `onnxruntime`, `prometheus_client`, `opentelemetry`; variáveis não definidas no processo: `DATABASE_URL`, `STAGING_DOSSIERS_DATABASE_URL`, `TEST_POSTGIS_DATABASE_URL`, `SINSE_ALLOW_MEMORY_REPO`, `DOSSIERS_STORAGE_ENABLED`, `CLEARANCE_PROVIDER_ENABLED`, `OSINT_LIVE_ENABLED`). Nenhuma execução PostgreSQL 16, PostGIS, staging ou produção foi realizada neste ambiente.
 
 ---
@@ -52,26 +52,26 @@ Este registo existe para impedir ambiguidades em apresentações institucionais,
 | `TD-11` | Pesquisa documental e exploração de conhecimento | `P1` | `IMPLEMENTADO` (filtro Python básico) | Agente | Sem FTS PostgreSQL (`tsvector`/`pg_trgm`), OpenSearch ou pesquisa semântica | `backend/app/main.py` (`search`), `backend/app/media/domain/policies.py` |
 | `TD-12` | Briefings PDF, dossiers e divulgação controlada | `P1` | `IMPLEMENTADO` / `BLOCKED` (`DOSSIERS_STORAGE_ENABLED=false`) | Misto | Activação de armazenamento `0006`, clearance real e homologação jurídica | `backend/app/disclosure.py`, `backend/app/tear_line.py`, `backend/app/dossiers_storage_gating.py` |
 
-> **Nota sobre a contagem actual:** **0 capacidades** entre `TD-01` e `TD-20` têm estado `VALIDADO EM AMBIENTE REAL` comprovado neste checkout/sandbox. Após o fecho de `SINSE-ENV-001` e `SINSE-DOC-001`, **`bash scripts/verify_offline.sh` (`[1/9]..[9/9]`) fecha integralmente com `exit 0`** (`138/138` Node/TS; `317` Python, `0` falhas, `3` ignorados; `--check` determinístico sem ciclos). Todos os blocos `IMPLEMENTADO` em `TD-01`–`TD-20` continuam a depender de execução real em CI PostgreSQL 16 e staging para promoção. Ver também a secção 3 (`TD-13` a `TD-20`), a matriz de rastreabilidade (secção 4) e o índice derivado (`docs/EXECUTION_INDEX.md`).
+> **Nota sobre a contagem actual:** **0 capacidades** entre `TD-01` e `TD-20` têm estado `VALIDADO EM AMBIENTE REAL` comprovado neste checkout/sandbox. Após o fecho das tarefas de saneamento offline (`SINSE-ENV-001`, `SINSE-ENV-002`, `SINSE-DOC-001`, `SINSE-CLEAN-001`, `SINSE-CLEAN-002`, `SINSE-DOC-002`), **`bash scripts/verify_offline.sh` (`[1/10]..[10/10]`) fecha integralmente com `exit 0`** (`142/142` Node/TS; `361` Python, `0` falhas, `3` ignorados; `--check` determinístico sem ciclos; `8` chunks JS `< 500 kB`). Todos os blocos `IMPLEMENTADO` em `TD-01`–`TD-20` continuam a depender de execução real em CI PostgreSQL 16 e staging para promoção. Ver também a secção 3 (`TD-13` a `TD-20`), a matriz de rastreabilidade (secção 4) e o índice derivado (`docs/EXECUTION_INDEX.md`).
 
 ---
 
 ## 0. Evidência Reproduzível, Comandos Executados e Avaliação de Maturidade
 
-### 0.1 Registo Exacto de Comandos e Códigos de Saída (`2026-12-29`)
+### 0.1 Registo Exacto de Comandos e Códigos de Saída (`2026-12-31`)
 
 | Comando Executado | Código de Saída | Duração | Resultado Mensurado | Limitação / Observação Verificada |
 | :--- | :---: | :---: | :--- | :--- |
-| `bash scripts/verify_offline.sh` | **`0`** | ~52 s | **`[1/9]..[9/9]` aprovados integralmente** | Sem daemon PG16/PostGIS nem acesso remoto |
-| `npx tsc --noEmit` (`[1/9]`) | `0` | — | Sem erros de tipo TypeScript | Não valida runtime nem schemas PostgreSQL |
-| `npm test` (`[2/9]`) | `0` | — | **138 testes: 138 pass, 0 fail, 0 skipped** | Cobre contratos, segurança Express, preview em memória e UI estática |
-| `python3 -m compileall -q backend scripts` (`[3/9]`) | `0` | — | Compilação de *bytecode* limpa | Não verifica dependências ausentes em runtime (`fastapi`, `sqlalchemy`, etc.) |
-| `python3 -m unittest discover -s backend/tests -v` (`[4/9]`) | **`0`** | `15.813 s` | **317 testes: 314 pass, 0 fail, 3 skipped** | 2 falhas de `.env.example` corrigidas (`SINSE-ENV-001`); 3 *skips* por falta de PG16/PostGIS/`pydantic` |
-| `python3 scripts/load_demo_seed.py --mode dry-run` (`[5/9]`) | `0` | — | Seed sintético validado (`CORR-ENTITY-01`, `CORR-KEY-01`, `CORR-WINDOW-01`) | Dados sintéticos em *dry-run*; sem escrita em DB real |
-| `bash -n scripts/*.sh` (`[6/9]`) | `0` | — | **11/11** scripts shell com sintaxe válida | Não executa PG16 nem staging |
-| Verificação de integridade de caminhos/testes (`[7/9]`) | `0` | — | `OK: 117 paths, 39 Python tests, 2 TS tests verified.` | Garante existência física de caminhos e nomes de testes citados |
-| `python3 scripts/build_execution_index.py --check` (`[8/9]`) | `0` | — | Índice sincronizado, `0` ciclos DAG | Derivação determinística a partir do manifesto JSON oficial |
-| `npm run build` (`[9/9]`) | `0` | `5.20 s` (Vite) + `44 ms` (esbuild) | `dist/server.cjs` `295.6 kB`; PWA precache `14` entradas (`1197.90 KiB`) | Aviso Vite: `dist/assets/index-BTTuX6ty.js` tem **`1,143.26 kB`** (gzip `247.06 kB`), acima de `500 kB` (sem *code-splitting*) |
+| `bash scripts/verify_offline.sh` | **`0`** | ~49 s | **`[1/10]..[10/10]` aprovados integralmente** | Sem daemon PG16/PostGIS nem acesso remoto |
+| `npx tsc --noEmit` (`[1/10]`) | `0` | — | Sem erros de tipo TypeScript | Não valida runtime nem schemas PostgreSQL |
+| `npm test` (`[2/10]`) | `0` | ~12.8 s | **142 testes: 142 pass, 0 fail, 0 skipped** | Cobre contratos, segurança Express, preview em memória e UI estática |
+| `python3 -m compileall -q backend scripts` (`[3/10]`) | `0` | — | Compilação de *bytecode* limpa | Não verifica dependências ausentes em runtime (`fastapi`, `sqlalchemy`, etc.) |
+| `python3 -m unittest discover -s backend/tests -v` (`[4/10]`) | **`0`** | ~15.2 s | **361 testes: 358 pass, 0 fail, 3 skipped** | 3 *skips* legítimos por falta de PG16/PostGIS/`pydantic` |
+| `python3 scripts/load_demo_seed.py --mode dry-run` (`[5/10]`) | `0` | — | Seed sintético validado (`CORR-ENTITY-01`, `CORR-KEY-01`, `CORR-WINDOW-01`) | Dados sintéticos em *dry-run*; sem escrita em DB real |
+| `bash -n scripts/*.sh` (`[6/10]`) | `0` | — | **12/12** scripts shell com sintaxe válida | Não executa PG16 nem staging |
+| Verificação de integridade de caminhos/testes (`[7/10]`) | `0` | — | `OK: 118 paths, 40 Python tests, 2 TS tests verified.` | Garante existência física de caminhos e nomes de testes citados |
+| `python3 scripts/build_execution_index.py --check` (`[8/10]`) | `0` | — | Índice sincronizado, `0` ciclos DAG | Derivação determinística a partir do manifesto JSON oficial |
+| `npm run build` (`[9/10]`) + orçamento JS (`[10/10]`) | `0` | ~4.5 s (Vite) + ~32 ms (esbuild) | `dist/server.cjs` `295.6 kB`; entry `155.68 kB`; PWA precache `21` entradas (`1197.71 KiB`) | `8` JS chunks `< 500 kB` (maior: `vendor-react` `430.20 kB`; entry caiu de `1,143.26 kB` em `TD-20.L1`) |
 | Probes HTTP locais `http://127.0.0.1:3000` (`/api/health`, `/api/system/status`, `/api/auth/session`, `/version.json`) | `0` | — | Todos HTTP `200`: `/api/health` (`13.9 ms`, `167 B`), `/api/system/status` (`2.1 ms`, `526 B`), `/api/auth/session` (`1.9 ms`, `49 B`), `/version.json` (`1.5 ms`, `68 B`) | Medição unitária sem concorrência em servidor de preview (`node-preview`, sem DB) — **não** representa SLA/p95 de produção |
 | Inspecção estrutural AST / Alembic / PEP / CI (Python) | `0` | — | Cadeia Alembic linear `0001`..`0009` (`0009_watchlists_outbox`); `pep.py` = `50` políticas protegidas / `59` rotas; `scripts/verify_watchlists_pg16.sh` = `4/4` blocos Python AST `OK` | Sem execução de `alembic upgrade/downgrade` nem `actionlint` |
 
@@ -100,9 +100,9 @@ Este registo existe para impedir ambiguidades em apresentações institucionais,
 | :--- | :---: | :--- | :--- |
 | **Capacidades demonstráveis** | Fundação / Preview parcial | Shell dual (Desktop + `MobileShell`), autenticação `scrypt` + *cookies* HttpOnly em preview, metadados/versionamento, correlação determinística v1, *tear-line*, PDF briefing *offline*, slice multimédia efémero, Watchlists/Outbox em código + `/api/preview/*` rotulado `DADOS FICTÍCIOS`. | **0/20** itens em `VALIDADO EM AMBIENTE REAL`. OCR (`TD-01`), STT (`TD-02`), *object storage* durável (`TD-04`), OSINT *live* (`TD-05`), *clearance* real (`TD-06`), PostGIS/IGCA (`TD-07`) e ML/IA (`TD-16`) estão `NOT_CONFIGURED`/`BLOCKED`. |
 | **Qualidade analítica** | Baixa–Inicial (determinística) | Regras explícitas e reproduzíveis (`CORR-KEY-01`, `CORR-ENTITY-01`, `CORR-WINDOW-01`) com penalizações documentadas e proveniência. | Zero *golden dataset* real rotulado; sem métricas medidas de precisão/revocação/F1, sem taxa de erro OCR (CER/WER), sem WER de transcrição STT, sem resolução probabilística de entidades ou aliases angolanos, sem algoritmos de grafo (*centralidade/comunidades*). |
-| **Integração** | Contratos alinhados / Infra `BLOCKED` | Matriz de rotas `pep.py` (`50`/`59`), allowlists `0006..0009` coerentes em `dossiers_storage_gating.py`, `clearance_provider.py` e `staging-dossiers-acceptance`; paridade de contratos FastAPI/Express testada *offline* (`138/138`). | Sem PostgreSQL 16/PostGIS real, sem `S3`/`MinIO`, sem conectores institucionais oficiais (apenas `SIMULADO`), sem homologação de *egress* OSINT, sem `actionlint`/GitHub Actions validado e `migrate-db` travado em `0008`. |
-| **Segurança** | Arquitecturalmente forte / Prova PG16 pendente | Fail-closed por omissão em código e em `.env.example` (`SINSE-ENV-001` concluída; `0` falhas offline), triggers *append-only* (`0003`/`0005`/`0009`), *tear-line* recursiva, bloqueio de *override* de cliente e rejeição de URLs públicas em media. | Sem validação real de role PostgreSQL sem `UPDATE`/`DELETE`/`TRUNCATE`, sem `CLEARANCE_PROVIDER_ENABLED=true`, sem prova de revogação imediata em sessão multi-réplica, sem pentest externo e sem gestão de segredos HSM/Vault validada. |
-| **Desempenho mensurável** | Sem baseline de carga real | Apenas métricas locais de build e preview: `npm run build` (`dist/assets/index-BTTuX6ty.js` **`1,143.26 kB`**, gzip `247.06 kB`, aviso >500 kB; CSS `54.17 kB`; `server.cjs` `295.6 kB`); latências unitárias locais *in-memory* de `1.5–13.9 ms` (`1` pedido sequencial por endpoint). | Ausência total de métricas de carga real: sem `k6`/`locust`, sem Prometheus/OpenTelemetry, sem p50/p95/p99 concorrente, sem benchmark FTS (10k–100k docs), sem teste de *throughput* `FOR UPDATE SKIP LOCKED` com múltiplos workers, sem medição de RPO/RTO de *backup/restore*. |
+| **Integração** | Contratos alinhados / Infra `BLOCKED` | Matriz de rotas `pep.py` (`50`/`59`), allowlists `0006..0009` coerentes em `dossiers_storage_gating.py`, `clearance_provider.py` e `staging-dossiers-acceptance`; paridade de contratos FastAPI/Express testada *offline* (`142/142`). | Sem PostgreSQL 16/PostGIS real, sem `S3`/`MinIO`, sem conectores institucionais oficiais (apenas `SIMULADO`), sem homologação de *egress* OSINT, sem `actionlint`/GitHub Actions validado e `migrate-db` travado em `0008`. |
+| **Segurança** | Arquitecturalmente forte / Prova PG16 pendente | Fail-closed por omissão em código e em `.env.example` (`SINSE-ENV-001` e `SINSE-ENV-002` concluídas; zero `assert` em `backend/app/` via `SINSE-CLEAN-002`; `0` falhas offline), triggers *append-only* (`0003`/`0005`/`0009`), *tear-line* recursiva, bloqueio de *override* de cliente e rejeição de URLs públicas em media. | Sem validação real de role PostgreSQL sem `UPDATE`/`DELETE`/`TRUNCATE`, sem `CLEARANCE_PROVIDER_ENABLED=true`, sem prova de revogação imediata em sessão multi-réplica, sem pentest externo e sem gestão de segredos HSM/Vault validada. |
+| **Desempenho mensurável** | Sem baseline de carga real | Apenas métricas locais de build e preview: `npm run build` (entry `155.68 kB` após *code-splitting* de `1,143.26 kB`; `8` JS chunks `< 500 kB`, maior `vendor-react` `430.20 kB`; CSS `54.17 kB`; `server.cjs` `295.6 kB`); latências unitárias locais *in-memory* de `1.5–13.9 ms` (`1` pedido sequencial por endpoint). | Ausência total de métricas de carga real: sem `k6`/`locust`, sem Prometheus/OpenTelemetry, sem p50/p95/p99 concorrente, sem benchmark FTS (10k–100k docs), sem teste de *throughput* `FOR UPDATE SKIP LOCKED` com múltiplos workers, sem medição de RPO/RTO de *backup/restore*. |
 
 ---
 
@@ -169,6 +169,7 @@ Este registo existe para impedir ambiguidades em apresentações institucionais,
   - **Allowlists `0009` verificadas (sem wildcard):** `backend/app/dossiers_storage_gating.py` (`0006..0009`) e `backend/app/clearance_provider.py` (`0001`, `0004..0009`) alinham com o head linear `0009_watchlists_outbox` (mantendo `DOSSIERS_STORAGE_ENABLED=false`, `CLEARANCE_PROVIDER_ENABLED=false` e `migrate-db` em `0008_role_permission_bootstrap`).
   - **CI remoto (evidências reportadas pelo utilizador):** `SINSE CI/CD #146` (commit `ca6d103`, branch `main`, `SUCCESS` em `2m 02s`) e `SINSE CI/CD #147` (commit `2cf017c`, `SUCCESS`) — gates automatizados aprovados, incluindo testes offline, PG16 efémero com simulação de lease em watchlists (`scripts/verify_watchlists_pg16.sh`) e integridade das migrações `0001–0009`.
   - **Ensaio manual isolado de staging preparado:** `scripts/verify_watchlists_0009_staging.sh` (validado offline por `test_watchlists_0009_staging_script.py`) e job manual `staging-watchlists-0009-acceptance` em `.github/workflows/ci.yml` (`run_staging_watchlists_0009=false` por omissão; `migrate-db` permanece travado em `0008_role_permission_bootstrap`).
+  - **Saneamento local P0 (`2026-12-31`):** `enqueue_alert_with_outbox` em `backend/app/watchlists/infrastructure/adapters/sqlalchemy_repository.py` endurecido com savepoint (`begin_nested`) para reverter `WATCHLIST_ALERT_ENQUEUED` em conflito de deduplicação, `RETURNING id`, `populate_existing=True`, remoção de `rowcount == 0`/`assert alert is not None` e tratamento estruturado de `IntegrityError`/`_CreateConflictRetry` (`WATCHLIST_ALERT_CONFLICT`); coberto por `test_enqueue_alert_with_outbox_conflict_and_savepoint_rollback` (`backend/tests/test_watchlists_persistence.py`).
   - Staging / Produção / `migrate-db`: `NOT_EXECUTED_IN_SANDBOX` (aguarda execução humana de `staging-watchlists-0009-acceptance` e aprovação antes de alinhar `migrate-db`).
 - **Dependências:** Base obrigatória para `TD-10` e promoção operacional de Watchlists.
 
@@ -338,7 +339,7 @@ Este registo existe para impedir ambiguidades em apresentações institucionais,
 | **`TD-17`** | Ambiente analítico integrado | Capacidade | `IMPLEMENTADO` (parcial — painéis isolados) | Shell de 4 zonas com painéis separados (`src/components/SearchWindowBody.tsx`, `CorrelationPanel.tsx`, `DossiersWorkspacePanel.tsx`, `GeoSituationalPanel.tsx`, `WatchlistsPanel.tsx`, `ConnectorsPanel.tsx`). | Falta ambiente unificado para cruzar dados estruturados, documentos, relações e tempo sem perder contexto. | Caso de teste vai de pesquisa → fontes → relações → cronologia com filtros combinados e agregações, preservando proveniência e permissões. |
 | **`TD-18`** | Actualização contínua e fluxos de dados | Evidência | `IMPLEMENTADO` (parcial) / `BLOCKED` | Polling incremental de Watchlists com cursor, `watchlist_outbox`, `OsintLruCache`, `GlobalRateLimiter` e `OsintCircuitBreaker` em `backend/app/connectors/osint_providers.py`. | Conectores e outbox não comprovam ingestão contínua, medição de atraso nem gestão de eventos repetidos ou fora de ordem em ambiente real. | Latência alteração→disponibilidade medida, com reconciliação e recuperação após interrupções. |
 | **`TD-19`** | Colaboração e contexto partilhado | Maturidade | `IMPLEMENTADO` (parcial) / `BLOCKED` | Compartimentos RBAC/ABAC (`dossier_required_compartments`, `media_asset_compartments`), `acknowledgement_note` (alertas) e `note` (atestações multimédia). | Falta passagem consistente de contexto, histórico de alterações, notas e partilha governada entre perfis. | Perfis distintos continuam o mesmo fluxo autorizado sem reconstruir contexto nem aceder fora do seu nível. |
-| **`TD-20`** | Escalabilidade, observabilidade e operação | Evidência | `IMPLEMENTADO` (parcial) / `BLOCKED` | Endpoint `GET /api/health` (`backend/app/main.py`), `npm run build` (`dist/assets/index-BTTuX6ty.js` `1,143.26 kB` / gzip `247.06 kB`, aviso >500 kB) e probes locais `1.5–13.9 ms` sem carga. Sem Prometheus/OpenTelemetry, `k6`/`locust` ou métricas p95. | Testes offline e latência local em preview não comprovam carga real, concorrência, SLOs, alertas nem recuperação. | Ensaios com volume representativo, latência p95 medida, code-splitting avaliado, backup/restore reproduzível e procedimentos de actualização validados. |
+| **`TD-20`** | Escalabilidade, observabilidade e operação | Evidência | `IMPLEMENTADO` (parcial) / `BLOCKED` | Endpoint `GET /api/health` (`backend/app/main.py`), `npm run build` com *code-splitting* (entry `155.68 kB`, `8` JS chunks `< 500 kB`, maior `430.20 kB`) e probes locais `1.5–13.9 ms` sem carga. Sem Prometheus/OpenTelemetry, `k6`/`locust` ou métricas p95. | Testes offline e latência local em preview não comprovam carga real, concorrência, SLOs, alertas nem recuperação. | Ensaios com volume representativo, latência p95 medida, backup/restore reproduzível e procedimentos de actualização validados. |
 
 ### Sequência Recomendada (Prova Integrada de Maturidade)
 1. Ingerir documentos e registos heterogéneos preservando origem, data, versão e classificação.
@@ -352,7 +353,7 @@ Este registo existe para impedir ambiguidades em apresentações institucionais,
 
 ## 4. Matriz de Rastreabilidade (`TD-01` a `TD-20`)
 
-> **Legenda de evidências (`2026-12-29`):** `OFFLINE_OK` = aprovado integralmente via `bash scripts/verify_offline.sh` (`[1/9]..[9/9]`, **`exit 0`**: `tsc`, `npm test` `138/138`, `compileall`, `317` testes Python com `0` falhas e `3` ignorados, `load_demo_seed --mode dry-run`, `bash -n scripts/*.sh` `11/11`, integridade de caminhos, `build_execution_index.py --check` e `npm run build`). `NOT_EXECUTED_IN_SANDBOX` = script/job preparado, mas sem execução PostgreSQL 16, PostGIS, staging ou produção neste ambiente (`NO_REMOTE_ACCESS_IN_SANDBOX`).
+> **Legenda de evidências (`2026-12-31`):** `OFFLINE_OK` = aprovado integralmente via `bash scripts/verify_offline.sh` (`[1/10]..[10/10]`, **`exit 0`**: `tsc`, `npm test` `142/142`, `compileall`, `361` testes Python com `0` falhas e `3` ignorados, `load_demo_seed --mode dry-run`, `bash -n scripts/*.sh` `12/12`, integridade de caminhos, `build_execution_index.py --check`, `npm run build` e orçamento JS `< 500 kB`). `NOT_EXECUTED_IN_SANDBOX` = script/job preparado, mas sem execução PostgreSQL 16, PostGIS, staging ou produção neste ambiente (`NO_REMOTE_ACCESS_IN_SANDBOX`).
 
 | ID | Módulos Reais | Endpoints (FastAPI / Preview) | Persistência / Migração | Testes Automatizados (Offline) | Evidências & Scripts / CI |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -375,7 +376,7 @@ Este registo existe para impedir ambiguidades em apresentações institucionais,
 | **`TD-17`** | `src/components/AppShell.tsx`, `MobileShell.tsx`, `SearchWindowBody.tsx`, `CorrelationPanel.tsx`, `DossiersWorkspacePanel.tsx`, `GeoSituationalPanel.tsx`, `WatchlistsPanel.tsx`, `ConnectorsPanel.tsx` | Combinação de `/api/search`, `/api/metadata/correlate`, `/api/dossiers*`, `/api/geo/catalog`, `/api/watchlists*`, `/api/connectors*` | Fragmentada entre módulos (`0002`, `0006`, `0007`, `0009`, rascunho `geo`) | `backend/tests/test_integrated_journey_e2e.py`, `test_analytical_e2e_runtime.py`, `tests/analytical-e2e-http.test.ts`, `tests/pipeline-e2e-wiring.test.ts`, `tests/mobile-shell.test.ts` | `OFFLINE_OK` (percurso integrado offline validado; painéis separados na UI). Fluxo analítico unificado multi-domínio sem perda de contexto: por construir. |
 | **`TD-18`** | `backend/app/watchlists/worker.py`, `connectors/osint_providers.py`, `src/components/WatchlistsPanel.tsx` | `GET /api/watchlists/alerts` (polling/cursor), `POST /api/connectors/osint/{provider_id}/query` | `0009_watchlists_outbox` (`watchlist_outbox`, `watchlist_alerts`) + cache LRU em memória | `backend/tests/test_watchlists_persistence.py`, `test_osint_providers.py`, `tests/watchlists-api.test.ts` | `OFFLINE_OK` (parcial). Latência ponta-a-ponta e ingestão contínua real: `NOT_EXECUTED_IN_SANDBOX`. |
 | **`TD-19`** | `backend/app/models.py`, `authz_abac.py`, `dossiers.py`, `watchlists/domain.py`, `src/components/AdminConsoleView.tsx` | `POST /api/dossiers/{dossier_id}/compartments`, `POST /api/watchlists/alerts/{alert_id}/ack`, `GET /api/access/roles` | `0006` (`dossier_required_compartments`), `0007` (`media_asset_compartments`, `media_asset_attestations.note`), `0009` (`watchlist_alerts.acknowledgement_note`) | `backend/tests/test_dossiers_b1.py`, `test_watchlists_persistence.py`, `tests/admin-console-routing.test.ts`, `tests/operational-scope-hardening.test.ts` | `OFFLINE_OK` (parcial: notas/compartimentos). Handoff colaborativo multi-perfil completo: ausente. |
-| **`TD-20`** | `backend/app/main.py` (`/api/health`, `/api/system/status`), `scripts/verify_*.sh`, `.github/workflows/ci.yml` | `GET /api/health`, `GET /api/system/status` | Sem tabelas de métricas/SLO nem Prometheus/OpenTelemetry/`k6`/`locust` | `backend/tests/test_ci_postgis_and_fastapi_readiness.py`, `test_staging_homologation_scripts.py`, `test_security_hardening_regressions.py`, `tests/server-security.test.ts`, `tests/cors-credentials-contract.test.ts` | `OFFLINE_OK` + build (`dist/assets/index-BTTuX6ty.js` `1,143.26 kB`, aviso >500 kB) + probes preview `1.5–13.9 ms` sem carga. `scripts/verify_rollback_503_ephemeral.sh`, `verify_staging_homologation.sh`, `verify_migrations_0005_dryrun.sh`, carga p95 e backup/restore real: `NOT_EXECUTED_IN_SANDBOX`. |
+| **`TD-20`** | `backend/app/main.py` (`/api/health`, `/api/system/status`), `scripts/verify_*.sh`, `.github/workflows/ci.yml` | `GET /api/health`, `GET /api/system/status` | Sem tabelas de métricas/SLO nem Prometheus/OpenTelemetry/`k6`/`locust` | `backend/tests/test_ci_postgis_and_fastapi_readiness.py`, `test_staging_homologation_scripts.py`, `test_security_hardening_regressions.py`, `tests/server-security.test.ts`, `tests/cors-credentials-contract.test.ts` | `OFFLINE_OK` + build (`8` JS chunks `< 500 kB`, entry `155.68 kB`, maior `430.20 kB`) + probes preview `1.5–13.9 ms` sem carga. `scripts/verify_rollback_503_ephemeral.sh`, `verify_staging_homologation.sh`, `verify_migrations_0005_dryrun.sh`, carga p95 e backup/restore real: `NOT_EXECUTED_IN_SANDBOX`. |
 
 ---
 
@@ -539,6 +540,92 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
       ],
       "completion_criterion": "README.md reflecte fielmente a cadeia Alembic activa 0001..0009 sem caminhos inexistentes.",
       "next_step": "Concluída localmente e alinhada com backend/alembic/versions."
+    },
+    {
+      "id": "SINSE-ENV-002",
+      "title": "Defaults fail-closed de WATCHLIST_WORKER_ENABLED e variáveis Watchlists em .env.example",
+      "priority": "P1",
+      "owner": "agente",
+      "execution_domain": "env",
+      "strategic_profile": { "operational_impact": 4, "risk": 4, "effort": 1 },
+      "state": "CONCLUIDA",
+      "operational_required": false,
+      "approved_for_autopilot": true,
+      "depends_on": [],
+      "human_blockers": [],
+      "implementation_criteria": [
+        { "id": "I1", "description": "WATCHLIST_WORKER_ENABLED passa a default fail-closed ('false') com validação finita/positiva de WATCHLIST_WORKER_POLL_SECONDS em backend/app/main.py", "weight": 2, "done": true },
+        { "id": "I2", "description": "Documentar WATCHLIST_WORKER_ENABLED, WATCHLIST_WORKER_POLL_SECONDS e STAGING_WATCHLISTS_DATABASE_URL em .env.example sem segredos", "weight": 1, "done": true }
+      ],
+      "validation_criteria": [
+        { "id": "V1", "description": "Teste unitário offline test_watchlist_worker_env_defaults_fail_closed_and_env_example aprovado", "weight": 1, "done": true },
+        { "id": "V2", "description": "bash scripts/verify_offline.sh fecha com exit 0", "weight": 1, "done": true }
+      ],
+      "completion_criterion": "Worker de Watchlists permanece desligado por omissão e as 3 variáveis constam em .env.example com defaults fail-closed.",
+      "next_step": "Concluída localmente com verify_offline.sh exit 0."
+    },
+    {
+      "id": "SINSE-CLEAN-001",
+      "title": "Rever rascunho schemas/migrations_draft/0004_abac_clearance.sql (preservado como referência activa)",
+      "priority": "P2",
+      "owner": "agente",
+      "execution_domain": "migrations-cleanup",
+      "strategic_profile": { "operational_impact": 2, "risk": 3, "effort": 1 },
+      "state": "CONCLUIDA",
+      "operational_required": false,
+      "approved_for_autopilot": true,
+      "depends_on": [],
+      "human_blockers": [],
+      "implementation_criteria": [
+        { "id": "I1", "description": "Referências auditadas: ficheiro preservado intencionalmente por ser lido por test_clearance_provider.py:590, test_alembic_chain_candidate.py:12, scripts/verify_migrations_0004_dryrun.sh:108, ADR-0001 e README.md", "weight": 1, "done": true }
+      ],
+      "validation_criteria": [
+        { "id": "V1", "description": "bash scripts/verify_offline.sh fecha com exit 0 preservando migrações 0001..0009 e contratos de referência", "weight": 1, "done": true }
+      ],
+      "completion_criterion": "Decisão auditada e registada sem quebrar testes, scripts dry-run ou migrações 0001..0009.",
+      "next_step": "Concluída (preservado como fonte SQL de referência sob ADR-0001; não remover sem migrar os testes e scripts que o lêem)."
+    },
+    {
+      "id": "SINSE-CLEAN-002",
+      "title": "Substituir assert ... is not None por erros de domínio em adaptadores/repositórios de runtime",
+      "priority": "P2",
+      "owner": "agente",
+      "execution_domain": "persistence-hardening",
+      "strategic_profile": { "operational_impact": 3, "risk": 4, "effort": 2 },
+      "state": "CONCLUIDA",
+      "operational_required": false,
+      "approved_for_autopilot": true,
+      "depends_on": [],
+      "human_blockers": [],
+      "implementation_criteria": [
+        { "id": "I1", "description": "Substituir asserts em postgis_repository.py:499, dossiers_triage_repository.py:676,1451,1591, dossiers_triage_ports.py:351, domain.py:174 e media/vertical_slice.py:746 por excepções/retornos explícitos", "weight": 2, "done": true }
+      ],
+      "validation_criteria": [
+        { "id": "V1", "description": "Testes unitários cobrindo zero asserts em backend/app e bash scripts/verify_offline.sh exit 0", "weight": 1, "done": true }
+      ],
+      "completion_criterion": "Zero asserts de validação de runtime em backend/app e testes offline verdes.",
+      "next_step": "Concluída localmente com verify_offline.sh exit 0."
+    },
+    {
+      "id": "SINSE-DOC-002",
+      "title": "Alinhar métricas históricas na prosa de docs/TECHNOLOGY_DEBT_REGISTER.md com verify_offline.sh",
+      "priority": "P2",
+      "owner": "agente",
+      "execution_domain": "docs",
+      "strategic_profile": { "operational_impact": 2, "risk": 2, "effort": 1 },
+      "state": "CONCLUIDA",
+      "operational_required": false,
+      "approved_for_autopilot": true,
+      "depends_on": [],
+      "human_blockers": [],
+      "implementation_criteria": [
+        { "id": "I1", "description": "Actualizar contagens antigas ([1/9]..[9/9], 138/138, 317, 1,143.26 kB, 11/11) para o estado actual de verify_offline.sh [1/10]..[10/10]", "weight": 1, "done": true }
+      ],
+      "validation_criteria": [
+        { "id": "V1", "description": "python3 scripts/build_execution_index.py --check e verify_offline.sh exit 0", "weight": 1, "done": true }
+      ],
+      "completion_criterion": "Prosa de docs/TECHNOLOGY_DEBT_REGISTER.md consistente com os números reais do pipeline offline.",
+      "next_step": "Concluída localmente com verify_offline.sh [1/10]..[10/10] exit 0."
     },
     {
       "id": "TD-01",

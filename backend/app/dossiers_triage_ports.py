@@ -348,7 +348,8 @@ def build_discarded_payload_envelope(
         redacted_iso = utc_now_iso()
     else:
         dt = validate_utc_datetime(redacted_at_utc, "redacted_at_utc", allow_none=False)
-        assert dt is not None
+        if dt is None:
+            raise DossierTriageValidationError("redacted_at_utc é obrigatório.")
         redacted_iso = dt.isoformat().replace("+00:00", "Z")
     envelope = {
         "redacted": True,

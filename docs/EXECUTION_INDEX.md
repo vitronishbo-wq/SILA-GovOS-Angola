@@ -11,12 +11,12 @@
 
 ## Resumo de Estado
 
-- **Total de tarefas:** 23
+- **Total de tarefas:** 27
 - **Tarefas elegíveis integrais (prontas de ponta a ponta):** 0
 - **Fatias locais acionáveis (`local_work_slices` OPEN sem bloqueio local):** 0 (total declaradas: 12, concluídas: 9)
 - **Tarefas bloqueadas operacionalmente (não podem ir a `CONCLUIDA`/`VALIDADA_REAL`):** 20 *(inclui `BLOQUEADA_HUMANO` + tarefas `IMPLEMENTADA`/`VALIDADA_LOCALMENTE` com dependências/validações externas pendentes)*
 - **Reabertas por regressão (`REABERTA`):** 0
-- **Concluídas (`CONCLUIDA`):** 3
+- **Concluídas (`CONCLUIDA`):** 7
 - **Validadas em ambiente real (`VALIDADA_REAL`):** 0
 
 | Estado | Contagem |
@@ -28,7 +28,7 @@
 | `VALIDADA_LOCALMENTE` | 0 |
 | `VALIDADA_CI` | 2 |
 | `VALIDADA_REAL` | 0 |
-| `CONCLUIDA` | 3 |
+| `CONCLUIDA` | 7 |
 | `REABERTA` | 0 |
 
 ---
@@ -116,6 +116,7 @@
 | `TD-03` | `SINSE-VAL-001` | Persistência PostgreSQL 16 e migração Watchlists 0009 | `P0` | `misto` | `VALIDADA_CI` | `80%` | `60%` | `BLOQUEADA` | — |
 | `TD-04` | — | Armazenamento durável de documentos e multimédia | `P0` | `misto` | `BLOQUEADA_HUMANO` | `25%` | `25%` | `BLOQUEADA` | — |
 | `TD-06` | — | Provider de clearance e ciclo de vida de operadores | `P0` | `misto` | `BLOQUEADA_HUMANO` | `50%` | `25%` | `BLOQUEADA` | — |
+| `SINSE-ENV-002` | — | Defaults fail-closed de WATCHLIST_WORKER_ENABLED e variáveis Watchlists em .env.example | `P1` | `agente` | `CONCLUIDA` | `100%` | `100%` | `PRONTA` | — |
 | `TD-01` | — | OCR: reconhecimento de texto em imagens e PDFs digitalizados | `P1` | `misto` | `BLOQUEADA_HUMANO` | `25%` | `25%` | `BLOQUEADA` | `TD-04`, `TD-11` |
 | `TD-02` | — | STT: transcrição de áudio e vídeo | `P1` | `misto` | `BLOQUEADA_HUMANO` | `25%` | `25%` | `BLOQUEADA` | `TD-04`, `TD-10`, `TD-11` |
 | `TD-05` | — | Conectores e fontes externas reais / OSINT | `P1` | `misto` | `BLOQUEADA_HUMANO` | `50%` | `25%` | `BLOQUEADA` | — |
@@ -123,7 +124,10 @@
 | `TD-11` | — | Pesquisa documental indexada (FTS PostgreSQL) e exploração | `P1` | `misto` | `BLOQUEADA_HUMANO` | `75%` | `50%` | `BLOQUEADA` | — |
 | `TD-12` | — | Briefings PDF, dossiers e divulgação controlada | `P1` | `misto` | `BLOQUEADA_HUMANO` | `67%` | `25%` | `BLOQUEADA` | `TD-03`, `TD-04`, `TD-06` |
 | `TD-20` | — | Escalabilidade, observabilidade, code-splitting e operação | `P1` | `misto` | `IMPLEMENTADA` | `50%` | `25%` | `BLOQUEADA` | `TD-03` |
+| `SINSE-CLEAN-001` | — | Rever rascunho schemas/migrations_draft/0004_abac_clearance.sql (preservado como referência activa) | `P2` | `agente` | `CONCLUIDA` | `100%` | `100%` | `PRONTA` | — |
+| `SINSE-CLEAN-002` | — | Substituir assert ... is not None por erros de domínio em adaptadores/repositórios de runtime | `P2` | `agente` | `CONCLUIDA` | `100%` | `100%` | `PRONTA` | — |
 | `SINSE-DOC-001` | — | Corrigir referência obsoleta a versions_candidate em README.md | `P2` | `agente` | `CONCLUIDA` | `100%` | `100%` | `PRONTA` | — |
+| `SINSE-DOC-002` | — | Alinhar métricas históricas na prosa de docs/TECHNOLOGY_DEBT_REGISTER.md com verify_offline.sh | `P2` | `agente` | `CONCLUIDA` | `100%` | `100%` | `PRONTA` | — |
 | `TD-07` | — | GEO, PostGIS e dados oficiais IGCA | `P2` | `misto` | `BLOQUEADA_HUMANO` | `50%` | `25%` | `BLOQUEADA` | `TD-03` |
 | `TD-08` | — | Resolução de entidades e correlação inteligente | `P2` | `misto` | `IMPLEMENTADA` | `100%` | `25%` | `BLOQUEADA` | — |
 | `TD-09` | — | Grafo de entidades e análise de relações | `P2` | `agente` | `IMPLEMENTADA` | `50%` | `33%` | `BLOQUEADA` | `TD-03`, `TD-06` |
@@ -150,5 +154,5 @@
 ## Ordem Topológica (DAG Acíclico Verificado)
 
 ```text
-SINSE-DOC-001 -> SINSE-ENV-001 -> SINSE-GOV-001 -> TD-03 -> TD-04 -> TD-05 -> TD-06 -> TD-07 -> TD-08 -> TD-09 -> TD-10 -> TD-11 -> TD-01 -> TD-02 -> TD-12 -> TD-13 -> TD-14 -> TD-15 -> TD-16 -> TD-17 -> TD-18 -> TD-19 -> TD-20
+SINSE-CLEAN-001 -> SINSE-CLEAN-002 -> SINSE-DOC-001 -> SINSE-DOC-002 -> SINSE-ENV-001 -> SINSE-ENV-002 -> SINSE-GOV-001 -> TD-03 -> TD-04 -> TD-05 -> TD-06 -> TD-07 -> TD-08 -> TD-09 -> TD-10 -> TD-11 -> TD-01 -> TD-02 -> TD-12 -> TD-13 -> TD-14 -> TD-15 -> TD-16 -> TD-17 -> TD-18 -> TD-19 -> TD-20
 ```

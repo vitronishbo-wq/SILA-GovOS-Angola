@@ -700,6 +700,24 @@ class SecurityHardeningRegressionTests(unittest.TestCase):
         py_roles = {role_id: set(perms) for role_id, (_label, perms) in ROLE_MATRIX.items()}
         self.assertEqual(node_roles, py_roles)
 
+    def test_zero_runtime_asserts_in_backend_app(self) -> None:
+        from app.domain import _valid_window_bounds
+        from app.dossiers_triage_ports import DossierTriageValidationError, build_discarded_payload_envelope
+
+        app_dir = ROOT / "backend" / "app"
+        assert_hits: list[str] = []
+        for py_file in sorted(app_dir.rglob("*.py")):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Assert):
+                    rel = py_file.relative_to(ROOT).as_posix()
+                    assert_hits.append(f"{rel}:{node.lineno}")
+        self.assertEqual(assert_hits, [], f"Unexpected runtime asserts in backend/app: {assert_hits}")
+
+        self.assertIsNone(_valid_window_bounds(None, None))
+        with self.assertRaises(DossierTriageValidationError):
+            build_discarded_payload_envelope({"k": "v"}, redacted_at_utc="not-a-timestamp")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -743,7 +743,8 @@ class MediaVerticalSliceController:
 
     def _read_state_unlocked(self) -> dict[str, Any]:
         if self._state_path is None:
-            assert self._mem_state is not None
+            if self._mem_state is None:
+                raise RuntimeError("Estado em memória do repositório multimédia não inicializado.")
             return self._mem_state
         primary = self._try_load_state_file(self._state_path)
         if primary is not None:
