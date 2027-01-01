@@ -547,11 +547,19 @@ class TestG3ArchitectureAndSqlDraft(unittest.TestCase):
                     self.assertNotIn(root, _FORBIDDEN_IMPORTS, msg=f"{path}: forbidden import {node.module}")
 
     def test_sql_draft_0009_structure_and_safety_constraints(self) -> None:
+        import re
+
         sql_path = REPO_ROOT / "schemas" / "migrations_draft" / "0009_geo_postgis_foundation.sql"
         text = sql_path.read_text(encoding="utf-8")
-        self.assertIn("0009_geo_postgis_foundation", text)
-        self.assertIn("0008_role_permission_bootstrap", text)
+        self.assertIn("0009_geo_postgis_foundation.sql", text)
+        self.assertIn("revision       = '0010_geo_postgis_foundation'", text)
+        self.assertIn("down_revision  = '0009_watchlists_outbox'", text)
+        self.assertNotIn("revision       = '0009_geo_postgis_foundation'", text)
+        self.assertNotIn("down_revision  = '0008_role_permission_bootstrap'", text)
+        self.assertIn("0010_search_fts_pg16.sql", text)
         self.assertIn("RASCUNHO NÃO-APLICADO", text)
+        self.assertIn("BEGIN;", text)
+        self.assertIn("COMMIT;", text)
         self.assertIn("CREATE EXTENSION IF NOT EXISTS postgis;", text)
         self.assertIn("CREATE SCHEMA IF NOT EXISTS geo_ref;", text)
         self.assertIn("CREATE SCHEMA IF NOT EXISTS geo_ops;", text)
@@ -560,10 +568,63 @@ class TestG3ArchitectureAndSqlDraft(unittest.TestCase):
         self.assertIn("USING GIST (geom)", text)
         self.assertIn("ON DELETE RESTRICT", text)
         self.assertNotIn("CASCADE", text.upper())
+        self.assertIn("CHECK (origin <> 'SYNTHETIC_DEMO' OR is_synthetic = TRUE)", text)
         self.assertIn("is_authoritative_jurisdiction", text)
         self.assertIn("OFFICIAL_IGCA", text)
         self.assertIn("geo_ref_ro", text)
         self.assertIn("geo_ops_rw", text)
+
+        rev_match = re.search(r"revision\s*=\s*'([^']+)'", text)
+        down_match = re.search(r"down_revision\s*=\s*'([^']+)'", text)
+        self.assertIsNotNone(rev_match)
+        self.assertIsNotNone(down_match)
+        rev = rev_match.group(1) if rev_match else ""
+        down = down_match.group(1) if down_match else ""
+        self.assertNotEqual(rev, "0009_watchlists_outbox")
+        self.assertEqual(down, "0009_watchlists_outbox")
+        self.assertLessEqual(len(rev), 32)
+        self.assertLessEqual(len(down), 32)
+
+    def test_geo_draft_remains_unpromoted_and_flags_fail_closed(self) -> None:
+        versions_dir = REPO_ROOT / "backend" / "alembic" / "versions"
+        geo_promoted = [p.name for p in versions_dir.glob("*geo_postgis*")]
+        self.assertEqual(geo_promoted, [], f"Draft Geo não deve estar em alembic/versions: {geo_promoted}")
+
+        env_example = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
+        self.assertIn("GEO_ENABLED=false", env_example)
+        self.assertIn("GEO_JURISDICTION_ENABLED=false", env_example)
+        self.assertIn("GEO_SOURCE_STATUS=PROVISIONAL_DERIVED", env_example)
+
+        render_yaml = (REPO_ROOT / "render.yaml").read_text(encoding="utf-8")
+        self.assertIn("GEO_SOURCE_STATUS", render_yaml)
+        self.assertIn("PROVISIONAL_DERIVED", render_yaml)
+        self.assertIn("GEO_JURISDICTION_ENABLED", render_yaml)
+
+        # Verify Settings GEO_* defaults via AST (offline sandbox runs without pydantic).
+        config_path = REPO_ROOT / "backend" / "app" / "config.py"
+        tree = ast.parse(config_path.read_text(encoding="utf-8"), filename=str(config_path))
+        settings_defaults: dict[str, object] = {}
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef) and node.name == "Settings":
+                for item in node.body:
+                    if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
+                        if item.target.id.startswith("geo_") and item.value is not None:
+                            settings_defaults[item.target.id] = ast.literal_eval(item.value)
+
+        self.assertIs(settings_defaults.get("geo_enabled"), False)
+        self.assertIs(settings_defaults.get("geo_catalog_enabled"), False)
+        self.assertIs(settings_defaults.get("geo_visual_projection_enabled"), False)
+        self.assertIs(settings_defaults.get("geo_jurisdiction_enabled"), False)
+        self.assertIs(settings_defaults.get("geo_external_tiles_enabled"), False)
+        self.assertIs(settings_defaults.get("geo_gps_capture_enabled"), False)
+        self.assertEqual(settings_defaults.get("geo_source_status"), "PROVISIONAL_DERIVED")
+
+        from app.geo.config import GeoConfigInput
+
+        geo_defaults = GeoConfigInput()
+        self.assertFalse(geo_defaults.geo_enabled)
+        self.assertFalse(geo_defaults.geo_jurisdiction_enabled)
+        self.assertEqual(geo_defaults.geo_source_status, "PROVISIONAL_DERIVED")
 
     @staticmethod
     def _translate_named_params_to_psycopg(sql: str) -> str:

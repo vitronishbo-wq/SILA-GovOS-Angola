@@ -42,6 +42,11 @@ from ...domain import (
     validate_identifier,
     validate_keywords,
 )
+from ...metrics import (
+    OutboxMetricRecord,
+    QueueAlertThresholds,
+    compute_outbox_metrics,
+)
 from ...ports import WatchlistRepository
 
 
@@ -1287,4 +1292,74 @@ class SqlAlchemyWatchlistRepository(WatchlistRepository):
             "deduplicatedCount": deduplicated_count,
             "createdAlerts": created_alerts,
         }
+
+    def collect_outbox_metrics_snapshot(
+        self,
+        *,
+        limit: int = 5000,
+        thresholds: QueueAlertThresholds | None = None,
+        observed_at_utc: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Read-only bounded snapshot of watchlist_outbox operational metadata.
+
+        Reads strictly non-sensitive scheduling/status columns (never payload_json,
+        idempotency_key, or error details) and flags truncation honestly.
+        """
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise WatchlistDomainError("limit de métricas da outbox deve ser inteiro >= 1.")
+        safe_limit = min(10000, limit)
+        now_dt = observed_at_utc if observed_at_utc is not None else _utc_now()
+        if now_dt.tzinfo is None:
+            now_dt = now_dt.replace(tzinfo=timezone.utc)
+        observed_iso = now_dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+        def _dt_to_iso(val: datetime | None) -> str | None:
+            if val is None:
+                return None
+            aware = val.replace(tzinfo=timezone.utc) if val.tzinfo is None else val.astimezone(timezone.utc)
+            return aware.isoformat().replace("+00:00", "Z")
+
+        with self._session_factory() as session:
+            stmt = (
+                select(
+                    WatchlistOutboxModel.id,
+                    WatchlistOutboxModel.status,
+                    WatchlistOutboxModel.created_at_utc,
+                    WatchlistOutboxModel.attempt_count,
+                    WatchlistOutboxModel.locked_by,
+                    WatchlistOutboxModel.lease_expires_at_utc,
+                    WatchlistOutboxModel.delivered_at_utc,
+                    WatchlistOutboxModel.dead_lettered_at_utc,
+                )
+                .order_by(WatchlistOutboxModel.created_at_utc.asc(), WatchlistOutboxModel.id.asc())
+                .limit(safe_limit + 1)
+            )
+            rows = list(session.execute(stmt).all())
+
+        truncated = len(rows) > safe_limit
+        bounded_rows = rows[:safe_limit]
+        records = [
+            OutboxMetricRecord(
+                id=str(row.id),
+                status=str(row.status or ""),
+                created_at_iso=_dt_to_iso(row.created_at_utc) or "",
+                attempt_count=int(row.attempt_count or 0),
+                locked_by=str(row.locked_by) if row.locked_by is not None else None,
+                lease_expires_at_iso=_dt_to_iso(row.lease_expires_at_utc),
+                delivered_at_iso=_dt_to_iso(row.delivered_at_utc),
+                dead_lettered_at_iso=_dt_to_iso(row.dead_lettered_at_utc),
+            )
+            for row in bounded_rows
+        ]
+        snapshot = compute_outbox_metrics(
+            records,
+            observed_at_iso=observed_iso,
+            thresholds=thresholds,
+        )
+        payload = snapshot.to_dict()
+        payload["sampleLimit"] = safe_limit
+        payload["sampledCount"] = len(records)
+        payload["truncated"] = truncated
+        return payload
+
 

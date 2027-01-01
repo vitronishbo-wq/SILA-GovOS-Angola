@@ -24,6 +24,8 @@ import {
   canRenderDemoFallback,
 } from '../api/demoFallback';
 import { useAccessControl } from './AccessControl';
+import { GraphExplorerPanel } from './GraphExplorerPanel';
+import { LineageProvenancePanel } from './LineageProvenancePanel';
 import type {
   CorrelationHandoffContext,
   DossierEvidenceBucket,
@@ -154,6 +156,8 @@ export function DossiersWorkspacePanel({
     tone: 'ok' | 'err';
     text: string;
   } | null>(null);
+  const [graphExplorerOpen, setGraphExplorerOpen] = useState(false);
+  const [lineagePanelOpen, setLineagePanelOpen] = useState(false);
 
   useEffect(() => {
     if (initialDossierId) {
@@ -929,6 +933,24 @@ export function DossiersWorkspacePanel({
                         {activeDossier.graph.edges.length} arestas)
                       </span>
                     </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        data-testid="toggle-lineage-panel-btn"
+                        onClick={() => setLineagePanelOpen((prev) => !prev)}
+                        className="px-1.5 py-0.5 text-[8.5px] border border-[#2d333d] text-zinc-200 bg-[#181b21] hover:bg-[#232730] rounded cursor-pointer"
+                      >
+                        {lineagePanelOpen ? 'Fechar linhagem' : 'Linhagem'}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="toggle-graph-explorer-btn"
+                        onClick={() => setGraphExplorerOpen((prev) => !prev)}
+                        className="px-1.5 py-0.5 text-[8.5px] border border-[#c9a24b]/50 text-[#e0bd6d] bg-[#c9a24b]/10 hover:bg-[#c9a24b]/20 rounded cursor-pointer"
+                      >
+                        {graphExplorerOpen ? 'Fechar explorador' : 'Explorar'}
+                      </button>
+                    </div>
                   </div>
                   <div className="p-2 space-y-2 max-h-[260px] overflow-auto sinse-scroll">
                     {activeDossier.graph.nodes.length > 0 && (
@@ -1092,6 +1114,24 @@ export function DossiersWorkspacePanel({
                   </div>
                 </div>
               </div>
+
+              {graphExplorerOpen && (
+                <GraphExplorerPanel
+                  dossier={activeDossier}
+                  selectedNodeId={selectedNodeId}
+                  onSelectNode={handleSelectNode}
+                  onSelectArtifact={handleSelectArtifact}
+                />
+              )}
+
+              {lineagePanelOpen && (
+                <LineageProvenancePanel
+                  dossier={activeDossier}
+                  viewerClearanceLevel={activeDossier.clearance_ceiling}
+                  onSelectNode={handleSelectNode}
+                  onSelectArtifact={handleSelectArtifact}
+                />
+              )}
             </div>
           )}
         </div>

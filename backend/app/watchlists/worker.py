@@ -9,13 +9,16 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Callable
+from collections import deque
+from datetime import datetime, timezone
+from typing import Any, Callable
 
 from .domain import (
     WATCHLIST_CLEARANCE_CEILING_RANK,
     ClaimedOutboxItem,
     WorkerCycleResult,
 )
+from .metrics import merge_worker_cycle_results
 from .ports import AlertDeliverySink, WatchlistRepository
 
 logger = logging.getLogger("sinse.watchlists.worker")
@@ -166,6 +169,7 @@ class WatchlistWorkerRunner:
         *,
         poll_interval_seconds: float = 5.0,
         schema_missing_backoff_seconds: float = 60.0,
+        metrics_window_size: int = 100,
     ) -> None:
         self._worker = worker
         self._poll_interval = max(1.0, min(60.0, float(poll_interval_seconds)))
@@ -180,10 +184,53 @@ class WatchlistWorkerRunner:
         self.schema_missing = False
         self._schema_missing_logged = False
         self.last_error: str | None = None
+        self._telemetry_lock = threading.Lock()
+        self._recent_cycles: deque[WorkerCycleResult] = deque(
+            maxlen=max(1, min(1000, int(metrics_window_size)))
+        )
+        self._total_cycles = 0
+        self._total_claimed = 0
+        self._total_delivered = 0
+        self._total_retried = 0
+        self._total_dead_lettered = 0
+        self._total_blocked = 0
+        self._consecutive_failures = 0
+        self._last_cycle_at_iso: str | None = None
+        self._last_error_type: str | None = None
 
     @property
     def is_running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
+
+    def get_telemetry_snapshot(self) -> dict[str, Any]:
+        """Return thread-safe operational counters without raw payloads or exception text."""
+        with self._telemetry_lock:
+            recent_snapshot = list(self._recent_cycles)
+            totals = {
+                "cycles": self._total_cycles,
+                "claimed": self._total_claimed,
+                "delivered": self._total_delivered,
+                "retried": self._total_retried,
+                "deadLettered": self._total_dead_lettered,
+                "blocked": self._total_blocked,
+            }
+            consecutive_failures = self._consecutive_failures
+            last_cycle_at = self._last_cycle_at_iso
+            last_error_type = self._last_error_type
+            window_size = self._recent_cycles.maxlen or 0
+        return {
+            "isRunning": self.is_running,
+            "startupRecoveryCompleted": self.startup_recovery_completed,
+            "schemaReady": self.schema_ready,
+            "schemaMissing": self.schema_missing,
+            "pollIntervalSeconds": self._poll_interval,
+            "consecutiveFailures": consecutive_failures,
+            "lastCycleAt": last_cycle_at,
+            "lastErrorType": last_error_type,
+            "rollingWindowSize": window_size,
+            "totals": totals,
+            "recentWindow": merge_worker_cycle_results(recent_snapshot),
+        }
 
     def start(self) -> None:
         if self.is_running:
@@ -203,16 +250,33 @@ class WatchlistWorkerRunner:
             self._thread = None
 
     def _run_cycle_once(self) -> float:
+        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         try:
-            self._worker.run_once()
+            cycle_result = self._worker.run_once()
             self.startup_recovery_completed = True
             self.schema_ready = True
             self.schema_missing = False
             self._schema_missing_logged = False
             self.last_error = None
+            with self._telemetry_lock:
+                self._last_cycle_at_iso = now_iso
+                self._consecutive_failures = 0
+                self._last_error_type = None
+                if isinstance(cycle_result, WorkerCycleResult):
+                    self._recent_cycles.append(cycle_result)
+                    self._total_cycles += 1
+                    self._total_claimed += int(cycle_result.claimed)
+                    self._total_delivered += int(cycle_result.delivered)
+                    self._total_retried += int(cycle_result.retried)
+                    self._total_dead_lettered += int(cycle_result.dead_lettered)
+                    self._total_blocked += int(cycle_result.blocked)
             return self._poll_interval
         except Exception as exc:  # noqa: BLE001 — keep background runner alive and surface error
             self.last_error = f"{type(exc).__name__}: {exc}"
+            with self._telemetry_lock:
+                self._last_cycle_at_iso = now_iso
+                self._consecutive_failures += 1
+                self._last_error_type = type(exc).__name__
             if _is_missing_watchlist_schema_error(exc):
                 self.schema_ready = False
                 self.schema_missing = True

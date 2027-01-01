@@ -218,10 +218,18 @@ class AlembicChainAndCandidateTest(unittest.TestCase):
         self.assertIn("ON CONFLICT (role_id, permission) DO NOTHING", src)
         self.assertNotIn("DELETE FROM roles", src)
         self.assertNotIn("CASCADE", src.upper())
-        # Verify draft 0009 chains cleanly after 0008 without promoting it
-        draft_0009 = ROOT / "schemas" / "migrations_draft" / "0009_geo_postgis_foundation.sql"
-        self.assertTrue(draft_0009.is_file())
-        self.assertIn("down_revision  = '0008_role_permission_bootstrap'", draft_0009.read_text(encoding="utf-8"))
+        # Verify unpromoted Geo draft is rebased cleanly after active head 0009_watchlists_outbox
+        draft_geo = ROOT / "schemas" / "migrations_draft" / "0009_geo_postgis_foundation.sql"
+        self.assertTrue(draft_geo.is_file())
+        draft_geo_src = draft_geo.read_text(encoding="utf-8")
+        self.assertIn("revision       = '0010_geo_postgis_foundation'", draft_geo_src)
+        self.assertIn("down_revision  = '0009_watchlists_outbox'", draft_geo_src)
+        self.assertNotIn("revision       = '0009_geo_postgis_foundation'", draft_geo_src)
+        self.assertEqual(
+            [p.name for p in VERSIONS_DIR.glob("*geo_postgis*")],
+            [],
+            "Geo PostGIS draft must remain outside backend/alembic/versions/",
+        )
 
     def test_promoted_0004_matches_draft_sql_and_links_to_0003(self) -> None:
         self.assertTrue(ACTIVE_0004.is_file())

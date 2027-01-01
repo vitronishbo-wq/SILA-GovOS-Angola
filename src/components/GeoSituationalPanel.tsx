@@ -51,7 +51,13 @@ import {
   type SituationalOriginClass,
   type SituationalRecord,
 } from '../geo/situational';
+import {
+  buildTimelineHistogram,
+  filterRecordsByTimelineWindow,
+  type TimelineWindowState,
+} from '../geo/timeline';
 import { useAccessControl } from './AccessControl';
+import { GeoTimelineBar } from './GeoTimelineBar';
 import type {
   DossierWorkspaceRecord,
   FastApiDossierSummary,
@@ -289,7 +295,11 @@ export function GeoSituationalPanel({ onOpenWindow }: GeoSituationalPanelProps) 
   const [showMunicipalities, setShowMunicipalities] = useState(false);
   const [showUnmatched, setShowUnmatched] = useState(false);
   const [kindFilter, setKindFilter] = useState<'all' | 'triage' | 'dossier' | 'metadata'>('all');
-
+  const [timelineWindow, setTimelineWindow] = useState<TimelineWindowState>({
+    startIndex: 0,
+    endIndex: 0,
+    includeUndated: true,
+  });
   const [corrLoading, setCorrLoading] = useState(false);
   const [corrResult, setCorrResult] = useState<CorrelationResponse | null>(null);
   const [corrError, setCorrError] = useState<string | null>(null);
@@ -631,7 +641,36 @@ export function GeoSituationalPanel({ onOpenWindow }: GeoSituationalPanelProps) 
     return records.filter((r) => r.kind === kindFilter);
   }, [records, kindFilter]);
 
-  const grouped = useMemo(() => groupRecordsByProvince(filteredByKind), [filteredByKind]);
+  const timelineHistogram = useMemo(
+    () => buildTimelineHistogram(filteredByKind),
+    [filteredByKind],
+  );
+
+  // Reset timeline range to the full span whenever the underlying dataset/kind changes.
+  useEffect(() => {
+    const lastIdx = Math.max(0, timelineHistogram.buckets.length - 1);
+    setTimelineWindow((prev) => ({
+      startIndex: 0,
+      endIndex: lastIdx,
+      includeUndated: prev.includeUndated,
+    }));
+  }, [records, kindFilter, timelineHistogram.buckets.length]);
+
+  const resetTimelineWindow = useCallback(() => {
+    const lastIdx = Math.max(0, timelineHistogram.buckets.length - 1);
+    setTimelineWindow({
+      startIndex: 0,
+      endIndex: lastIdx,
+      includeUndated: true,
+    });
+  }, [timelineHistogram.buckets.length]);
+
+  const filteredRecords = useMemo(
+    () => filterRecordsByTimelineWindow(filteredByKind, timelineHistogram, timelineWindow),
+    [filteredByKind, timelineHistogram, timelineWindow],
+  );
+
+  const grouped = useMemo(() => groupRecordsByProvince(filteredRecords), [filteredRecords]);
 
   const visualMarkersByProvince = useMemo(() => {
     const out = new Map<OfficialProvinceId, ReturnType<typeof resolveObservationVisualPositions>>();
@@ -795,6 +834,16 @@ export function GeoSituationalPanel({ onOpenWindow }: GeoSituationalPanelProps) 
           ))}
         </div>
       </div>
+
+      {/* Synchronized Timeline Bar (preserves PROVISIONAL_DERIVED provenance) */}
+      <GeoTimelineBar
+        histogram={timelineHistogram}
+        windowState={timelineWindow}
+        onChangeWindow={setTimelineWindow}
+        onResetWindow={resetTimelineWindow}
+        visibleCount={filteredRecords.length}
+        totalCount={filteredByKind.length}
+      />
 
       {/* Main Split Workspace */}
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] overflow-hidden">

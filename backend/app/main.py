@@ -690,6 +690,7 @@ def system_status(request: Request):
     authenticated = False
     bootstrap_required = False
     db_reachable = False
+    can_read_jobs = False
     if SessionLocal is not None:
         db = SessionLocal()
         try:
@@ -697,18 +698,22 @@ def system_status(request: Request):
             raw_token = request.cookies.get(settings.session_cookie_name)
             if raw_token:
                 try:
-                    _current_session(request, db)
+                    _sess, _user, perms = _current_session(request, db)
                     authenticated = True
+                    can_read_jobs = "jobs:read" in perms
                 except HTTPException:
                     authenticated = False
+                    can_read_jobs = False
             db_reachable = True
         except Exception:
             authenticated = False
             bootstrap_required = False
             db_reachable = False
+            can_read_jobs = False
         finally:
             db.close()
-    return {
+
+    response: dict[str, Any] = {
         "status": "operational" if db_reachable else "degraded",
         "service": "SINSE",
         "legalDesignation": "Serviço de Informações e Segurança do Estado",
@@ -725,6 +730,31 @@ def system_status(request: Request):
         "authenticated": authenticated,
         "bootstrapRequired": bootstrap_required,
     }
+    if authenticated and can_read_jobs:
+        runner = globals().get("WATCHLIST_WORKER_RUNNER")
+        if runner is not None:
+            response["watchlistWorker"] = runner.get_telemetry_snapshot()
+        else:
+            response["watchlistWorker"] = {
+                "isRunning": False,
+                "workerEnabled": _parse_watchlist_worker_enabled(),
+            }
+        if SessionLocal is not None and db_reachable:
+            try:
+                wl_repo = SqlAlchemyWatchlistRepository(SessionLocal)
+                response["outboxMetrics"] = wl_repo.collect_outbox_metrics_snapshot(limit=5000)
+            except Exception as exc:  # noqa: BLE001 — fail-honest status without leaking DB internals
+                response["outboxMetrics"] = {
+                    "status": "UNAVAILABLE",
+                    "reasonCode": "OUTBOX_METRICS_UNAVAILABLE",
+                    "errorType": type(exc).__name__,
+                }
+        else:
+            response["outboxMetrics"] = {
+                "status": "UNAVAILABLE",
+                "reasonCode": "OUTBOX_METRICS_UNAVAILABLE",
+            }
+    return response
 
 
 @app.get("/api/auth/session")

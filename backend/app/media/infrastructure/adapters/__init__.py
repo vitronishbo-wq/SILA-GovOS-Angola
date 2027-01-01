@@ -9,6 +9,7 @@ from .storage_resolver import (
     persist_media_asset_safely,
     resolve_media_blob_store,
 )
+from .tesseract_ocr import TesseractOcrEngine
 from .unconfigured_ocr import UnconfiguredOcrEngine
 from .unconfigured_transcriber import UnconfiguredTranscriber
 
@@ -17,6 +18,7 @@ __all__ = [
     "EphemeralLocalBlobStore",
     "GhostscriptPdfTextExtractor",
     "SqlAlchemyMediaAssetRepository",
+    "TesseractOcrEngine",
     "UnconfiguredOcrEngine",
     "UnconfiguredTranscriber",
     "assert_no_public_url",

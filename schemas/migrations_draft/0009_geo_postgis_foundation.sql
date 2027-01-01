@@ -5,16 +5,32 @@
 --   RASCUNHO NÃO-APLICADO — NÃO EXECUTAR EM AMBIENTES PARTILHADOS / NEON
 --   SEM AUTORIZAÇÃO EXPLÍCITA E VALIDAÇÃO PRÉVIA EM INSTÂNCIA POSTGIS REAL.
 --
--- Cadeia Alembic prevista (head activo actual no checkout: '0007_media_assets_persistence'):
---   slot reservado = '0008_role_permission_bootstrap' (patch candidato pr1-alembic-0008-sync.patch; ficheiro .py ainda ausente)
---   revision       = '0009_geo_postgis_foundation' (quando promovida a Alembic)
---   down_revision  = '0008_role_permission_bootstrap'
+-- Cadeia Alembic activa (head real vigente em backend/alembic/versions/):
+--   0001_initial_foundation -> ... -> 0007_media_assets_persistence ->
+--   0008_role_permission_bootstrap -> 0009_watchlists_outbox
+--
+-- Rebase seguro (TD-07.L1 — sem colisão com 0009_watchlists_outbox):
+--   revision       = '0010_geo_postgis_foundation' (quando promovida a Alembic; <= 32 chars)
+--   down_revision  = '0009_watchlists_outbox'      (head linear vigente; <= 32 chars)
+--   ficheiro draft = schemas/migrations_draft/0009_geo_postgis_foundation.sql
+--                    (nome histórico mantido fora de backend/alembic/versions/ por
+--                     referência em 0009_watchlists_outbox_persistence.py)
+--
+-- Nota de coordenação entre rascunhos não-promovidos:
+--   schemas/migrations_draft/0010_search_fts_pg16.sql (TD-11) também aponta para
+--   0009_watchlists_outbox. O primeiro rascunho promovido assume o slot seguinte;
+--   o segundo deve actualizar o seu down_revision antes da promoção a Alembic.
+--
+-- Trava fail-closed obrigatória (não alterar nesta tarefa):
+--   GEO_ENABLED=false | GEO_JURISDICTION_ENABLED=false | GEO_SOURCE_STATUS=PROVISIONAL_DERIVED
 --
 -- Pré-requisito de extensão:
 --   Requer PostgreSQL com extensão PostGIS instalada pelo administrador DB.
 --   Zero códigos IGCA oficiais, coordenadas ou SRIDs oficiais alternativos
 --   foram inventados neste rascunho.
 -- =============================================================================
+
+BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS postgis;
 
@@ -228,7 +244,8 @@ CREATE TABLE IF NOT EXISTS geo_ops.spatial_observations (
             AND sample_authorization_ref IS NOT NULL AND btrim(sample_authorization_ref) <> ''
         )
     ),
-    CHECK (capture_source <> 'SYNTHETIC_DEMO' OR is_synthetic = TRUE)
+    CHECK (capture_source <> 'SYNTHETIC_DEMO' OR is_synthetic = TRUE),
+    CHECK (origin <> 'SYNTHETIC_DEMO' OR is_synthetic = TRUE)
 );
 
 CREATE INDEX IF NOT EXISTS ix_geo_ops_spatial_observations_geom
@@ -256,3 +273,19 @@ CREATE INDEX IF NOT EXISTS ix_geo_ops_spatial_observations_authz
 -- GRANT SELECT, INSERT ON geo_ops.spatial_observations TO geo_ops_rw;
 -- REVOKE UPDATE, DELETE, TRUNCATE ON geo_ops.spatial_observations FROM geo_ops_rw;
 -- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA geo_ref FROM geo_ops_rw;
+
+COMMIT;
+
+-- -----------------------------------------------------------------------------
+-- Rollback (referência manual — ordem inversa das FKs RESTRICT, apenas staging):
+-- -----------------------------------------------------------------------------
+-- BEGIN;
+-- DROP TABLE IF EXISTS geo_ops.spatial_observations;
+-- DROP TABLE IF EXISTS geo_ref.territorial_boundaries;
+-- DROP TABLE IF EXISTS geo_ref.communes;
+-- DROP TABLE IF EXISTS geo_ref.municipalities;
+-- DROP TABLE IF EXISTS geo_ref.provinces;
+-- DROP SCHEMA IF EXISTS geo_ops;
+-- DROP SCHEMA IF EXISTS geo_ref;
+-- COMMIT;
+

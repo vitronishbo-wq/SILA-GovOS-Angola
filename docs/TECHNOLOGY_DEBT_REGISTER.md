@@ -233,7 +233,7 @@ Este registo existe para impedir ambiguidades em apresentações institucionais,
   - Job CI `verify-postgis-ephemeral` definido em `.github/workflows/ci.yml`.
 - **Atenção crítica de numeração Alembic:**
   - `backend/alembic/versions/0009_watchlists_outbox_persistence.py` é o **head activo** da cadeia Alembic.
-  - `schemas/migrations_draft/0009_geo_postgis_foundation.sql` permanece **fora** da cadeia Alembic como rascunho não aplicado. Se e quando for promovido, terá de ser renumerado/re-encadeado (ex.: `0010_geo_postgis_foundation`) sobre o head real vigente — nunca colidir com `0009_watchlists_outbox`.
+  - `schemas/migrations_draft/0009_geo_postgis_foundation.sql` permanece **fora** da cadeia Alembic como rascunho não aplicado, mas foi re-encadeado em `TD-07.L1` (`revision = '0010_geo_postgis_foundation'`, `down_revision = '0009_watchlists_outbox'`, nome de ficheiro histórico preservado por referência em `0009_watchlists_outbox_persistence.py`) — zero colisão com `0009_watchlists_outbox`. Coordenação futura obrigatória com `schemas/migrations_draft/0010_search_fts_pg16.sql` (`TD-11`) antes da promoção.
 - **Dependência tecnológica concreta / o que falta provar:**
   - Dataset territorial oficial do IGCA (Instituto Geográfico e Cadastral de Angola) com versão oficial, licença e checksum SHA-256 validado.
   - Instância PostgreSQL com extensão PostGIS aprovada em staging/produção.
@@ -353,23 +353,23 @@ Este registo existe para impedir ambiguidades em apresentações institucionais,
 
 | ID | Módulos Reais | Endpoints (FastAPI / Preview) | Persistência / Migração | Testes Automatizados (Offline) | Evidências & Scripts / CI |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`TD-01`** | `backend/app/media/infrastructure/adapters/unconfigured_ocr.py`, `gs_pdf_extractor.py`, `backend/app/media/service.py`, `vertical_slice.py` | `POST /api/media/ingest`, `GET /api/media`, `GET /api/media/{asset_id}`, `POST /api/media/{asset_id}/promote` | `0007_media_assets_persistence` (`media_assets.ocr_status`, `chk_media_assets_ocr_status`) | `backend/tests/test_media_pdf_foundation.py`, `test_media_image_slice.py`, `test_media_vertical_slice.py`, `tests/media-phase-a.test.ts`, `tests/media-image-slice.test.ts`, `tests/media-vertical-slice.test.ts` | `OFFLINE_OK` (PDF nativo / *fail-honest* `NOT_CONFIGURED`). Motor OCR real: `NOT_EXECUTED_IN_SANDBOX`. |
+| **`TD-01`** | `backend/app/media/infrastructure/adapters/unconfigured_ocr.py`, `tesseract_ocr.py`, `gs_pdf_extractor.py`, `backend/app/media/service.py`, `vertical_slice.py` | `POST /api/media/ingest`, `GET /api/media`, `GET /api/media/{asset_id}`, `POST /api/media/{asset_id}/promote` | `0007_media_assets_persistence` (`media_assets.ocr_status`, `chk_media_assets_ocr_status`) | `backend/tests/test_media_pdf_foundation.py`, `test_media_image_slice.py`, `test_media_vertical_slice.py`, `test_tesseract_ocr_adapter.py`, `tests/media-phase-a.test.ts`, `tests/media-image-slice.test.ts`, `tests/media-vertical-slice.test.ts` | `OFFLINE_OK` (`TD-01.L1` concluída localmente com adapter Tesseract *fail-honest* `NOT_CONFIGURED`; `UnconfiguredOcrEngine` mantido como omissão). Infra OCR isolada e corpus PT-AO: `NOT_EXECUTED_IN_SANDBOX`. |
 | **`TD-02`** | `backend/app/media/infrastructure/adapters/unconfigured_transcriber.py`, `audio_metadata_extractor.py`, `video_metadata_extractor.py`, `backend/app/media/service.py` | `POST /api/media/ingest`, `GET /api/media/{asset_id}` | `0007_media_assets_persistence` (`media_assets`), `0002_metadata_crosslink_jobs` (`task_jobs`) | `backend/tests/test_media_audio_slice.py`, `test_media_video_slice.py`, `tests/media-audio-slice.test.ts`, `tests/media-video-slice.test.ts` | `OFFLINE_OK` (metadados / *fail-honest* `NOT_CONFIGURED`). Motor STT real: `NOT_EXECUTED_IN_SANDBOX`. |
 | **`TD-03`** | `backend/app/watchlists/domain.py`, `worker.py`, `infrastructure/adapters/sqlalchemy_repository.py`, `backend/app/main.py`, `pep.py`, `src/components/WatchlistsPanel.tsx`, `src/api/client.ts`, `src/api/runtime.ts` | FastAPI: `GET/POST /api/watchlists`, `GET /api/watchlists/alerts`, `POST /api/watchlists/alerts/{alert_id}/ack`, `GET/PATCH /api/watchlists/{watchlist_id}`, `POST /api/watchlists/{watchlist_id}/toggle`, `POST /api/watchlists/{watchlist_id}/evaluate`. Preview: equivalentes `/api/preview/watchlists*` | `0009_watchlists_outbox` (`watchlists`, `watchlist_versions`, `watchlist_alerts`, `watchlist_outbox`, `watchlist_dead_letters`, `watchlist_alert_transitions`; 3 triggers *append-only*). `migrate-db` alinhado para `0009_watchlists_outbox` (`run_migrations: false`) | `backend/tests/test_watchlists_persistence.py`, `test_watchlists_0009_staging_script.py`, `test_alembic_chain_candidate.py`, `test_pep_integration.py`, `test_commands_parity.py`, `tests/watchlists-api.test.ts`, `tests/runtime-contracts.test.ts` | `OFFLINE_OK` + `SINSE CI/CD #150` (`67e1b17`, `2m 36s`, `SUCCESS`) + staging manual `SINSE CI/CD #151` (`staging-watchlists-0009-acceptance`, `56s`, `SUCCESS`). `VALIDADA_REAL` / `CONCLUIDA`. |
 | **`TD-04`** | `backend/app/media/infrastructure/adapters/ephemeral_blob_store.py`, `storage_resolver.py`, `sqlalchemy_media_repository.py` | `POST /api/media/ingest`, `GET /api/media`, `GET /api/media/{asset_id}`, `POST /api/media/{asset_id}/promote` | `0007_media_assets_persistence` (`media_assets`, `media_asset_compartments`, `media_asset_attestations`) + disco local `ephemeral` (falha fechada para `s3`/`minio`) | `backend/tests/test_media_persistence_phase_b.py` | `OFFLINE_OK` (efémero). `scripts/verify_media_persistence_pg16.sh` e *object storage* durável: `NOT_EXECUTED_IN_SANDBOX`. |
 | **`TD-05`** | `backend/app/connectors/osint_providers.py`, `osint_triage_service.py`, `simulated.py`, `http_adapter.py`, `resilience.py`, `secrets.py`, `open_sources_adapter.py`, `src/components/ConnectorsPanel.tsx` | FastAPI: `GET /api/connectors/status`, `POST /api/connectors/{domain}/query`, `GET /api/connectors/osint/status`, `POST /api/connectors/osint/{provider_id}/query`, `GET/POST /api/triage`, `POST /api/triage/{item_id}/promote`, `POST /api/triage/{item_id}/discard`. Preview: `/api/preview/osint/*`, `/api/preview/triage*` | `0006_dossiers_triage` (`triage_items`) + `OSINT_LIVE_ENABLED=false` (sem cache persistente distribuído) | `backend/tests/test_osint_providers.py`, `test_osint_triage_integration.py`, `test_connectors.py`, `test_connectors_api.py`, `test_http_adapter.py`, `test_open_sources_adapter.py`, `tests/connectors-client.test.ts`, `tests/osint-preview.test.ts` | `OFFLINE_OK` (*mocks*/simulado). `scripts/verify_connectors_staging.sh` e homologação `docs/CONNECTORS_HOMOLOGATION.md`: `NOT_EXECUTED_IN_SANDBOX`. |
 | **`TD-06`** | `backend/app/clearance_provider.py`, `authz_abac.py`, `pep.py`, `docs/ADR_0001_CLEARANCE_PARSE_ROWS.md`, `docs/RUNBOOK_0004_ABAC_CLEARANCE.md` | Transversal em todas as 50 rotas protegidas (ex.: `GET /api/auth/session`, `GET /api/access/roles`, `GET /api/audit`) | `0004_abac_clearance`, `0008_role_permission_bootstrap` (`roles`, `role_permissions`, `users`, `sessions`) + `CLEARANCE_PROVIDER_ENABLED=false` | `backend/tests/test_clearance_provider.py`, `test_clearance_provider_gating.py`, `test_adr0001_clearance_parse_rows.py`, `test_authz_abac.py`, `tests/express-rbac-revocation.test.ts` | `OFFLINE_OK` (*fail-closed* `UnconfiguredClearanceProvider`). `scripts/verify_adr0001_clearance_pg16.sh` e `scripts/verify_migrations_0004_dryrun.sh`: `NOT_EXECUTED_IN_SANDBOX`. |
-| **`TD-07`** | `backend/app/geo/config.py`, `domain.py`, `service.py`, `ingestion.py`, `infrastructure/adapters/postgis_repository.py`, `src/components/GeoSituationalPanel.tsx` | `GET /api/geo/catalog` | Rascunho **fora da cadeia Alembic**: `schemas/migrations_draft/0009_geo_postgis_foundation.sql` (`geo_ref`, `geo_ops`) + `GEO_*=false`, `GEO_SOURCE_STATUS=PROVISIONAL_DERIVED` | `backend/tests/test_geo_domain_g1.py`, `test_geo_config_g2.py`, `test_geo_postgis_g3.py`, `test_geo_catalog_endpoint.py`, `tests/geo-domain-g1.test.ts`, `tests/geo-config-g2.test.ts`, `tests/geo-situational-panel.test.ts` | `OFFLINE_OK` (contratos/trava provisória). CI `verify-postgis-ephemeral` e dataset oficial IGCA: `NOT_EXECUTED_IN_SANDBOX`. |
+| **`TD-07`** | `backend/app/geo/config.py`, `domain.py`, `service.py`, `ingestion.py`, `infrastructure/adapters/postgis_repository.py`, `src/components/GeoSituationalPanel.tsx` | `GET /api/geo/catalog` | Rascunho **fora da cadeia Alembic** (re-encadeado em `TD-07.L1`: `revision = '0010_geo_postgis_foundation'`, `down_revision = '0009_watchlists_outbox'`): `schemas/migrations_draft/0009_geo_postgis_foundation.sql` (`geo_ref`, `geo_ops`) + `GEO_*=false`, `GEO_SOURCE_STATUS=PROVISIONAL_DERIVED` | `backend/tests/test_geo_domain_g1.py`, `test_geo_config_g2.py`, `test_geo_postgis_g3.py`, `test_geo_catalog_endpoint.py`, `test_alembic_chain_candidate.py`, `tests/geo-domain-g1.test.ts`, `tests/geo-config-g2.test.ts`, `tests/geo-situational-panel.test.ts` | `OFFLINE_OK` (`TD-07.L1` concluída localmente: rebase SQL sem colisão e flags `GEO_*` *fail-closed*). Dataset oficial IGCA com SHA-256, extensão PostGIS aprovada e licença de tiles: `NOT_EXECUTED_IN_SANDBOX`. |
 | **`TD-08`** | `backend/app/domain.py` (`CORR-KEY-01`, `CORR-ENTITY-01`, `CORR-WINDOW-01`), `src/components/CorrelationPanel.tsx` | `POST /api/metadata/correlate`, `POST /api/cross-link/query` | `0002_metadata_crosslink_jobs` (`metadata_records`, `task_jobs`) | `backend/tests/test_domain_phase3.py`, `test_analytical_parity_metrics.py`, `test_analytical_pipeline.py`, `tests/analytical-parity-metrics.test.ts` | `OFFLINE_OK` (determinístico v1). Benchmark em corpus real/aliases: `NOT_EXECUTED_IN_SANDBOX`. |
-| **`TD-09`** | `backend/app/dossiers.py`, `dossiers_triage_ports.py`, `dossiers_triage_repository.py`, `src/components/DossiersWorkspacePanel.tsx` | `GET/POST /api/dossiers`, `GET/PATCH /api/dossiers/{dossier_id}`, `POST /api/dossiers/{dossier_id}/nodes`, `/nodes/{node_id}/artifacts`, `/edges`, `/timeline` | `0006_dossiers_triage` (`dossiers`, `dossier_artifacts`, `dossier_nodes`, `dossier_node_artifacts`, `dossier_edges`, `dossier_temporal_events`) + `DOSSIERS_STORAGE_ENABLED=false` | `backend/tests/test_dossiers_b1.py`, `test_dossiers_triage_hardening.py`, `test_dossiers_triage_phase5_3.py`, `test_dossiers_triage_phase5_4.py`, `tests/dossiers-preview.test.ts` | `OFFLINE_OK`. `scripts/verify_dossiers_triage_pg16.sh` e testes de carga *multi-hop*: `NOT_EXECUTED_IN_SANDBOX`. |
-| **`TD-10`** | `backend/app/watchlists/worker.py`, `backend/app/main.py` (`_app_lifespan`), `backend/app/watchlists/infrastructure/adapters/sqlalchemy_repository.py` | `GET /api/jobs`, `GET /api/jobs/{job_id}`, `POST /api/jobs/{job_id}/cancel`, `POST /api/cross-link/query`, `POST /api/watchlists/{watchlist_id}/evaluate` | `0002_metadata_crosslink_jobs` (`task_jobs`), `0009_watchlists_outbox` (`watchlist_outbox`, `watchlist_dead_letters`) | `backend/tests/test_watchlists_persistence.py`, `test_audit_transactional.py` | `OFFLINE_OK`. Concorrência multi-worker (`FOR UPDATE SKIP LOCKED`) via `scripts/verify_watchlists_pg16.sh`: `NOT_EXECUTED_IN_SANDBOX`. |
+| **`TD-09`** | `backend/app/dossiers.py`, `backend/app/graph/domain.py`, `backend/app/graph/pg_cte_adapter.py`, `dossiers_triage_ports.py`, `dossiers_triage_repository.py`, `src/services/graphExplorer.ts`, `src/components/GraphExplorerPanel.tsx`, `src/components/DossiersWorkspacePanel.tsx`, `scripts/verify_graph_cte_pg16.sh` | `GET/POST /api/dossiers`, `GET/PATCH /api/dossiers/{dossier_id}`, `POST /api/dossiers/{dossier_id}/nodes`, `/nodes/{node_id}/artifacts`, `/edges`, `/timeline` | `0006_dossiers_triage` (`dossiers`, `dossier_artifacts`, `dossier_nodes`, `dossier_node_artifacts`, `dossier_edges`, `dossier_temporal_events`) + `DOSSIERS_STORAGE_ENABLED=false` | `backend/tests/test_dossiers_b1.py`, `test_dossiers_triage_hardening.py`, `test_dossiers_triage_phase5_3.py`, `test_dossiers_triage_phase5_4.py`, `test_graph_cte.py`, `tests/dossiers-preview.test.ts`, `tests/graph-explorer.test.ts` | `OFFLINE_OK` (`TD-09.L1` concluída localmente: explorador visual client-side + CTEs recursivas PG16 parametrizadas/PEP). `scripts/verify_dossiers_triage_pg16.sh`, `scripts/verify_graph_cte_pg16.sh` e testes de carga *multi-hop* em PG16: `NOT_EXECUTED_IN_SANDBOX`. |
+| **`TD-10`** | `backend/app/watchlists/worker.py`, `metrics.py`, `backend/app/main.py` (`/api/system/status`, `_app_lifespan`), `backend/app/watchlists/infrastructure/adapters/sqlalchemy_repository.py` | `GET /api/system/status` (`watchlistWorker`/`outboxMetrics` apenas com sessão + `jobs:read`), `GET /api/jobs`, `GET /api/jobs/{job_id}`, `POST /api/jobs/{job_id}/cancel`, `POST /api/cross-link/query`, `POST /api/watchlists/{watchlist_id}/evaluate` | `0002_metadata_crosslink_jobs` (`task_jobs`), `0009_watchlists_outbox` (`watchlist_outbox`, `watchlist_dead_letters`) | `backend/tests/test_watchlists_persistence.py`, `test_outbox_metrics.py`, `test_audit_transactional.py` | `OFFLINE_OK` + PG16 CI `#146` (`verify_watchlists_pg16.sh`). `TD-10.L2` concluída localmente (ligação operacional read-only/fail-honest em `/api/system/status` restrito a `jobs:read`); validação ao vivo do snapshot em PG16 real pendente (`V3`). |
 | **`TD-11`** | `backend/app/main.py` (`search`), `backend/app/media/domain/policies.py` (`is_eligible_for_operational_search`), `src/components/SearchWindowBody.tsx`, `CommandSearch.tsx` | `GET /api/search`, `GET /api/documents`, `GET /api/documents/{doc_id}`, `GET /api/commands` | Sem índice FTS (`tsvector`/`pg_trgm`) nem OpenSearch; filtro Python em memória sobre fonte resolvida | `tests/search-decoupling.test.ts`, `tests/document-provenance.test.ts`, `backend/tests/test_document_contract_parity.py`, `tests/document-contract-parity.test.ts` | `OFFLINE_OK` (filtro básico/auditoria). Escala 10k–100k docs em PG16: `NOT_EXECUTED_IN_SANDBOX`. |
 | **`TD-12`** | `backend/app/disclosure.py`, `tear_line.py`, `dossiers_storage_gating.py`, `backend/app/main.py` | `GET /api/dossiers/{dossier_id}/briefing.pdf`, `POST /api/dossiers/{dossier_id}/compartments` | `0006_dossiers_triage` (`dossiers`, `dossier_required_compartments`), `0005_audit_events_append_only` (`audit_events`) + `DOSSIERS_STORAGE_ENABLED=false` | `backend/tests/test_b3_abac_tear_line_disclosure.py`, `test_briefing_pdf_export.py`, `test_dossier_classification_patch_hardening.py` | `OFFLINE_OK`. Exportação PDF em staging com `clearance` real (`staging-dossiers-acceptance`): `NOT_EXECUTED_IN_SANDBOX`. |
 | **`TD-13`** | `schemas/contracts/core.v1.json`, `schemas/contracts/geo.v1.json`, `backend/app/domain.py`, `dossiers.py` | `GET /api/contracts/core.v1`, `GET/POST /api/metadata`, `GET/PUT/PATCH/DELETE /api/metadata/{record_id}` | `0001_initial_foundation`, `0002_metadata_crosslink_jobs` (`metadata_records`) — sem tabela ontológica unificada transversal | `backend/tests/test_domain_phase3.py`, `test_document_contract_parity.py`, `tests/document-contract-parity.test.ts`, `tests/runtime-contracts.test.ts` | `OFFLINE_OK` (parcial: enum de 4 tipos). Sem ontologia transversal unificada. |
-| **`TD-14`** | `backend/app/domain.py`, `models.py`, `disclosure.py`, `media/vertical_slice.py` | `GET /api/metadata/{record_id}/history`, `GET /api/metadata/{record_id}/versions`, `GET /api/audit` | `0003_metadata_versions_append_only` (`metadata_versions`), `0005_audit_events_append_only` (`audit_events`), `0007` (`media_asset_attestations`), `0009` (`watchlist_versions`) | `backend/tests/test_audit_scope_separation.py`, `test_audit_transactional.py`, `tests/audit-scope-separation.test.ts`, `tests/document-provenance.test.ts` | `OFFLINE_OK` (parcial). `scripts/verify_append_only_role_pg16.sh` e linhagem analítica ponta-a-ponta: `NOT_EXECUTED_IN_SANDBOX`. |
+| **`TD-14`** | `backend/app/domain.py`, `backend/app/lineage/domain.py`, `models.py`, `disclosure.py`, `media/vertical_slice.py`, `src/services/lineageProvenance.ts`, `src/components/LineageProvenancePanel.tsx`, `src/components/DossiersWorkspacePanel.tsx` | `GET /api/metadata/{record_id}/history`, `GET /api/metadata/{record_id}/versions`, `GET /api/audit` | `0003_metadata_versions_append_only` (`metadata_versions`), `0005_audit_events_append_only` (`audit_events`), `0007` (`media_asset_attestations`), `0009` (`watchlist_versions`) | `backend/tests/test_audit_scope_separation.py`, `test_audit_transactional.py`, `test_lineage_domain.py`, `tests/audit-scope-separation.test.ts`, `tests/document-provenance.test.ts`, `tests/lineage-provenance.test.ts` | `OFFLINE_OK` (`TD-14.L1` + `TD-14.L2` concluídas localmente: painel client-side com paridade SHA-256 bit-a-bit e redacção por credenciação). `scripts/verify_append_only_role_pg16.sh` e persistência runtime de linhagem em PG16: `NOT_EXECUTED_IN_SANDBOX`. |
 | **`TD-15`** | `backend/app/watchlists/domain.py`, `worker.py`, `dossiers.py`, `models.py` | `POST /api/triage`, `POST /api/triage/{item_id}/promote`, `/discard`, `POST /api/watchlists/{watchlist_id}/toggle`, `/evaluate`, `POST /api/watchlists/alerts/{alert_id}/ack` | `0006_dossiers_triage` (`triage_items`), `0009_watchlists_outbox` (`watchlist_outbox`, `watchlist_alert_transitions`), `0002` (`task_jobs`) | `backend/tests/test_dossiers_triage_hardening.py`, `test_watchlists_persistence.py`, `test_osint_triage_integration.py` | `OFFLINE_OK` (fluxos específicos de triagem/alertas). Motor geral de workflows: ausente. |
 | **`TD-16`** | *Nenhum módulo ML/LLM existente* (`backend/app/domain.py` contém apenas regras determinísticas `CORR-*`) | `POST /api/metadata/correlate` (apenas determinístico) | Nenhuma tabela de registo/avaliação de modelos | `backend/tests/test_analytical_parity_metrics.py`, `tests/analytical-parity-metrics.test.ts` (apenas métricas determinísticas) | `NOT_CONFIGURED` (sem stack ML/IA, *model registry* ou monitorização de *drift*). |
-| **`TD-17`** | `src/components/AppShell.tsx`, `MobileShell.tsx`, `SearchWindowBody.tsx`, `CorrelationPanel.tsx`, `DossiersWorkspacePanel.tsx`, `GeoSituationalPanel.tsx`, `WatchlistsPanel.tsx`, `ConnectorsPanel.tsx` | Combinação de `/api/search`, `/api/metadata/correlate`, `/api/dossiers*`, `/api/geo/catalog`, `/api/watchlists*`, `/api/connectors*` | Fragmentada entre módulos (`0002`, `0006`, `0007`, `0009`, rascunho `geo`) | `backend/tests/test_integrated_journey_e2e.py`, `test_analytical_e2e_runtime.py`, `tests/analytical-e2e-http.test.ts`, `tests/pipeline-e2e-wiring.test.ts`, `tests/mobile-shell.test.ts` | `OFFLINE_OK` (percurso integrado offline validado; painéis separados na UI). Fluxo analítico unificado multi-domínio sem perda de contexto: por construir. |
+| **`TD-17`** | `src/components/AppShell.tsx`, `MobileShell.tsx`, `SearchWindowBody.tsx`, `CorrelationPanel.tsx`, `DossiersWorkspacePanel.tsx`, `GeoSituationalPanel.tsx`, `GeoTimelineBar.tsx`, `src/geo/timeline.ts`, `WatchlistsPanel.tsx`, `ConnectorsPanel.tsx` | Combinação de `/api/search`, `/api/metadata/correlate`, `/api/dossiers*`, `/api/geo/catalog`, `/api/watchlists*`, `/api/connectors*` | Fragmentada entre módulos (`0002`, `0006`, `0007`, `0009`, rascunho `geo`) | `backend/tests/test_integrated_journey_e2e.py`, `test_analytical_e2e_runtime.py`, `tests/analytical-e2e-http.test.ts`, `tests/pipeline-e2e-wiring.test.ts`, `tests/mobile-shell.test.ts`, `tests/geo-timeline.test.ts` | `OFFLINE_OK` (`TD-17.L1` concluída localmente: linha temporal sincronizada com o mapa mantendo `PROVISIONAL_DERIVED`). Fluxo analítico unificado multi-domínio sem perda de contexto: por concluir. |
 | **`TD-18`** | `backend/app/watchlists/worker.py`, `connectors/osint_providers.py`, `src/components/WatchlistsPanel.tsx` | `GET /api/watchlists/alerts` (polling/cursor), `POST /api/connectors/osint/{provider_id}/query` | `0009_watchlists_outbox` (`watchlist_outbox`, `watchlist_alerts`) + cache LRU em memória | `backend/tests/test_watchlists_persistence.py`, `test_osint_providers.py`, `tests/watchlists-api.test.ts` | `OFFLINE_OK` (parcial). Latência ponta-a-ponta e ingestão contínua real: `NOT_EXECUTED_IN_SANDBOX`. |
 | **`TD-19`** | `backend/app/models.py`, `authz_abac.py`, `dossiers.py`, `watchlists/domain.py`, `src/components/AdminConsoleView.tsx` | `POST /api/dossiers/{dossier_id}/compartments`, `POST /api/watchlists/alerts/{alert_id}/ack`, `GET /api/access/roles` | `0006` (`dossier_required_compartments`), `0007` (`media_asset_compartments`, `media_asset_attestations.note`), `0009` (`watchlist_alerts.acknowledgement_note`) | `backend/tests/test_dossiers_b1.py`, `test_watchlists_persistence.py`, `tests/admin-console-routing.test.ts`, `tests/operational-scope-hardening.test.ts` | `OFFLINE_OK` (parcial: notas/compartimentos). Handoff colaborativo multi-perfil completo: ausente. |
 | **`TD-20`** | `backend/app/main.py` (`/api/health`, `/api/system/status`), `scripts/verify_*.sh`, `.github/workflows/ci.yml` | `GET /api/health`, `GET /api/system/status` | Sem tabelas de métricas/SLO nem Prometheus/OpenTelemetry/`k6`/`locust` | `backend/tests/test_ci_postgis_and_fastapi_readiness.py`, `test_staging_homologation_scripts.py`, `test_security_hardening_regressions.py`, `tests/server-security.test.ts`, `tests/cors-credentials-contract.test.ts` | `OFFLINE_OK` + build (`8` JS chunks `< 500 kB`, entry `155.68 kB`, maior `430.20 kB`) + probes preview `1.5–13.9 ms` sem carga. `scripts/verify_rollback_503_ephemeral.sh`, `verify_staging_homologation.sh`, `verify_migrations_0005_dryrun.sh`, carga p95 e backup/restore real: `NOT_EXECUTED_IN_SANDBOX`. |
@@ -405,7 +405,7 @@ Este registo existe para impedir ambiguidades em apresentações institucionais,
 8. **`TD-12`:** Activar `DOSSIERS_STORAGE_ENABLED=true` em staging e homologar emissão de `/api/dossiers/{dossier_id}/briefing.pdf` com *clearance* real (`TD-06`).
 
 ### Onda `P2` — Inteligência Avançada (orientada a métricas)
-9. **`TD-07`:** Renumerar/re-encadear `schemas/migrations_draft/0009_geo_postgis_foundation.sql` sobre o head Alembic vigente assim que existir dataset oficial IGCA com SHA-256 validado e PostGIS aprovado.
+9. **`TD-07`:** Promover o rascunho re-encadeado (`schemas/migrations_draft/0009_geo_postgis_foundation.sql`, `revision = '0010_geo_postgis_foundation'` sobre `0009_watchlists_outbox`, coordenando ordem com `0010_search_fts_pg16.sql`) assim que existir dataset oficial IGCA com SHA-256 validado, PostGIS aprovado e licença de *tiles*.
 10. **`TD-08`:** Evoluir correlação determinística (`CORR-*`) com normalização de aliases e *golden dataset* antes de qualquer modelo probabilístico.
 11. **`TD-09`:** Introduzir análise de grafo multi-hop sobre PostgreSQL (CTEs) e medir latência antes de avaliar base de grafo dedicada.
 
@@ -822,13 +822,13 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
           "id": "TD-01.L1",
           "title": "Adapter OCR Tesseract local fail-honest (on-premise, sem API paga)",
           "execution_domain": "media-ocr-local",
-          "status": "OPEN",
+          "status": "DONE",
           "operational_impact": 4,
           "risk": 3,
           "effort": 3,
           "approved_for_autopilot": true,
           "acceptance_criterion": "Adapter Tesseract implementando porta OcrEngine com resposta fail-honest NOT_CONFIGURED quando binário ausente e testes offline.",
-          "next_step": "Executar após TD-17.L1 (aprovada para Piloto Automático v2)."
+          "next_step": "Concluída localmente (`tesseract_ocr.py` + `test_tesseract_ocr_adapter.py`). `UnconfiguredOcrEngine` mantido como omissão até infra OCR isolada, corpus PT-AO e fecho de `TD-04`/`TD-11`."
         }
       ]
     },
@@ -1124,7 +1124,7 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
           "id": "I2",
           "description": "Re-encadeamento do rascunho 0009_geo_postgis_foundation.sql após head Alembic vigente",
           "weight": 2,
-          "done": false
+          "done": true
         }
       ],
       "validation_criteria": [
@@ -1142,19 +1142,19 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
         }
       ],
       "completion_criterion": "Migração re-encadeada validada em PostGIS real com dataset oficial IGCA e checksum verificado.",
-      "next_step": "Obter dataset oficial IGCA/licença e re-encadear rascunho SQL sobre o head Alembic vigente.",
+      "next_step": "Obter dataset oficial IGCA com SHA-256 validado, extensão PostGIS aprovada e licença de tiles antes de promover o rascunho re-encadeado (coordenar ordem com 0010_search_fts_pg16.sql).",
       "local_work_slices": [
         {
           "id": "TD-07.L1",
           "title": "Rebase seguro do rascunho SQL Geo/PostGIS sobre 0009_watchlists_outbox sem activar GEO_JURISDICTION_ENABLED",
           "execution_domain": "geo-sql-rebase",
-          "status": "OPEN",
+          "status": "DONE",
           "operational_impact": 4,
           "risk": 4,
           "effort": 2,
           "approved_for_autopilot": true,
           "acceptance_criterion": "Rascunho SQL Geo re-encadeado sem colisão com 0009_watchlists_outbox, preservando flags GEO_* fail-closed e testes offline verdes.",
-          "next_step": "Executar após TD-09.L1 (aprovada para Piloto Automático v2)."
+          "next_step": "Concluída localmente (revision 0010_geo_postgis_foundation sobre 0009_watchlists_outbox, BEGIN/COMMIT, CHECK origin SYNTHETIC_DEMO, rollback manual documentado e testes de guarda em Python/TS). Promoção Alembic aguarda bloqueio humano IGCA/PostGIS/licença."
         }
       ]
     },
@@ -1272,13 +1272,13 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
           "id": "TD-09.L1",
           "title": "SINSE-UI-GRAPH-001: Explorador Visual de Grafo de Vínculos (client-side zero-custo) + CTEs recursivas PG16 respeitando RBAC",
           "execution_domain": "ui-graph-explorer",
-          "status": "OPEN",
+          "status": "DONE",
           "operational_impact": 5,
           "risk": 4,
           "effort": 2,
           "approved_for_autopilot": true,
-          "acceptance_criterion": "Explorador visual interactivo client-side (sem Neo4j) com filtros por tipo/classificação, caminho mínimo e inspecção lateral respeitando RBAC/tear-line + consultas CTE recursivas preparadas e testadas offline.",
-          "next_step": "Próxima tarefa da fila Piloto Automático v2 (executar ao receber Avança)."
+          "acceptance_criterion": "Explorador visual client-side (GraphExplorerPanel.tsx + graphExplorer.ts, sem Neo4j) com filtros por tipo/relação/estado/tecto de classificação, caminho mínimo, vizinhança, centralidade de grau e inspecção lateral RBAC/tear-line + domínio puro (backend/app/graph/domain.py) e adapter CTE recursivo PG16 parametrizado/PEP (backend/app/graph/pg_cte_adapter.py, scripts/verify_graph_cte_pg16.sh) validados offline (test_graph_cte.py, graph-explorer.test.ts).",
+          "next_step": "Concluída localmente. Pendente validação PG16 real e activação de clearance (TD-06) na tarefa mãe TD-09."
         }
       ]
     },
@@ -1311,6 +1311,12 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
           "description": "Contratos puros de métricas de fila (idade, taxa dead-letter, recuperação) em backend/app/watchlists/metrics.py (sem exporter externo)",
           "weight": 1,
           "done": true
+        },
+        {
+          "id": "I3",
+          "description": "Ligação operacional read-only das métricas de outbox e telemetria do worker (WatchlistWorkerRunner, SqlAlchemyWatchlistRepository.collect_outbox_metrics_snapshot e /api/system/status restrito a jobs:read)",
+          "weight": 1,
+          "done": true
         }
       ],
       "validation_criteria": [
@@ -1325,10 +1331,16 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
           "description": "Concorrência multi-worker e recuperação após crash em PG16 real",
           "weight": 2,
           "done": true
+        },
+        {
+          "id": "V3",
+          "description": "Smoke test em CI/staging do snapshot autenticado outboxMetrics/watchlistWorker em PG16 real",
+          "weight": 1,
+          "done": false
         }
       ],
-      "completion_criterion": "verify_watchlists_pg16.sh verde com múltiplos workers concorrentes sem duplicação nem perda de auditoria.",
-      "next_step": "Evidência CI PG16 registada (SINSE CI/CD #146, ca6d103, main, SUCCESS em 2m 02s). Aguardar fecho de TD-03 em staging e ligação operacional das métricas de outbox.",
+      "completion_criterion": "verify_watchlists_pg16.sh verde com múltiplos workers concorrentes sem duplicação nem perda de auditoria e snapshot autenticado outboxMetrics validado em PG16 real.",
+      "next_step": "Correr CI/staging após push para validar o snapshot autenticado outboxMetrics/watchlistWorker em PG16 real (V3) e encerrar TD-10.",
       "local_work_slices": [
         {
           "id": "TD-10.L1",
@@ -1340,6 +1352,18 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
           "effort": 2,
           "acceptance_criterion": "Snapshot determinístico e alertas de saturação testados offline sem Prometheus/PG16 (test_outbox_metrics.py).",
           "next_step": "Concluída localmente."
+        },
+        {
+          "id": "TD-10.L2",
+          "title": "Ligação operacional read-only das métricas de outbox e telemetria do worker em /api/system/status (fail-closed, jobs:read)",
+          "execution_domain": "async-worker-metrics",
+          "status": "DONE",
+          "operational_impact": 4,
+          "risk": 4,
+          "effort": 2,
+          "approved_for_autopilot": true,
+          "acceptance_criterion": "Telemetria rolante thread-safe no runner, leitura minimizada/truncamento honesto no repositório SQL e exposição restrita a sessão + jobs:read em /api/system/status validados offline (test_outbox_metrics.py).",
+          "next_step": "Concluída localmente. Aguarda smoke test ao vivo em PG16 real (V3)."
         }
       ]
     },
@@ -1671,13 +1695,13 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
           "id": "TD-14.L2",
           "title": "Painel de Linhagem de Dados / Proveniência na UI sobre backend/app/lineage/domain.py",
           "execution_domain": "ui-lineage",
-          "status": "OPEN",
+          "status": "DONE",
           "operational_impact": 3,
           "risk": 3,
           "effort": 2,
           "approved_for_autopilot": true,
           "acceptance_criterion": "Gaveta/painel de proveniência expondo cadeia conclusão→artefactos→fontes/versões/obsolescência na UI com testes offline.",
-          "next_step": "Executar após TD-01.L1 / SINSE-NER-001 (aprovada para Piloto Automático v2)."
+          "next_step": "Concluída localmente (src/services/lineageProvenance.ts com paridade SHA-256, LineageProvenancePanel.tsx integrado em DossiersWorkspacePanel.tsx e tests/lineage-provenance.test.ts). Integração persistida em runtime e verify_append_only_role_pg16.sh permanecem pendentes em TD-14."
         }
       ]
     },
@@ -1821,13 +1845,13 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
           "id": "TD-17.L1",
           "title": "SINSE-UI-TIMEMAP-001: Timeline Sincronizada com o Mapa (mantendo selo PROVISIONAL_DERIVED)",
           "execution_domain": "ui-timemap",
-          "status": "OPEN",
+          "status": "DONE",
           "operational_impact": 4,
           "risk": 2,
           "effort": 3,
           "approved_for_autopilot": true,
           "acceptance_criterion": "Barra temporal sincronizando eventos temporais e painel geográfico sem alterar selo PROVISIONAL_DERIVED nem activar fontes externas.",
-          "next_step": "Executar após TD-07.L1 (aprovada para Piloto Automático v2)."
+          "next_step": "Concluída localmente (`src/geo/timeline.ts`, `src/components/GeoTimelineBar.tsx`, `src/components/GeoSituationalPanel.tsx`, `tests/geo-timeline.test.ts`). `TD-17` permanece `IMPLEMENTADA` até `TD-11`, `TD-13` e validação multi-domínio."
         }
       ]
     },
@@ -2029,7 +2053,7 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
         "risk": 2,
         "effort": 3
       },
-      "state": "PLANEADA",
+      "state": "CONCLUIDA",
       "operational_required": false,
       "approved_for_autopilot": true,
       "depends_on": [],
@@ -2039,13 +2063,13 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
           "id": "I1",
           "description": "Módulo puro de extracção determinística PT-AO (pessoas, organizações, locais, datas e identificadores) com proveniência e high-water-mark",
           "weight": 2,
-          "done": false
+          "done": true
         },
         {
           "id": "I2",
           "description": "Testes unitários offline validando extracção, reversibilidade e ausência de LLM/PII externa",
           "weight": 1,
-          "done": false
+          "done": true
         }
       ],
       "validation_criteria": [
@@ -2053,11 +2077,11 @@ Este repositório adopta uma **única fonte oficial** (`docs/TECHNOLOGY_DEBT_REG
           "id": "V1",
           "description": "Suite offline verde sem dependências externas pagas",
           "weight": 1,
-          "done": false
+          "done": true
         }
       ],
       "completion_criterion": "Extractor NER local determinístico PT-AO com proveniência e testes offline verdes.",
-      "next_step": "Executar em conjunto com TD-01.L1 (aprovada para Piloto Automático v2)."
+      "next_step": "Concluída (`backend/app/ner/domain.py`, `backend/app/ner/__init__.py`, `backend/tests/test_ner_domain.py`, `verify_offline.sh` `exit 0`)."
     }
   ],
   "candidate_gaps": [

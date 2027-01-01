@@ -218,7 +218,18 @@ test('E2E 5-6: provenance, RBAC/ABAC gating, revocation reset, and explicit Fast
   const pepPy = read('backend/app/pep.py');
   assert.match(pepPy, /\("GET", "\/api\/geo\/catalog"\):\s*_public_resource\("api:geo:catalog", "search:execute"\)/);
 
-  // Migration 0009 remains strictly draft / unpromoted
-  assert.equal(fs.existsSync(path.join(ROOT, 'schemas/migrations_draft/0009_geo_postgis_foundation.sql')), true);
+  // Geo PostGIS SQL draft remains strictly unpromoted and rebased onto 0009_watchlists_outbox
+  const draftGeoPath = path.join(ROOT, 'schemas/migrations_draft/0009_geo_postgis_foundation.sql');
+  assert.equal(fs.existsSync(draftGeoPath), true);
+  const draftGeoSql = fs.readFileSync(draftGeoPath, 'utf8');
+  assert.match(draftGeoSql, /revision\s*=\s*'0010_geo_postgis_foundation'/);
+  assert.match(draftGeoSql, /down_revision\s*=\s*'0009_watchlists_outbox'/);
+  assert.doesNotMatch(draftGeoSql, /revision\s*=\s*'0009_geo_postgis_foundation'/);
   assert.equal(fs.existsSync(path.join(ROOT, 'backend/alembic/versions/0009_geo_postgis_foundation.py')), false);
+  assert.equal(fs.existsSync(path.join(ROOT, 'backend/alembic/versions/0010_geo_postgis_foundation.py')), false);
+
+  const envExample = read('.env.example');
+  assert.match(envExample, /^GEO_ENABLED=false$/m);
+  assert.match(envExample, /^GEO_JURISDICTION_ENABLED=false$/m);
+  assert.match(envExample, /^GEO_SOURCE_STATUS=PROVISIONAL_DERIVED$/m);
 });

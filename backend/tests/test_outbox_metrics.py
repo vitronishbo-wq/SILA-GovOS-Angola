@@ -196,6 +196,84 @@ class OutboxMetricsTests(unittest.TestCase):
             {"cycles": 2, "claimed": 5, "delivered": 2, "retried": 1, "deadLettered": 1, "blocked": 1},
         )
 
+    def test_worker_runner_telemetry_tracks_rolling_window_and_sanitizes_errors(self) -> None:
+        from backend.app.watchlists.worker import WatchlistWorkerRunner
+
+        class _ScriptedWorker:
+            worker_id = "w-telemetry"
+
+            def __init__(self) -> None:
+                self._steps: list[object] = [
+                    WorkerCycleResult(worker_id="w-telemetry", claimed=2, delivered=2, retried=0, dead_lettered=0, blocked=0),
+                    WorkerCycleResult(worker_id="w-telemetry", claimed=3, delivered=1, retried=1, dead_lettered=1, blocked=0),
+                    RuntimeError("sensitive-db-secret-should-not-leak"),
+                    WorkerCycleResult(worker_id="w-telemetry", claimed=1, delivered=0, retried=0, dead_lettered=0, blocked=1),
+                ]
+                self._idx = 0
+
+            def run_once(self) -> WorkerCycleResult:
+                step = self._steps[self._idx]
+                self._idx += 1
+                if isinstance(step, Exception):
+                    raise step
+                return step  # type: ignore[return-value]
+
+        runner = WatchlistWorkerRunner(
+            _ScriptedWorker(),  # type: ignore[arg-type]
+            poll_interval_seconds=5.0,
+            metrics_window_size=2,
+        )
+        runner._run_cycle_once()
+        runner._run_cycle_once()
+        runner._run_cycle_once()
+        mid = runner.get_telemetry_snapshot()
+        self.assertEqual(mid["consecutiveFailures"], 1)
+        self.assertEqual(mid["lastErrorType"], "RuntimeError")
+        self.assertNotIn("sensitive-db-secret-should-not-leak", repr(mid))
+
+        runner._run_cycle_once()
+        snap = runner.get_telemetry_snapshot()
+        self.assertEqual(snap["consecutiveFailures"], 0)
+        self.assertIsNone(snap["lastErrorType"])
+        self.assertEqual(snap["rollingWindowSize"], 2)
+        self.assertIsNotNone(snap["lastCycleAt"])
+        self.assertEqual(
+            snap["totals"],
+            {"cycles": 3, "claimed": 6, "delivered": 3, "retried": 1, "deadLettered": 1, "blocked": 1},
+        )
+        self.assertEqual(
+            snap["recentWindow"],
+            {"cycles": 2, "claimed": 4, "delivered": 1, "retried": 1, "deadLettered": 1, "blocked": 1},
+        )
+
+    def test_repository_metrics_snapshot_and_system_status_wiring_are_fail_closed(self) -> None:
+        root = Path(__file__).resolve().parents[2]
+        repo_src = (
+            root / "backend" / "app" / "watchlists" / "infrastructure" / "adapters" / "sqlalchemy_repository.py"
+        ).read_text(encoding="utf-8")
+        tree = ast.parse(repo_src)
+        fn = next(
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "collect_outbox_metrics_snapshot"
+        )
+        fn_src = ast.get_source_segment(repo_src, fn) or ""
+        self.assertEqual([n for n in ast.walk(fn) if isinstance(n, ast.Assert)], [])
+        self.assertIn("compute_outbox_metrics(", fn_src)
+        self.assertIn("safe_limit + 1", fn_src)
+        self.assertIn('payload["truncated"] = truncated', fn_src)
+        self.assertIn('payload["sampleLimit"] = safe_limit', fn_src)
+        accessed_attrs = {node.attr for node in ast.walk(fn) if isinstance(node, ast.Attribute)}
+        for forbidden_col in ("payload_json", "last_error_detail", "idempotency_key"):
+            self.assertNotIn(forbidden_col, accessed_attrs)
+
+        main_src = (root / "backend" / "app" / "main.py").read_text(encoding="utf-8")
+        self.assertIn('can_read_jobs = "jobs:read" in perms', main_src)
+        self.assertIn("if authenticated and can_read_jobs:", main_src)
+        self.assertIn("runner.get_telemetry_snapshot()", main_src)
+        self.assertIn("wl_repo.collect_outbox_metrics_snapshot(limit=5000)", main_src)
+        self.assertIn('"reasonCode": "OUTBOX_METRICS_UNAVAILABLE"', main_src)
+
 
 if __name__ == "__main__":
     unittest.main()
