@@ -13,6 +13,7 @@ from typing import Any, Callable
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ....models import (
@@ -52,6 +53,10 @@ def _as_uuid(raw: str | None) -> uuid.UUID | None:
     if not raw:
         return None
     return uuid.UUID(str(raw))
+
+
+class _CreateConflictRetry(Exception):
+    """Internal control-flow signal to roll back and retry after a concurrent conflict."""
 
 
 def _watchlist_to_dict(row: WatchlistModel, *, match_count: int = 0) -> dict[str, Any]:
@@ -177,84 +182,129 @@ class SqlAlchemyWatchlistRepository(WatchlistRepository):
             raise WatchlistDomainError("actor obrigatório.")
 
         now = _utc_now()
-        wl_id = f"wl-{uuid.uuid4().hex[:20]}"
+        max_attempts = 2
 
-        with self._session_factory() as session:
-            with session.begin():
-                if clean_req_id is not None:
-                    existing = session.scalar(
-                        select(WatchlistModel).where(
-                            WatchlistModel.created_by_actor == clean_actor,
-                            WatchlistModel.client_request_id == clean_req_id,
+        for attempt in range(max_attempts):
+            wl_id = f"wl-{uuid.uuid4().hex[:20]}"
+            with self._session_factory() as session:
+                try:
+                    with session.begin():
+                        if clean_req_id is not None:
+                            existing = session.scalar(
+                                select(WatchlistModel)
+                                .where(
+                                    WatchlistModel.created_by_actor == clean_actor,
+                                    WatchlistModel.client_request_id == clean_req_id,
+                                )
+                                .execution_options(populate_existing=True)
+                            )
+                            if existing is not None:
+                                return _watchlist_to_dict(existing), True
+
+                        insert_stmt = (
+                            pg_insert(WatchlistModel)
+                            .values(
+                                id=wl_id,
+                                name=clean_name,
+                                scope=clean_scope,
+                                entity_type=entity_type.strip()[:64] if entity_type and entity_type.strip() else None,
+                                keywords_json=clean_keywords,
+                                severity=clean_severity,
+                                status="ACTIVO",
+                                status_reason=None,
+                                interval_seconds=interval_seconds,
+                                version=1,
+                                classification_rank=rank,
+                                is_synthetic=bool(is_synthetic),
+                                client_request_id=clean_req_id,
+                                created_by_user_id=_as_uuid(actor_user_id),
+                                created_by_actor=clean_actor,
+                                updated_by_actor=clean_actor,
+                                created_at_utc=now,
+                                updated_at_utc=now,
+                            )
+                            .on_conflict_do_nothing(
+                                index_elements=[WatchlistModel.created_by_actor, WatchlistModel.client_request_id],
+                                index_where=WatchlistModel.client_request_id.is_not(None),
+                            )
+                            .returning(WatchlistModel.id)
                         )
-                    )
-                    if existing is not None:
-                        return _watchlist_to_dict(existing), True
+                        inserted_id = session.execute(insert_stmt).scalar_one_or_none()
+                        if inserted_id is None:
+                            if clean_req_id is not None:
+                                existing = session.scalar(
+                                    select(WatchlistModel)
+                                    .where(
+                                        WatchlistModel.created_by_actor == clean_actor,
+                                        WatchlistModel.client_request_id == clean_req_id,
+                                    )
+                                    .execution_options(populate_existing=True)
+                                )
+                                if existing is not None:
+                                    return _watchlist_to_dict(existing), True
+                            raise _CreateConflictRetry()
 
-                audit = _new_audit(
-                    event="WATCHLIST_CREATED",
-                    actor=clean_actor,
-                    outcome="ALLOWED",
-                    detail=f"Watchlist criada ({wl_id}, scope={clean_scope}, rank={rank}).",
-                    now=now,
-                )
-                session.add(audit)
-                session.flush()
+                        created = session.get(WatchlistModel, inserted_id, populate_existing=True)
+                        if created is None:
+                            raise _CreateConflictRetry()
 
-                insert_stmt = (
-                    pg_insert(WatchlistModel)
-                    .values(
-                        id=wl_id,
-                        name=clean_name,
-                        scope=clean_scope,
-                        entity_type=entity_type.strip()[:64] if entity_type and entity_type.strip() else None,
-                        keywords_json=clean_keywords,
-                        severity=clean_severity,
-                        status="ACTIVO",
-                        status_reason=None,
-                        interval_seconds=interval_seconds,
-                        version=1,
-                        classification_rank=rank,
-                        is_synthetic=bool(is_synthetic),
-                        client_request_id=clean_req_id,
-                        created_by_user_id=_as_uuid(actor_user_id),
-                        created_by_actor=clean_actor,
-                        updated_by_actor=clean_actor,
-                        created_at_utc=now,
-                        updated_at_utc=now,
-                    )
-                    .on_conflict_do_nothing(
-                        index_elements=[WatchlistModel.created_by_actor, WatchlistModel.client_request_id],
-                        index_where=WatchlistModel.client_request_id.is_not(None),
-                    )
-                )
-                result = session.execute(insert_stmt)
-                if result.rowcount == 0 and clean_req_id is not None:
-                    existing = session.scalar(
-                        select(WatchlistModel).where(
-                            WatchlistModel.created_by_actor == clean_actor,
-                            WatchlistModel.client_request_id == clean_req_id,
+                        audit = _new_audit(
+                            event="WATCHLIST_CREATED",
+                            actor=clean_actor,
+                            outcome="ALLOWED",
+                            detail=f"Watchlist criada ({created.id}, scope={clean_scope}, rank={rank}).",
+                            now=now,
                         )
-                    )
-                    if existing is not None:
-                        return _watchlist_to_dict(existing), True
+                        session.add(audit)
+                        session.flush()
 
-                created = session.get(WatchlistModel, wl_id)
-                assert created is not None
-                session.add(
-                    WatchlistVersionModel(
-                        id=uuid.uuid4(),
-                        watchlist_id=created.id,
-                        version=1,
-                        change_type="created",
-                        snapshot_json=_watchlist_to_dict(created),
-                        changed_by_user_id=_as_uuid(actor_user_id),
-                        changed_by_actor=clean_actor,
-                        audit_event_id=audit.id,
-                        changed_at_utc=now,
+                        session.add(
+                            WatchlistVersionModel(
+                                id=uuid.uuid4(),
+                                watchlist_id=created.id,
+                                version=1,
+                                change_type="created",
+                                snapshot_json=_watchlist_to_dict(created),
+                                changed_by_user_id=_as_uuid(actor_user_id),
+                                changed_by_actor=clean_actor,
+                                audit_event_id=audit.id,
+                                changed_at_utc=now,
+                            )
+                        )
+                        return _watchlist_to_dict(created), False
+                except _CreateConflictRetry:
+                    session.rollback()
+                    if attempt + 1 < max_attempts:
+                        continue
+                    raise WatchlistDomainError(
+                        "Conflito de concorrência ao criar watchlist.",
+                        code="WATCHLIST_CREATE_CONFLICT",
                     )
-                )
-                return _watchlist_to_dict(created), False
+                except IntegrityError as exc:
+                    session.rollback()
+                    if clean_req_id is not None:
+                        with self._session_factory() as lookup_session:
+                            existing = lookup_session.scalar(
+                                select(WatchlistModel)
+                                .where(
+                                    WatchlistModel.created_by_actor == clean_actor,
+                                    WatchlistModel.client_request_id == clean_req_id,
+                                )
+                                .execution_options(populate_existing=True)
+                            )
+                            if existing is not None:
+                                return _watchlist_to_dict(existing), True
+                    if attempt + 1 < max_attempts:
+                        continue
+                    raise WatchlistDomainError(
+                        "Conflito de integridade ao criar watchlist.",
+                        code="WATCHLIST_CREATE_CONFLICT",
+                    ) from exc
+
+        raise WatchlistDomainError(
+            "Conflito de concorrência ao criar watchlist.",
+            code="WATCHLIST_CREATE_CONFLICT",
+        )
 
     def update_watchlist(
         self,
