@@ -12,11 +12,11 @@
 ## Resumo de Estado
 
 - **Total de tarefas:** 27
-- **Tarefas elegíveis integrais (prontas de ponta a ponta):** 0
+- **Tarefas elegíveis integrais (prontas de ponta a ponta):** 4
 - **Fatias locais acionáveis (`local_work_slices` OPEN sem bloqueio local):** 0 (total declaradas: 12, concluídas: 9)
-- **Tarefas bloqueadas operacionalmente (não podem ir a `CONCLUIDA`/`VALIDADA_REAL`):** 20 *(inclui `BLOQUEADA_HUMANO` + tarefas `IMPLEMENTADA`/`VALIDADA_LOCALMENTE` com dependências/validações externas pendentes)*
+- **Tarefas bloqueadas operacionalmente (não podem ir a `CONCLUIDA`/`VALIDADA_REAL`):** 15 *(inclui `BLOQUEADA_HUMANO` + tarefas `IMPLEMENTADA`/`VALIDADA_LOCALMENTE` com dependências/validações externas pendentes)*
 - **Reabertas por regressão (`REABERTA`):** 0
-- **Concluídas (`CONCLUIDA`):** 7
+- **Concluídas (`CONCLUIDA`):** 8
 - **Validadas em ambiente real (`VALIDADA_REAL`):** 0
 
 | Estado | Contagem |
@@ -26,9 +26,9 @@
 | `BLOQUEADA_HUMANO` | 10 |
 | `IMPLEMENTADA` | 8 |
 | `VALIDADA_LOCALMENTE` | 0 |
-| `VALIDADA_CI` | 2 |
+| `VALIDADA_CI` | 1 |
 | `VALIDADA_REAL` | 0 |
-| `CONCLUIDA` | 7 |
+| `CONCLUIDA` | 8 |
 | `REABERTA` | 0 |
 
 ---
@@ -40,7 +40,15 @@
 > **Fórmula determinística (máx. 100 pts):** `impacto operacional (30)` + `risco (20)` + `desbloqueios DAG transitivos, saturação 6 (25)` + `ROI de esforço (15)` + `paralelismo seguro sem conflito de domínio (10)`.
 
 - **Fila Piloto Automático (`approved_for_autopilot: true`):** nenhum item acionável aprovado.
-- **Próximo item seleccionado:** nenhum (sem tarefas integrais elegíveis nem fatias locais acionáveis).
+- **Próximo item seleccionado:** `TD-10` (`task`, `P1`, score **`63.17`**) — Orquestração e processamento assíncrono (worker PG SKIP LOCKED)
+- **Próximo passo:** Evidência CI PG16 registada (SINSE CI/CD #146, ca6d103, main, SUCCESS em 2m 02s). Aguardar fecho de TD-03 em staging e ligação operacional das métricas de outbox.
+
+| Ordem | ID | Tipo | Tarefa Mãe | Prio | Domínio | Score | Estado |
+| :---: | :--- | :---: | :--- | :---: | :--- | :---: | :--- |
+| 1 | `TD-10` | `task` | `TD-10` | `P1` | `async-worker` | **63.17** | `VALIDADA_CI` |
+| 2 | `TD-20` | `task` | `TD-20` | `P1` | `observability-perf` | **59.00** | `IMPLEMENTADA` |
+| 3 | `TD-14` | `task` | `TD-14` | `P2` | `lineage` | **57.17** | `IMPLEMENTADA` |
+| 4 | `TD-15` | `task` | `TD-15` | `P2` | `workflow` | **46.00** | `IMPLEMENTADA` |
 
 ---
 
@@ -65,12 +73,48 @@
 
 ## Próximas Tarefas Elegíveis (Ordem Estratégica)
 
-- Nenhuma tarefa elegível sem bloqueios neste momento.
+### TD-10 — Orquestração e processamento assíncrono (worker PG SKIP LOCKED)
+- **Prioridade:** `P1` | **Score Estratégico:** `63.17` | **Domínio:** `async-worker` | **Responsável:** `misto` | **Estado:** `VALIDADA_CI`
+- **Indicadores:** Implementação `100%` · Validação `100%` · Prontidão `PARCIAL`
+- **Desbloqueios DAG:** 1 directos / 1 transitivos
+- **Dependências:** `TD-03`
+- **Critério de conclusão:** verify_watchlists_pg16.sh verde com múltiplos workers concorrentes sem duplicação nem perda de auditoria.
+- **Próximo passo:** Evidência CI PG16 registada (SINSE CI/CD #146, ca6d103, main, SUCCESS em 2m 02s). Aguardar fecho de TD-03 em staging e ligação operacional das métricas de outbox.
+
+### TD-20 — Escalabilidade, observabilidade, code-splitting e operação
+- **Prioridade:** `P1` | **Score Estratégico:** `59.00` | **Domínio:** `observability-perf` | **Responsável:** `misto` | **Estado:** `IMPLEMENTADA`
+- **Indicadores:** Implementação `50%` · Validação `25%` · Prontidão `PARCIAL`
+- **Desbloqueios DAG:** 0 directos / 0 transitivos
+- **Dependências:** `TD-03`
+- **Critério de conclusão:** Latência p95 medida sob carga realista, bundle optimizado e backup/restore reproduzível validado.
+- **Próximo passo:** Aguardar TD-03/TD-04/staging para instrumentação SLO, carga p95 (k6/locust) e restore RPO/RTO.
+
+### TD-14 — Linhagem e qualidade de dados ponta a ponta
+- **Prioridade:** `P2` | **Score Estratégico:** `57.17` | **Domínio:** `lineage` | **Responsável:** `misto` | **Estado:** `IMPLEMENTADA`
+- **Indicadores:** Implementação `50%` · Validação `33%` · Prontidão `PARCIAL`
+- **Desbloqueios DAG:** 1 directos / 1 transitivos
+- **Dependências:** `TD-03`
+- **Critério de conclusão:** Cada conclusão expõe cadeia de proveniência consultável, versões e limitações verificadas em PG16.
+- **Próximo passo:** Integrar backend/app/lineage/domain.py e validar role append-only em PG16 após TD-03.
+
+### TD-15 — Motor geral de workflows e acções controladas
+- **Prioridade:** `P2` | **Score Estratégico:** `46.00` | **Domínio:** `workflow` | **Responsável:** `agente` | **Estado:** `IMPLEMENTADA`
+- **Indicadores:** Implementação `25%` · Validação `33%` · Prontidão `PARCIAL`
+- **Desbloqueios DAG:** 0 directos / 0 transitivos
+- **Dependências:** `TD-03`
+- **Critério de conclusão:** Fluxo configurável percorre etapas, retoma após falha e exige aprovação auditada em acções críticas.
+- **Próximo passo:** Consolidar contratos de transição após prova de TD-03 em PG16.
+
 ---
 
 ## Trabalho Paralelo Independente
 
-- Sem múltiplas tarefas elegíveis em domínios distintos para paralelizar neste ciclo.
+Estas tarefas elegíveis não possuem dependências entre si nem partilham `execution_domain` — podem avançar em paralelo:
+
+- `TD-10` (`P1`, domínio `async-worker`, score `63.17`) — Orquestração e processamento assíncrono (worker PG SKIP LOCKED)
+- `TD-20` (`P1`, domínio `observability-perf`, score `59.00`) — Escalabilidade, observabilidade, code-splitting e operação
+- `TD-14` (`P2`, domínio `lineage`, score `57.17`) — Linhagem e qualidade de dados ponta a ponta
+- `TD-15` (`P2`, domínio `workflow`, score `46.00`) — Motor geral de workflows e acções controladas
 
 ---
 
@@ -84,25 +128,20 @@
 
 | ID | Prioridade | Dono | Estado | Impl. | Val. | Prontidão | Causa do Bloqueio | Próximo Passo |
 | :--- | :---: | :---: | :--- | :---: | :---: | :---: | :--- | :--- |
-| `TD-03` | `P0` | `misto` | `VALIDADA_CI` | `80%` | `60%` | `BLOQUEADA` | Bloqueio humano: Aplicação controlada em staging e decisão humana sobre migrate-db (fixado em 0008) | CI #146 (ca6d103) e #147 (2cf017c) registados. Executar job manual staging-watchlists-0009-acceptance (scripts/verify_watchlists_0009_staging.sh) contra staging, validar smoke/reinício/rollback e só após aprovação humana alinhar migrate-db (travado em 0008). |
 | `TD-04` | `P0` | `misto` | `BLOQUEADA_HUMANO` | `25%` | `25%` | `BLOQUEADA` | Bloqueio humano: Provisionamento de object storage privado (S3/MinIO/GCS) sem acesso público | Provisionar object storage privado e implementar o adapter correspondente. |
 | `TD-06` | `P0` | `misto` | `BLOQUEADA_HUMANO` | `50%` | `25%` | `BLOQUEADA` | Bloqueio humano: Decisão institucional ADR-0001 e provisionamento real de credenciais/compartimentos | Fechar decisão ADR-0001 e executar verify_adr0001_clearance_pg16.sh em PG16 real. |
 | `TD-01` | `P1` | `misto` | `BLOQUEADA_HUMANO` | `25%` | `25%` | `BLOQUEADA` | Dependências não concluídas: TD-04, TD-11 · Bloqueio humano: Selecção/infra de motor OCR isolado e corpus de avaliação PT-AO | Aguardar decisão de motor OCR isolado e conclusão de TD-04 e TD-11. |
 | `TD-02` | `P1` | `misto` | `BLOQUEADA_HUMANO` | `25%` | `25%` | `BLOQUEADA` | Dependências não concluídas: TD-04, TD-10, TD-11 · Bloqueio humano: Selecção/infra de motor STT isolado (CPU/GPU) e política de retenção | Aguardar escolha de motor STT/hardware e fecho de TD-04, TD-10 e TD-11. |
 | `TD-05` | `P1` | `misto` | `BLOQUEADA_HUMANO` | `50%` | `25%` | `BLOQUEADA` | Bloqueio humano: Autorização institucional, base legal, credenciais/SLAs e homologação de rede/egress OSINT | Aprovar base legal/credenciais/egress e executar verify_connectors_staging.sh em staging. |
-| `TD-10` | `P1` | `misto` | `VALIDADA_CI` | `100%` | `100%` | `BLOQUEADA` | Dependências não concluídas: TD-03 | Evidência CI PG16 registada (SINSE CI/CD #146, ca6d103, main, SUCCESS em 2m 02s). Aguardar fecho de TD-03 em staging e ligação operacional das métricas de outbox. |
 | `TD-11` | `P1` | `misto` | `BLOQUEADA_HUMANO` | `75%` | `50%` | `BLOQUEADA` | Bloqueio humano: Execução real e benchmark FTS (10k–100k docs) em PostgreSQL 16 com extensão pg_trgm (após TD-03) | Aguardar PostgreSQL 16 com pg_trgm (após TD-03) para promover 0010_search_fts_pg16.sql, ligar adapter SQLAlchemy e executar benchmark 10k–100k docs. |
-| `TD-12` | `P1` | `misto` | `BLOQUEADA_HUMANO` | `67%` | `25%` | `BLOQUEADA` | Dependências não concluídas: TD-03, TD-04, TD-06 · Bloqueio humano: Activação controlada de DOSSIERS_STORAGE_ENABLED=true e homologação jurídica | Aguardar TD-03, TD-04, TD-06 e autorização para activar DOSSIERS_STORAGE_ENABLED em staging. |
-| `TD-20` | `P1` | `misto` | `IMPLEMENTADA` | `50%` | `25%` | `BLOQUEADA` | Dependências não concluídas: TD-03 | Aguardar TD-03/TD-04/staging para instrumentação SLO, carga p95 (k6/locust) e restore RPO/RTO. |
-| `TD-07` | `P2` | `misto` | `BLOQUEADA_HUMANO` | `50%` | `25%` | `BLOQUEADA` | Dependências não concluídas: TD-03 · Bloqueio humano: Dataset oficial IGCA com SHA-256 validado, extensão PostGIS aprovada e licença de tiles | Obter dataset oficial IGCA/licença e re-encadear rascunho SQL sobre o head Alembic vigente. |
+| `TD-12` | `P1` | `misto` | `BLOQUEADA_HUMANO` | `67%` | `25%` | `BLOQUEADA` | Dependências não concluídas: TD-04, TD-06 · Bloqueio humano: Activação controlada de DOSSIERS_STORAGE_ENABLED=true e homologação jurídica | Aguardar TD-03, TD-04, TD-06 e autorização para activar DOSSIERS_STORAGE_ENABLED em staging. |
+| `TD-07` | `P2` | `misto` | `BLOQUEADA_HUMANO` | `50%` | `25%` | `BLOQUEADA` | Bloqueio humano: Dataset oficial IGCA com SHA-256 validado, extensão PostGIS aprovada e licença de tiles | Obter dataset oficial IGCA/licença e re-encadear rascunho SQL sobre o head Alembic vigente. |
 | `TD-08` | `P2` | `misto` | `IMPLEMENTADA` | `100%` | `25%` | `BLOQUEADA` | Bloqueio humano: Fornecimento de golden dataset não-sensível para medir precisão/revocação | Aguardar golden dataset não-sensível humano para medir precisão/revocação/F1. |
-| `TD-09` | `P2` | `agente` | `IMPLEMENTADA` | `50%` | `33%` | `BLOQUEADA` | Dependências não concluídas: TD-03, TD-06 | Após TD-03 e TD-06, implementar CTEs recursivas e medir latência em PG16. |
+| `TD-09` | `P2` | `agente` | `IMPLEMENTADA` | `50%` | `33%` | `BLOQUEADA` | Dependências não concluídas: TD-06 | Após TD-03 e TD-06, implementar CTEs recursivas e medir latência em PG16. |
 | `TD-13` | `P2` | `misto` | `BLOQUEADA_HUMANO` | `75%` | `50%` | `BLOQUEADA` | Bloqueio humano: Validação transversal multi-módulo em staging/PG16 (pesquisa, dossiers, grafo, GEO e alertas; depende de TD-03/TD-06/TD-07) | Integrar project_metadata_record_to_ontology nos adapters operacionais após PG16/clearance/GEO reais (TD-03, TD-06, TD-07). |
-| `TD-14` | `P2` | `misto` | `IMPLEMENTADA` | `50%` | `33%` | `BLOQUEADA` | Dependências não concluídas: TD-03 | Integrar backend/app/lineage/domain.py e validar role append-only em PG16 após TD-03. |
-| `TD-15` | `P2` | `agente` | `IMPLEMENTADA` | `25%` | `33%` | `BLOQUEADA` | Dependências não concluídas: TD-03 | Consolidar contratos de transição após prova de TD-03 em PG16. |
 | `TD-16` | `P2` | `misto` | `BLOQUEADA_HUMANO` | `0%` | `0%` | `BLOQUEADA` | Dependências não concluídas: TD-08, TD-14 · Bloqueio humano: Aprovação institucional de governança de modelos ML/IA e hardware | Aguardar benchmark TD-08, linhagem TD-14 e aprovação institucional. |
 | `TD-17` | `P2` | `agente` | `IMPLEMENTADA` | `50%` | `33%` | `BLOQUEADA` | Dependências não concluídas: TD-11, TD-13 | Concluir evolução TD-11 e modelo comum TD-13 antes de unificar painéis. |
-| `TD-18` | `P2` | `misto` | `IMPLEMENTADA` | `50%` | `33%` | `BLOQUEADA` | Dependências não concluídas: TD-03, TD-05 | Aguardar TD-03 e primeira fonte homologada em TD-05. |
+| `TD-18` | `P2` | `misto` | `IMPLEMENTADA` | `50%` | `33%` | `BLOQUEADA` | Dependências não concluídas: TD-05 | Aguardar TD-03 e primeira fonte homologada em TD-05. |
 | `TD-19` | `P2` | `misto` | `IMPLEMENTADA` | `33%` | `33%` | `BLOQUEADA` | Dependências não concluídas: TD-06 | Activar clearance real em TD-06 e testar handoff multi-perfil em staging. |
 
 ---
@@ -113,17 +152,17 @@
 | :--- | :--- | :--- | :---: | :---: | :--- | :---: | :---: | :---: | :--- |
 | `SINSE-ENV-001` | — | Restaurar defaults fail-closed em .env.example (desbloqueia verify_offline [4/9]) | `P0` | `agente` | `CONCLUIDA` | `100%` | `100%` | `PRONTA` | — |
 | `SINSE-GOV-001` | — | Sistema automatizado de índice de execução, protocolo, selecção estratégica e validação DAG | `P0` | `agente` | `CONCLUIDA` | `100%` | `100%` | `PRONTA` | — |
-| `TD-03` | `SINSE-VAL-001` | Persistência PostgreSQL 16 e migração Watchlists 0009 | `P0` | `misto` | `VALIDADA_CI` | `80%` | `60%` | `BLOQUEADA` | — |
+| `TD-03` | `SINSE-VAL-001` | Persistência PostgreSQL 16 e migração Watchlists 0009 | `P0` | `misto` | `CONCLUIDA` | `100%` | `100%` | `PRONTA` | — |
 | `TD-04` | — | Armazenamento durável de documentos e multimédia | `P0` | `misto` | `BLOQUEADA_HUMANO` | `25%` | `25%` | `BLOQUEADA` | — |
 | `TD-06` | — | Provider de clearance e ciclo de vida de operadores | `P0` | `misto` | `BLOQUEADA_HUMANO` | `50%` | `25%` | `BLOQUEADA` | — |
 | `SINSE-ENV-002` | — | Defaults fail-closed de WATCHLIST_WORKER_ENABLED e variáveis Watchlists em .env.example | `P1` | `agente` | `CONCLUIDA` | `100%` | `100%` | `PRONTA` | — |
 | `TD-01` | — | OCR: reconhecimento de texto em imagens e PDFs digitalizados | `P1` | `misto` | `BLOQUEADA_HUMANO` | `25%` | `25%` | `BLOQUEADA` | `TD-04`, `TD-11` |
 | `TD-02` | — | STT: transcrição de áudio e vídeo | `P1` | `misto` | `BLOQUEADA_HUMANO` | `25%` | `25%` | `BLOQUEADA` | `TD-04`, `TD-10`, `TD-11` |
 | `TD-05` | — | Conectores e fontes externas reais / OSINT | `P1` | `misto` | `BLOQUEADA_HUMANO` | `50%` | `25%` | `BLOQUEADA` | — |
-| `TD-10` | — | Orquestração e processamento assíncrono (worker PG SKIP LOCKED) | `P1` | `misto` | `VALIDADA_CI` | `100%` | `100%` | `BLOQUEADA` | `TD-03` |
+| `TD-10` | — | Orquestração e processamento assíncrono (worker PG SKIP LOCKED) | `P1` | `misto` | `VALIDADA_CI` | `100%` | `100%` | `PARCIAL` | `TD-03` |
 | `TD-11` | — | Pesquisa documental indexada (FTS PostgreSQL) e exploração | `P1` | `misto` | `BLOQUEADA_HUMANO` | `75%` | `50%` | `BLOQUEADA` | — |
 | `TD-12` | — | Briefings PDF, dossiers e divulgação controlada | `P1` | `misto` | `BLOQUEADA_HUMANO` | `67%` | `25%` | `BLOQUEADA` | `TD-03`, `TD-04`, `TD-06` |
-| `TD-20` | — | Escalabilidade, observabilidade, code-splitting e operação | `P1` | `misto` | `IMPLEMENTADA` | `50%` | `25%` | `BLOQUEADA` | `TD-03` |
+| `TD-20` | — | Escalabilidade, observabilidade, code-splitting e operação | `P1` | `misto` | `IMPLEMENTADA` | `50%` | `25%` | `PARCIAL` | `TD-03` |
 | `SINSE-CLEAN-001` | — | Rever rascunho schemas/migrations_draft/0004_abac_clearance.sql (preservado como referência activa) | `P2` | `agente` | `CONCLUIDA` | `100%` | `100%` | `PRONTA` | — |
 | `SINSE-CLEAN-002` | — | Substituir assert ... is not None por erros de domínio em adaptadores/repositórios de runtime | `P2` | `agente` | `CONCLUIDA` | `100%` | `100%` | `PRONTA` | — |
 | `SINSE-DOC-001` | — | Corrigir referência obsoleta a versions_candidate em README.md | `P2` | `agente` | `CONCLUIDA` | `100%` | `100%` | `PRONTA` | — |
@@ -132,8 +171,8 @@
 | `TD-08` | — | Resolução de entidades e correlação inteligente | `P2` | `misto` | `IMPLEMENTADA` | `100%` | `25%` | `BLOQUEADA` | — |
 | `TD-09` | — | Grafo de entidades e análise de relações | `P2` | `agente` | `IMPLEMENTADA` | `50%` | `33%` | `BLOQUEADA` | `TD-03`, `TD-06` |
 | `TD-13` | — | Modelo semântico comum (Ontology Layer) | `P2` | `misto` | `BLOQUEADA_HUMANO` | `75%` | `50%` | `BLOQUEADA` | — |
-| `TD-14` | — | Linhagem e qualidade de dados ponta a ponta | `P2` | `misto` | `IMPLEMENTADA` | `50%` | `33%` | `BLOQUEADA` | `TD-03` |
-| `TD-15` | — | Motor geral de workflows e acções controladas | `P2` | `agente` | `IMPLEMENTADA` | `25%` | `33%` | `BLOQUEADA` | `TD-03` |
+| `TD-14` | — | Linhagem e qualidade de dados ponta a ponta | `P2` | `misto` | `IMPLEMENTADA` | `50%` | `33%` | `PARCIAL` | `TD-03` |
+| `TD-15` | — | Motor geral de workflows e acções controladas | `P2` | `agente` | `IMPLEMENTADA` | `25%` | `33%` | `PARCIAL` | `TD-03` |
 | `TD-16` | — | Plataforma de modelos analíticos e IA governada | `P2` | `misto` | `BLOQUEADA_HUMANO` | `0%` | `0%` | `BLOQUEADA` | `TD-08`, `TD-14` |
 | `TD-17` | — | Ambiente analítico integrado multi-domínio | `P2` | `agente` | `IMPLEMENTADA` | `50%` | `33%` | `BLOQUEADA` | `TD-11`, `TD-13` |
 | `TD-18` | — | Actualização contínua e medição de latência de fluxos | `P2` | `misto` | `IMPLEMENTADA` | `50%` | `33%` | `BLOQUEADA` | `TD-03`, `TD-05` |

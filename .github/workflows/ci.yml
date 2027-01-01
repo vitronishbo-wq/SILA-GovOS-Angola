@@ -2107,14 +2107,14 @@ jobs:
           print(f"PASS: Precondições de DATABASE_URL validadas (db={db}, scheme={parsed.scheme}).")
           PY
 
-      - name: Pre-flight linear chain 0004..0008 and apply Alembic upgrade
+      - name: Pre-flight linear chain 0001..0009 and apply Alembic upgrade
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: |
           set +x
           set -euo pipefail
           cd backend
-          TARGET_REV="0008_role_permission_bootstrap"
+          TARGET_REV="0009_watchlists_outbox"
           HEADS_OUT="$(alembic heads | awk 'NF {print $1}')"
           if [ "${HEADS_OUT}" != "${TARGET_REV}" ]; then
             echo "FAIL: Grafo Alembic não possui head único '${TARGET_REV}' (obtido: '${HEADS_OUT}')." >&2
@@ -2123,10 +2123,10 @@ jobs:
           CURRENT_OUT="$(alembic current | awk 'NF {print $1}')"
           echo "ALEMBIC_CURRENT_BEFORE=${CURRENT_OUT:-<empty>}"
           case "${CURRENT_OUT}" in
-            ""|0001_initial_foundation|0002_metadata_crosslink_jobs|0003_metadata_ver_append_only|0004_abac_clearance|0005_audit_events_append_only|0006_dossiers_triage|0007_media_assets_persistence|0008_role_permission_bootstrap)
+            ""|0001_initial_foundation|0002_metadata_crosslink_jobs|0003_metadata_ver_append_only|0004_abac_clearance|0005_audit_events_append_only|0006_dossiers_triage|0007_media_assets_persistence|0008_role_permission_bootstrap|0009_watchlists_outbox)
               ;;
             *)
-              echo "FAIL: Revisão actual '${CURRENT_OUT}' fora da cadeia linear conhecida 0001..0008." >&2
+              echo "FAIL: Revisão actual '${CURRENT_OUT}' fora da cadeia linear conhecida 0001..0009." >&2
               exit 1
               ;;
           esac

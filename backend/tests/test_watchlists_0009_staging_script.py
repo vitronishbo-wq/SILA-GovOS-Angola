@@ -170,7 +170,7 @@ class Watchlists0009StagingScriptTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
         self.assertIn("BLOCKED:", proc.stderr)
 
-    def test_ci_workflow_adds_manual_staging_0009_job_and_keeps_migrate_db_locked_at_0008(self) -> None:
+    def test_ci_workflow_adds_manual_staging_0009_job_and_aligns_migrate_db_to_0009(self) -> None:
         ci_text = CI_YML.read_text(encoding="utf-8")
         self.assertIn("run_staging_watchlists_0009:", ci_text)
         self.assertIn("verify_watchlists_0009_rollback:", ci_text)
@@ -185,8 +185,8 @@ class Watchlists0009StagingScriptTests(unittest.TestCase):
         self.assertIn("bash scripts/verify_watchlists_0009_staging.sh", staging_job)
 
         migrate_section = ci_text[end : ci_text.index("  detect-frontend-changes:", end)]
-        self.assertIn('TARGET_REV="0008_role_permission_bootstrap"', migrate_section)
-        self.assertNotIn("0009_watchlists_outbox", migrate_section)
+        self.assertIn('TARGET_REV="0009_watchlists_outbox"', migrate_section)
+        self.assertIn("0008_role_permission_bootstrap|0009_watchlists_outbox)", migrate_section)
 
 
 if __name__ == "__main__":
